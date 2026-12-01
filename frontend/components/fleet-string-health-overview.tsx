@@ -31,7 +31,19 @@ interface FleetStringHealthOverviewProps {
   activeSiteId: string;
   onSelectSite: (siteId: string) => void;
   onInspectString?: (siteId: string, stringId: string) => void;
-  siteIssuesMap?: Record<string, { anomalyCount: number; isOffline: boolean; stringErrors: number; alertsCount: number }>;
+  siteIssuesMap?: Record<
+    string,
+    {
+      anomalyCount: number;
+      activeIssuesCount?: number;
+      isOffline: boolean;
+      offlineInvertersCount?: number;
+      stringErrors: number;
+      alertsCount: number;
+      healthScore?: number;
+      hasIssues?: boolean;
+    }
+  >;
 }
 
 export function FleetStringHealthOverview({
@@ -64,8 +76,8 @@ export function FleetStringHealthOverview({
   const sitesWithIssues = useMemo(() => {
     return sites.filter((s) => {
       const issue = siteIssuesMap?.[s.id];
-      if (issue && (issue.isOffline || (issue.anomalyCount ?? 0) > 0 || (issue.alertsCount ?? 0) > 0)) {
-        return true;
+      if (issue) {
+        return Boolean(issue.hasIssues || issue.isOffline || (issue.offlineInvertersCount ?? 0) > 0 || (issue.anomalyCount ?? 0) > 0);
       }
       return (siteAnomalyMap.get(s.id) || []).length > 0;
     });
@@ -94,9 +106,10 @@ export function FleetStringHealthOverview({
   const offlineSitesCount = useMemo(() => {
     return sites.filter((s) => {
       const anoms = siteAnomalyMap.get(s.id) || [];
-      return anoms.some((a) => a.type === "inverter_offline");
+      const issue = siteIssuesMap?.[s.id];
+      return anoms.some((a) => a.type === "inverter_offline") || Boolean(issue?.isOffline) || (issue?.offlineInvertersCount ?? 0) > 0;
     }).length;
-  }, [sites, siteAnomalyMap]);
+  }, [sites, siteAnomalyMap, siteIssuesMap]);
 
   const totalLossInr = useMemo(() => {
     return fleetAnomalies.reduce((sum, a) => sum + (a.estimated_loss_inr || 0), 0);
@@ -112,7 +125,9 @@ export function FleetStringHealthOverview({
       .filter((site) => {
         const siteAnoms = siteAnomalyMap.get(site.id) || [];
         const issue = siteIssuesMap?.[site.id];
-        const hasIssues = (siteAnoms.length > 0) || Boolean(issue && (issue.isOffline || (issue.anomalyCount ?? 0) > 0 || (issue.alertsCount ?? 0) > 0));
+        const hasIssues = issue
+          ? Boolean(issue.hasIssues || issue.isOffline || (issue.offlineInvertersCount ?? 0) > 0 || (issue.anomalyCount ?? 0) > 0)
+          : siteAnoms.length > 0;
 
         // Text search
         const matchesSearch =
@@ -132,7 +147,7 @@ export function FleetStringHealthOverview({
           return siteAnoms.some((a) => a.type === "string_disconnected");
         }
         if (filterType === "offline") {
-          return siteAnoms.some((a) => a.type === "inverter_offline") || Boolean(issue?.isOffline);
+          return siteAnoms.some((a) => a.type === "inverter_offline") || Boolean(issue?.isOffline) || (issue?.offlineInvertersCount ?? 0) > 0;
         }
         return true;
       })
@@ -161,7 +176,7 @@ export function FleetStringHealthOverview({
         }
         return a.name.localeCompare(b.name);
       });
-  }, [sites, siteAnomalyMap, searchQuery, filterType, sortBy]);
+  }, [sites, siteAnomalyMap, siteIssuesMap, searchQuery, filterType, sortBy]);
 
   return (
     <div className="space-y-5" data-testid="fleet-string-health-overview">
@@ -411,10 +426,14 @@ export function FleetStringHealthOverview({
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           {displayedSites.map((site) => {
             const siteAnoms = siteAnomalyMap.get(site.id) || [];
+            const issue = siteIssuesMap?.[site.id];
             const isActiveSite = site.id === activeSiteId;
             const stringAnoms = siteAnoms.filter((a) => a.type !== "inverter_offline");
-            const hasOfflineInverter = siteAnoms.some((a) => a.type === "inverter_offline");
-            const isHealthy = siteAnoms.length === 0;
+            const hasOfflineInverter =
+              siteAnoms.some((a) => a.type === "inverter_offline") ||
+              Boolean(issue?.isOffline) ||
+              (issue?.offlineInvertersCount ?? 0) > 0;
+            const isHealthy = !hasOfflineInverter && siteAnoms.length === 0 && !issue?.hasIssues;
 
             const siteLossInr = siteAnoms.reduce((sum, a) => sum + (a.estimated_loss_inr || 0), 0);
             const siteLossKwh = siteAnoms.reduce((sum, a) => sum + (a.estimated_loss_kwh || 0), 0);
@@ -519,6 +538,15 @@ export function FleetStringHealthOverview({
                       </p>
                     )}
                   </div>
+                ) : hasOfflineInverter ? (
+                  <div className="mb-3.5 bg-destructive/10 rounded-lg p-2.5 border border-destructive/25 text-xs text-destructive flex items-center gap-2">
+                    <ShieldAlert className="h-4 w-4 shrink-0" />
+                    <span>
+                      {issue?.isOffline
+                        ? "Plant offline — no live inverter communication detected."
+                        : `${issue?.offlineInvertersCount || 1} inverter(s) offline — inspect AC breaker and datalogger.`}
+                    </span>
+                  </div>
                 ) : (
                   <div className="mb-3.5 bg-muted/20 rounded-lg p-2.5 border border-border/30 text-xs text-muted-foreground flex items-center gap-2">
                     <CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0" />
@@ -539,6 +567,10 @@ export function FleetStringHealthOverview({
                           ({siteLossKwh.toFixed(1)} kWh)
                         </span>
                       </>
+                    ) : hasOfflineInverter ? (
+                      <span className="text-destructive font-semibold">
+                        Telemetry Offline • Health Score {issue?.healthScore ?? 0}
+                      </span>
                     ) : (
                       <span className="text-emerald-600 dark:text-emerald-400 font-medium">
                         0.0 kWh Loss • 100% Generation Health
@@ -579,10 +611,14 @@ export function FleetStringHealthOverview({
               <tbody className="divide-y divide-border/50">
                 {displayedSites.map((site) => {
                   const siteAnoms = siteAnomalyMap.get(site.id) || [];
+                  const issue = siteIssuesMap?.[site.id];
                   const isActiveSite = site.id === activeSiteId;
                   const stringAnoms = siteAnoms.filter((a) => a.type !== "inverter_offline");
-                  const hasOfflineInverter = siteAnoms.some((a) => a.type === "inverter_offline");
-                  const isHealthy = siteAnoms.length === 0;
+                  const hasOfflineInverter =
+                    siteAnoms.some((a) => a.type === "inverter_offline") ||
+                    Boolean(issue?.isOffline) ||
+                    (issue?.offlineInvertersCount ?? 0) > 0;
+                  const isHealthy = !hasOfflineInverter && siteAnoms.length === 0 && !issue?.hasIssues;
 
                   const siteLossInr = siteAnoms.reduce((sum, a) => sum + (a.estimated_loss_inr || 0), 0);
                   const siteLossKwh = siteAnoms.reduce((sum, a) => sum + (a.estimated_loss_kwh || 0), 0);
@@ -662,6 +698,10 @@ export function FleetStringHealthOverview({
                               </span>
                             )}
                           </div>
+                        ) : hasOfflineInverter ? (
+                          <span className="text-destructive text-[11px] font-medium">
+                            {issue?.isOffline ? "Plant offline" : `${issue?.offlineInvertersCount || 1} inverter(s) offline`}
+                          </span>
                         ) : (
                           <span className="text-muted-foreground text-[11px]">
                             Strings balanced within median

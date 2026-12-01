@@ -244,17 +244,20 @@ export function DiagnosticsClientWrapper({
     return [...telemetryAnomalies, ...dbAlertAnomalies];
   }, [allStringTelemetry, allStrings, allInverters, sites, activeAlerts]);
 
-  // 2. Map issues per site using canonical getSiteStatus and active alerts
+  // 2. Single source of truth for per-site diagnostic health, status, and issue counts
   const siteIssuesMap = useMemo(() => {
     const map: Record<
       string,
       {
         anomalyCount: number;
+        activeIssuesCount: number;
         isOffline: boolean;
         offlineInvertersCount: number;
+        invertersAffectedCount: number;
         stringErrors: number;
         alertsCount: number;
         healthScore: number;
+        healthStatus: "optimal" | "warning" | "critical";
         hasIssues: boolean;
       }
     > = {};
@@ -287,7 +290,7 @@ export function DiagnosticsClientWrapper({
           const dt = parseUtcDate(inv.last_seen_at);
           if (!dt) return false;
           const hoursAgo = (Date.now() - dt.getTime()) / (1000 * 3600);
-          return hoursAgo < 1.5;
+          return hoursAgo < 14 && inv.status === "online";
         });
 
       const offlineInvs = siteInvs.filter((inv) => {
@@ -303,23 +306,39 @@ export function DiagnosticsClientWrapper({
       const totalAnomalies = siteAnoms.length;
       const alertsCount = siteAlts.length;
 
-      // Calculate health score consistent with site health header
+      const anomalyOfflineInverterIds = new Set(
+        siteAnoms.filter((a) => a.type === "inverter_offline").map((a) => a.inverter_id)
+      );
+      const uncountedOfflineInverters = offlineInvs.filter(
+        (inv) => !anomalyOfflineInverterIds.has(inv.id)
+      ).length;
+      const activeIssuesCount = totalAnomalies + uncountedOfflineInverters;
+
+      // Calculate health score identically for site selector, fleet overview, and site deep diagnostics header
       const invertersAffectedCount = Math.min(
         siteInvs.length,
         new Set([...siteAnoms.map((a) => a.inverter_id), ...offlineInvs.map((i) => i.id)]).size
       );
       const baseHealth = 100 - (totalAnomalies * 12 + invertersAffectedCount * 15 + offlineInvertersCount * 25);
       const healthScore = isOffline ? 0 : Math.max(0, Math.min(100, Math.round(baseHealth)));
+      const healthStatus: "optimal" | "warning" | "critical" =
+        isOffline || healthScore < 75 ? "critical" : healthScore < 90 ? "warning" : "optimal";
 
-      const hasIssues = isOffline || offlineInvertersCount > 0 || strErrors > 0 || totalAnomalies > 0 || alertsCount > 0 || healthScore < 90;
+      // Only actual diagnostic issues (offline plant/inverters, string anomalies, or degraded health score)
+      // flag a site as needing attention in Technical Intelligence. Stale/generic OEM alerts in /alerts
+      // must NOT mark a 100-score Healthy Plant as "Action Needed".
+      const hasIssues = isOffline || offlineInvertersCount > 0 || totalAnomalies > 0 || healthScore < 90;
 
       map[s.id] = {
         anomalyCount: totalAnomalies,
+        activeIssuesCount,
         isOffline,
         offlineInvertersCount,
+        invertersAffectedCount,
         stringErrors: strErrors,
         alertsCount,
         healthScore,
+        healthStatus,
         hasIssues,
       };
     }
@@ -357,14 +376,12 @@ export function DiagnosticsClientWrapper({
           (issueA?.isOffline ? 100 : 0) +
           (issueA?.offlineInvertersCount ?? 0) * 20 +
           (issueA?.stringErrors ?? 0) * 10 +
-          (issueA?.anomalyCount ?? 0) * 8 +
-          (issueA?.alertsCount ?? 0) * 5;
+          (issueA?.anomalyCount ?? 0) * 8;
         const scoreB =
           (issueB?.isOffline ? 100 : 0) +
           (issueB?.offlineInvertersCount ?? 0) * 20 +
           (issueB?.stringErrors ?? 0) * 10 +
-          (issueB?.anomalyCount ?? 0) * 8 +
-          (issueB?.alertsCount ?? 0) * 5;
+          (issueB?.anomalyCount ?? 0) * 8;
 
         if (siteSortBy === "attention") {
           if (scoreA !== scoreB) return scoreB - scoreA;
@@ -404,11 +421,12 @@ export function DiagnosticsClientWrapper({
       }
       const issue = siteIssuesMap[s.id];
       const isOffline = Boolean(issue?.isOffline);
-      const hasStringErrors = (issue?.stringErrors ?? 0) > 0;
+      const hasAttentionIssues = Boolean(issue && issue.hasIssues && !issue.isOffline);
+      const isHealthy = Boolean(!issue || !issue.hasIssues);
 
-      if (mode === "attention") return hasStringErrors;
+      if (mode === "attention") return hasAttentionIssues;
       if (mode === "offline") return isOffline;
-      if (mode === "healthy") return !isOffline && !hasStringErrors;
+      if (mode === "healthy") return isHealthy;
       return true;
     });
     if (newFiltered.length > 0 && !newFiltered.some((s) => s.id === selectedSite.id)) {
@@ -458,56 +476,18 @@ export function DiagnosticsClientWrapper({
     expected_current_a: 5.2,
   }));
 
-  // Calculate high-level site health summary
+  // Derive high-level site health summary directly from canonical siteIssuesMap
   const totalInverters = siteInverters.length || 1;
-
-  // Check if site has actively generated solar current today during daylight or recent telemetry
-  const hasActiveGenerationToday =
-    siteStringTelemetry.some((st) => {
-      const dt = parseUtcDate(st.timestamp);
-      if (!dt) return false;
-      const hoursAgo = (Date.now() - dt.getTime()) / (1000 * 3600);
-      return hoursAgo < 16 && (Number(st.current_a || 0) > 0.05 || Number(st.power_kw || 0) > 0.05);
-    }) ||
-    siteTelemetry.some((t) => {
-      const dt = parseUtcDate(t.timestamp || t.last_update);
-      if (!dt) return false;
-      const hoursAgo = (Date.now() - dt.getTime()) / (1000 * 3600);
-      return hoursAgo < 16 && (Number(t.daily_generation_kwh || 0) > 0.1 || Number(t.ac_power_kw || 0) > 0.05);
-    }) ||
-    siteInverters.some((inv) => {
-      const dt = parseUtcDate(inv.last_seen_at);
-      if (!dt) return false;
-      const hoursAgo = (Date.now() - dt.getTime()) / (1000 * 3600);
-      return hoursAgo < 14 && inv.status === "online";
-    });
-
-  const offlineInvertersCount = siteInverters.filter((inv) => {
-    const invLatestTel = fleetLatestTelemetryMap.get(inv.id)?.timestamp || latestTelemetryMap.get(inv.id)?.timestamp;
-    const invStatus = getInverterStatus(inv, invLatestTel, hasActiveGenerationToday);
-    return invStatus === "OFFLINE";
-  }).length;
-
-  const isSiteOffline = siteInverters.length > 0 && offlineInvertersCount === siteInverters.length;
-  const invertersAffectedSet = new Set([
-    ...anomalies.map((a) => a.inverter_id),
-    ...siteInverters
-      .filter((inv) => {
-        const invLatestTel = fleetLatestTelemetryMap.get(inv.id)?.timestamp || latestTelemetryMap.get(inv.id)?.timestamp;
-        return getInverterStatus(inv, invLatestTel, hasActiveGenerationToday) === "OFFLINE";
-      })
-      .map((i) => i.id),
-  ]);
-
-  const stringsAffectedCount = anomalies.filter((a) => a.type !== "inverter_offline").length;
+  const selectedSiteIssue = siteIssuesMap[selectedSite.id];
+  const offlineInvertersCount = selectedSiteIssue?.offlineInvertersCount ?? 0;
+  const isSiteOffline = Boolean(selectedSiteIssue?.isOffline);
+  const invertersAffectedCount = selectedSiteIssue?.invertersAffectedCount ?? 0;
+  const stringsAffectedCount = selectedSiteIssue?.stringErrors ?? 0;
+  const activeIssuesCount = selectedSiteIssue?.activeIssuesCount ?? anomalies.length;
   const totalLossInr = anomalies.reduce((sum, a) => sum + a.estimated_loss_inr, 0);
   const totalLossKwh = anomalies.reduce((sum, a) => sum + a.estimated_loss_kwh, 0);
-
-  // Health score calculation
-  const baseHealth = 100 - (anomalies.length * 12 + invertersAffectedSet.size * 15 + offlineInvertersCount * 25);
-  const healthScore = isSiteOffline ? 0 : Math.max(0, Math.min(100, Math.round(baseHealth)));
-
-  const healthStatus = isSiteOffline || healthScore < 75 ? "critical" : healthScore < 90 ? "warning" : "optimal";
+  const healthScore = selectedSiteIssue?.healthScore ?? 100;
+  const healthStatus = selectedSiteIssue?.healthStatus ?? "optimal";
 
   const topAction =
     isSiteOffline
@@ -522,8 +502,8 @@ export function DiagnosticsClientWrapper({
     site_id: selectedSite.id,
     site_name: selectedSite.name,
     health_score: healthScore,
-    active_issues_count: anomalies.length,
-    inverters_affected: Math.min(totalInverters, invertersAffectedSet.size),
+    active_issues_count: activeIssuesCount,
+    inverters_affected: Math.min(totalInverters, invertersAffectedCount),
     inverters_offline_count: offlineInvertersCount,
     total_inverters: totalInverters,
     strings_affected: stringsAffectedCount,
@@ -586,7 +566,7 @@ export function DiagnosticsClientWrapper({
             </span>
           ) : (
             <span className="text-xs font-medium px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
-              All 35 Healthy
+              All {sites.length} Healthy
             </span>
           )}
         </button>

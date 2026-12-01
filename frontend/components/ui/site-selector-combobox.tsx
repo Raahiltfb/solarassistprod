@@ -124,14 +124,12 @@ export function SiteSelectorCombobox({
           (issueA?.isOffline ? 100 : 0) +
           (issueA?.offlineInvertersCount ?? 0) * 20 +
           (issueA?.stringErrors ?? 0) * 10 +
-          (issueA?.anomalyCount ?? 0) * 8 +
-          (issueA?.alertsCount ?? 0) * 5;
+          (issueA?.anomalyCount ?? 0) * 8;
         const scoreB =
           (issueB?.isOffline ? 100 : 0) +
           (issueB?.offlineInvertersCount ?? 0) * 20 +
           (issueB?.stringErrors ?? 0) * 10 +
-          (issueB?.anomalyCount ?? 0) * 8 +
-          (issueB?.alertsCount ?? 0) * 5;
+          (issueB?.anomalyCount ?? 0) * 8;
 
         if (sortBy === "attention") {
           if (scoreA !== scoreB) return scoreB - scoreA;
