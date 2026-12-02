@@ -22,7 +22,6 @@ const HUB_TABS = {
   operations: [
     { href: "/service-requests", label: "Technical Work Orders", icon: Wrench },
     { href: "/tickets", label: "Incidents & Tickets", icon: Ticket },
-    { href: "/inventory", label: "Spares & Inventory", icon: Package },
     { href: "/operations/routes", label: "Routes & Dispatch", icon: Navigation },
     { href: "/workforce", label: "Technician Directory", icon: Users },
   ],

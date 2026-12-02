@@ -60,7 +60,7 @@ const NAV = [
     mobileLabel: "Operations",
     icon: Wrench,
     roles: ["super_admin", "epc_admin"],
-    subPaths: ["/tickets", "/operations/routes", "/workforce", "/inventory"],
+    subPaths: ["/tickets", "/operations/routes", "/workforce"],
   },
   {
     href: "/cleaning",
@@ -83,14 +83,6 @@ const NAV = [
     label: "Technical Intelligence",
     mobileLabel: "Tech Intel",
     icon: Activity,
-    roles: ["super_admin", "epc_admin"],
-    subPaths: [],
-  },
-  {
-    href: "/inventory",
-    label: "Spares & Inventory",
-    mobileLabel: "Spares",
-    icon: Package,
     roles: ["super_admin", "epc_admin"],
     subPaths: [],
   },
