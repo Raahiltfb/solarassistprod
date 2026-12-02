@@ -65,22 +65,32 @@ class SuryalogixAdapter(OemAdapter):
             return cached[1]
 
         now = int(time.time())
-        payload = {
-            "secret": self.secret,
-            "plant": plant_token,
-            "format": "std",
-            "for": "data",
-            "stime": str(now - 7200),
-            "etime": str(now),
-        }
+        # Suryalogix get_datalog_v7 caps responses at 12 records (~1 hour) ascending from stime.
+        # Query the most recent 35-minute window first so the latest live readings are never truncated;
+        # fall back to wider windows only if no recent readings exist (e.g. nighttime / brief gap).
+        data = None
+        for lookback_secs in (2100, 3600, 7200):
+            payload = {
+                "secret": self.secret,
+                "plant": plant_token,
+                "format": "std",
+                "for": "data",
+                "stime": str(now - lookback_secs),
+                "etime": str(now),
+            }
 
-        res = self._rate_paced_fetch(payload)
-        if res.get("result") != 0:
-            print(f"[Suryalogix] Warning for plant {plant_token}: {res.get('cmsg')} (code: {res.get('result')})")
-            return None
+            res = self._rate_paced_fetch(payload)
+            if res.get("result") != 0:
+                print(f"[Suryalogix] Warning for plant {plant_token}: {res.get('cmsg')} (code: {res.get('result')})")
+                continue
 
-        data = res.get("data")
-        self._cache[plant_token] = (time.time(), data)
+            candidate = res.get("data")
+            if isinstance(candidate, dict) and len(candidate) > 0:
+                data = candidate
+                break
+
+        if data is not None:
+            self._cache[plant_token] = (time.time(), data)
         return data
 
     def list_stations(self) -> List[NormalizedStation]:
@@ -104,7 +114,7 @@ class SuryalogixAdapter(OemAdapter):
         if not data or not isinstance(data, dict):
             return []
 
-        timestamps = sorted(data.keys())
+        timestamps = sorted(data.keys(), key=lambda x: int(x))
         if not timestamps:
             return []
         latest_ts = timestamps[-1]
@@ -205,7 +215,7 @@ class SuryalogixAdapter(OemAdapter):
         if not data or not isinstance(data, dict):
             return None, []
 
-        timestamps = sorted(data.keys())
+        timestamps = sorted(data.keys(), key=lambda x: int(x))
         if not timestamps:
             return None, []
         latest_ts = timestamps[-1]
@@ -215,6 +225,7 @@ class SuryalogixAdapter(OemAdapter):
         if not inv:
             return None, []
 
+        inv_status = inv.get("inverter_status")
         ac_power_kw = float(inv.get("WT") or 0) / 1000.0
         dc_power_kw = float(inv.get("DC_W") or 0) / 1000.0
         ac_cap = float(inv.get("AC_CAP") or 50.0)
@@ -389,7 +400,7 @@ class SuryalogixAdapter(OemAdapter):
         if not data or not isinstance(data, dict):
             return []
 
-        timestamps = sorted(data.keys())
+        timestamps = sorted(data.keys(), key=lambda x: int(x))
         if not timestamps:
             return []
         latest_ts = timestamps[-1]
