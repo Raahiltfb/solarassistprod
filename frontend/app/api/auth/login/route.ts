@@ -11,77 +11,83 @@ const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL || PROD_URL;
 const SUPABASE_ANON_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || PROD_ANON_KEY;
 const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || PROD_SERVICE_KEY;
 
-// Canonical username to email resolution
-const USERNAME_MAP: Record<string, string> = {
+const INTERNAL_AUTH_DOMAIN = "solarassist.co.in";
+
+// Canonical username aliases -> canonical username
+const USERNAME_ALIAS_MAP: Record<string, string> = {
   // Administration
-  "admin": "admin@solarassist.dev",
-  "solarassist": "admin@solarassist.dev",
-  "solarassistadmin": "admin@solarassist.dev",
-  "super": "super@solarassist.dev",
-  "superadmin": "super@solarassist.dev",
+  "admin": "admin",
+  "solarassist": "admin",
+  "solarassistadmin": "admin",
+  "super": "super",
+  "superadmin": "super",
 
   // Field Technicians
-  "faisal": "faisal.sorathiya@solarassist.dev",
-  "faisal.sorathiya": "faisal.sorathiya@solarassist.dev",
-  "faisalsorathiya": "faisal.sorathiya@solarassist.dev",
-  "tech1": "faisal.sorathiya@solarassist.dev",
+  "faisal": "faisal",
+  "faisal.sorathiya": "faisal",
+  "faisalsorathiya": "faisal",
+  "tech1": "faisal",
 
-  "sandesh": "sandesh.tambe@solarassist.dev",
-  "sandesh.tambe": "sandesh.tambe@solarassist.dev",
-  "sandeshtambe": "sandesh.tambe@solarassist.dev",
-  "tech2": "sandesh.tambe@solarassist.dev",
+  "sandesh": "sandesh",
+  "sandesh.tambe": "sandesh",
+  "sandeshtambe": "sandesh",
+  "tech2": "sandesh",
 
-  "faiz": "faiz.adani@solarassist.dev",
-  "faiz.adani": "faiz.adani@solarassist.dev",
-  "faizadani": "faiz.adani@solarassist.dev",
-  "tech3": "faiz.adani@solarassist.dev",
+  "faiz": "faiz",
+  "faiz.adani": "faiz",
+  "faizadani": "faiz",
+  "tech3": "faiz",
 
-  "imran": "imran.qureshi@solarassist.dev",
-  "imran.qureshi": "imran.qureshi@solarassist.dev",
-  "imranqureshi": "imran.qureshi@solarassist.dev",
-  "tech4": "imran.qureshi@solarassist.dev",
+  "imran": "imran",
+  "imran.qureshi": "imran",
+  "imranqureshi": "imran",
+  "tech4": "imran",
 
-  "aphjal": "aphjal.khan@solarassist.dev",
-  "aphjal.khan": "aphjal.khan@solarassist.dev",
-  "aphjalkhan": "aphjal.khan@solarassist.dev",
-  "tech5": "aphjal.khan@solarassist.dev",
+  "aphjal": "aphjal",
+  "aphjal.khan": "aphjal",
+  "aphjalkhan": "aphjal",
+  "tech5": "aphjal",
 
-  "amir": "amir.khan@solarassist.dev",
-  "amir.khan": "amir.khan@solarassist.dev",
-  "amirkhan": "amir.khan@solarassist.dev",
-  "tech6": "amir.khan@solarassist.dev",
+  "amir": "amir",
+  "amir.khan": "amir",
+  "amirkhan": "amir",
+  "tech6": "amir",
+
+  "raj": "raj",
+  "raj.hatole": "raj",
+  "rajhatole": "raj",
 
   // Client Portals
-  "anoopam": "client@anoopam.com",
-  "anoopammission": "client@anoopam.com",
-  "cilantro": "client@cilantro.com",
-  "manavsthal": "client@manavsthal.com",
-  "alcove": "client@alcove.com",
-  "belmac": "client@belmac.com",
-  "bwssb": "client@bwssb.com",
-  "casaflorea": "client@casaflorea.com",
-  "crestia": "client@crestia.com",
-  "dostijade": "client@dostijade.com",
-  "garcinia": "client@garcinia.com",
-  "ivy": "client@ivy.com",
-  "madhukosh": "client@madhukosh.com",
-  "maitrianand": "client@maitrianand.com",
-  "maxima": "client@maxima.com",
-  "mkthakur": "client@mkthakur.com",
-  "patwardhan": "client@patwardhan.com",
-  "regalia": "client@regalia.com",
-  "sophistica": "client@sophistica.com",
-  "stp": "client@stp.com",
-  "suvarnapushpa": "client@suvarnapushpa.com",
-  "suyash": "client@suyash.com",
-  "venecia": "client@venecia.com",
-  "vijayvatika": "client@vijayvatika.com",
+  "anoopam": "anoopam",
+  "anoopammission": "anoopam",
+  "cilantro": "cilantro",
+  "manavsthal": "manavsthal",
+  "alcove": "alcove",
+  "belmac": "belmac",
+  "bwssb": "bwssb",
+  "casaflorea": "casaflorea",
+  "crestia": "crestia",
+  "dostijade": "dostijade",
+  "garcinia": "garcinia",
+  "ivy": "ivy",
+  "madhukosh": "madhukosh",
+  "maitrianand": "maitrianand",
+  "maxima": "maxima",
+  "mkthakur": "mkthakur",
+  "patwardhan": "patwardhan",
+  "regalia": "regalia",
+  "sophistica": "sophistica",
+  "stp": "stp",
+  "suvarnapushpa": "suvarnapushpa",
+  "suyash": "suyash",
+  "venecia": "venecia",
+  "vijayvatika": "vijayvatika",
 };
 
 export async function POST(req: Request) {
   try {
     const body = await req.json();
-    const rawIdentifier = (body.username || body.email || "").trim().toLowerCase();
+    const rawIdentifier = (body.username || "").trim().toLowerCase();
     const password = (body.password || "").trim();
 
     if (!rawIdentifier || !password) {
@@ -91,11 +97,23 @@ export async function POST(req: Request) {
       );
     }
 
-    let targetEmail = USERNAME_MAP[rawIdentifier] || rawIdentifier;
+    const adminClient = createAdminClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
 
-    // Fallback: If not an email address, try resolving by client domain or solarassist.dev domain
-    if (!targetEmail.includes("@")) {
-      targetEmail = `${rawIdentifier}@solarassist.dev`;
+    // Resolve username -> internal auth identifier (<username>@solarassist.co.in)
+    const stripped = rawIdentifier.includes("@") ? rawIdentifier.split("@")[0] : rawIdentifier;
+    const canonicalUsername = USERNAME_ALIAS_MAP[stripped] || stripped;
+
+    let targetEmail = `${canonicalUsername}@${INTERNAL_AUTH_DOMAIN}`;
+
+    // Verify if a profile exists by username (supports any newly created technician username dynamically)
+    const { data: matchedProfile } = await adminClient
+      .from("profiles")
+      .select("id, username")
+      .ilike("username", canonicalUsername)
+      .maybeSingle();
+
+    if (matchedProfile?.username) {
+      targetEmail = `${matchedProfile.username.toLowerCase()}@${INTERNAL_AUTH_DOMAIN}`;
     }
 
     let cookieStore: any = null;
@@ -137,7 +155,6 @@ export async function POST(req: Request) {
       );
     }
 
-    const adminClient = createAdminClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
     let { data: profile } = await adminClient
       .from("profiles")
       .select("*")
@@ -145,12 +162,12 @@ export async function POST(req: Request) {
       .maybeSingle();
 
     if (!profile) {
-      const { data: profByEmail } = await adminClient
+      const { data: profByUsername } = await adminClient
         .from("profiles")
         .select("*")
-        .ilike("email", targetEmail)
+        .ilike("username", canonicalUsername)
         .maybeSingle();
-      profile = profByEmail;
+      profile = profByUsername;
     }
 
     const role = profile?.role || (authData.user.user_metadata?.role as string) || "epc_admin";

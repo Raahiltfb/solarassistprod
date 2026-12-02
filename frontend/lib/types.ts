@@ -27,7 +27,8 @@ export interface Organization {
 export interface Profile {
   id: string;
   org_id: string | null;
-  email: string;
+  username?: string | null;
+  email?: string | null;
   full_name: string;
   role: Role;
   phone: string | null;

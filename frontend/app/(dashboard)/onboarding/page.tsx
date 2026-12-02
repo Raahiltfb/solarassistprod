@@ -28,7 +28,7 @@ export default async function OnboardingPage() {
 
   const [locRes, clientRes] = await Promise.all([
     serviceClient.from("cleaning_locations").select("id, name, address").order("name"),
-    serviceClient.from("profiles").select("id, full_name, email").eq("role", "client").order("full_name"),
+    serviceClient.from("profiles").select("id, full_name, username").eq("role", "client").order("full_name"),
   ]);
 
   return (

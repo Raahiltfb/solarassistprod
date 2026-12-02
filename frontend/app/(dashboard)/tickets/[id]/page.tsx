@@ -228,7 +228,7 @@ export default function TicketDetailsPage({
       await supabase.from("ticket_activity").insert({
         ticket_id: id,
         activity_type: "update",
-        message: `Field work log updated by ${profile?.full_name || user?.email || "Technician"}.`,
+        message: `Field work log updated by ${profile?.full_name || profile?.username || "Technician"}.`,
       });
 
       toast.success("Operational log saved successfully");

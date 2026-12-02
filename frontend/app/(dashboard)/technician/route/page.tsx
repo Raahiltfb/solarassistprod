@@ -155,7 +155,7 @@ function TechnicianRouteContent() {
       // Fetch teams and team members to know partner technicians
       const [teamsRes, membersRes] = await Promise.all([
         sb.from("technician_teams").select("id, name, color_code"),
-        sb.from("technician_team_members").select("team_id, technician_id, profiles(id, full_name, email)"),
+        sb.from("technician_team_members").select("team_id, technician_id, profiles(id, full_name, username)"),
       ]);
 
       const tMap = new Map<string, { id: string; name: string; color: string; members: Array<{ id: string; name: string }> }>();
@@ -167,7 +167,7 @@ function TechnicianRouteContent() {
         if (team && m.profiles) {
           team.members.push({
             id: m.technician_id,
-            name: m.profiles.full_name || m.profiles.email || "Technician",
+            name: m.profiles.full_name || m.profiles.username || "Technician",
           });
         }
       });

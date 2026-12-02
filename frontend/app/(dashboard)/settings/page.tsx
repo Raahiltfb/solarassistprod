@@ -34,7 +34,7 @@ export default async function SettingsPage() {
         ? siteNames.join(", ")
         : (profile as any)?.organizations?.name || "No site assigned";
 
-    const username = profile.email || profile.full_name || user?.email || "—";
+    const username = profile.username || profile.full_name || "—";
 
     return (
       <div className="max-w-2xl mx-auto space-y-6" data-testid="client-settings-page">
@@ -102,7 +102,7 @@ export default async function SettingsPage() {
           <CardHeader><CardTitle>Account</CardTitle><CardDescription>Your profile and organisation.</CardDescription></CardHeader>
           <CardContent className="space-y-2 text-sm">
             <div><span className="text-muted-foreground">Name: </span>{profile?.full_name || "—"}</div>
-            <div><span className="text-muted-foreground">Email: </span>{profile?.email}</div>
+            <div><span className="text-muted-foreground">Username: </span><span className="font-mono">{profile?.username || "—"}</span></div>
             <div><span className="text-muted-foreground">Role: </span><Badge variant="secondary">{profile?.role}</Badge></div>
             <div><span className="text-muted-foreground">Organisation: </span>{(profile as any)?.organizations?.name ?? "—"}</div>
           </CardContent>

@@ -39,7 +39,7 @@ export default function CleaningTeamsPage() {
   const [addTechOpen, setAddTechOpen] = useState(false);
   const [techForm, setTechForm] = useState({
     full_name: "",
-    email: "",
+    username: "",
     phone: "",
     password: "",
   });
@@ -83,7 +83,7 @@ export default function CleaningTeamsPage() {
   // Handle Add Technician
   async function handleAddTechnician() {
     if (!techForm.full_name.trim()) return toast.error("Technician name is required");
-    if (!techForm.email.trim() || !techForm.email.includes("@")) return toast.error("Valid email is required");
+    if (!techForm.username.trim() || techForm.username.trim().length < 2) return toast.error("Valid username is required");
 
     setSavingTech(true);
     try {
@@ -99,7 +99,7 @@ export default function CleaningTeamsPage() {
       } else {
         toast.success(data.message || `Technician ${techForm.full_name} created successfully`);
         setAddTechOpen(false);
-        setTechForm({ full_name: "", email: "", phone: "", password: "" });
+        setTechForm({ full_name: "", username: "", phone: "", password: "" });
         loadData();
       }
     } catch (err: any) {
@@ -387,9 +387,11 @@ export default function CleaningTeamsPage() {
                                     <div className="font-semibold text-foreground break-words leading-tight">
                                       {m.profiles?.full_name || "Technician"}
                                     </div>
-                                    <div className="text-[10px] text-muted-foreground break-all font-mono">
-                                      {m.profiles?.email}
-                                    </div>
+                                    {m.profiles?.username && (
+                                      <div className="text-[10px] text-muted-foreground font-mono">
+                                        @{m.profiles.username}
+                                      </div>
+                                    )}
                                   </div>
                                 </div>
                               </div>
@@ -442,7 +444,7 @@ export default function CleaningTeamsPage() {
                 <TableHeader className="bg-muted/50 uppercase tracking-wider font-semibold">
                   <TableRow>
                     <TableHead className="py-3 px-6">Name</TableHead>
-                    <TableHead className="py-3 px-4">Email / Login</TableHead>
+                    <TableHead className="py-3 px-4">Username</TableHead>
                     <TableHead className="py-3 px-4">Assigned Team</TableHead>
                     <TableHead className="py-3 px-4">Base Location</TableHead>
                     <TableHead className="py-3 px-4">Status</TableHead>
@@ -463,7 +465,7 @@ export default function CleaningTeamsPage() {
                           </div>
                         </TableCell>
                         <TableCell className="py-3.5 px-4 font-mono text-muted-foreground">
-                          {tech.email}
+                          {tech.username || "—"}
                         </TableCell>
                         <TableCell className="py-3.5 px-4">
                           {assignedTeamName ? (
@@ -531,12 +533,12 @@ export default function CleaningTeamsPage() {
               />
             </div>
             <div className="space-y-1.5">
-              <Label>Email Address <span className="text-red-500">*</span></Label>
+              <Label>Username <span className="text-red-500">*</span></Label>
               <Input
-                type="email"
-                placeholder="e.g. ramesh@solarassist.dev"
-                value={techForm.email}
-                onChange={(e) => setTechForm({ ...techForm, email: e.target.value })}
+                type="text"
+                placeholder="e.g. raj"
+                value={techForm.username}
+                onChange={(e) => setTechForm({ ...techForm, username: e.target.value })}
               />
             </div>
             <div className="space-y-1.5">
@@ -552,11 +554,11 @@ export default function CleaningTeamsPage() {
               <Label>Initial Password</Label>
               <Input
                 type="text"
-                placeholder="SolarTech2026! (default)"
+                placeholder="SolarAssist@1234 (default)"
                 value={techForm.password}
                 onChange={(e) => setTechForm({ ...techForm, password: e.target.value })}
               />
-              <p className="text-[11px] text-muted-foreground">Leave empty to use standard default &quot;SolarTech2026!&quot;.</p>
+              <p className="text-[11px] text-muted-foreground">Leave empty to use standard default &quot;SolarAssist@1234&quot;.</p>
             </div>
           </div>
           <DialogFooter>
@@ -645,7 +647,9 @@ export default function CleaningTeamsPage() {
                   >
                     <div>
                       <div>{tech.full_name}</div>
-                      <div className="text-[10px] text-muted-foreground font-mono">{tech.email}</div>
+                      {tech.username && (
+                        <div className="text-[10px] text-muted-foreground font-mono">@{tech.username}</div>
+                      )}
                     </div>
                     <Badge variant={isSelected ? "default" : "outline"} className="text-[10px]">
                       {isSelected ? "Selected" : "Add"}

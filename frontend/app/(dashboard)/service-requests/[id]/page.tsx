@@ -684,7 +684,7 @@ export default function ServiceRequestDetailPage({
                     <SelectItem value="unassigned">Unassigned (Draft)</SelectItem>
                     {technicians.map((t) => (
                       <SelectItem key={t.id} value={t.id}>
-                        {t.full_name || t.email} ({t.role})
+                        {t.full_name || t.username || "User"} ({t.role})
                       </SelectItem>
                     ))}
                   </SelectContent>

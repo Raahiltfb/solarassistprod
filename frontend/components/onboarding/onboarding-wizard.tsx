@@ -31,7 +31,7 @@ import { ContractType, BillingFrequency, SlaTier } from "@/lib/types";
 
 interface OnboardingWizardProps {
   cleaningLocations: Array<{ id: string; name: string; address: string }>;
-  clientProfiles: Array<{ id: string; full_name: string; email: string }>;
+  clientProfiles: Array<{ id: string; full_name: string; username?: string | null }>;
 }
 
 export function OnboardingWizard({ cleaningLocations, clientProfiles }: OnboardingWizardProps) {
@@ -301,7 +301,7 @@ export function OnboardingWizard({ cleaningLocations, clientProfiles }: Onboardi
                 <option value="">No Client Account (Internal Management)</option>
                 {clientProfiles.map((c) => (
                   <option key={c.id} value={c.id}>
-                    {c.full_name} ({c.email})
+                    {c.full_name}{c.username ? ` (@${c.username})` : ""}
                   </option>
                 ))}
               </select>

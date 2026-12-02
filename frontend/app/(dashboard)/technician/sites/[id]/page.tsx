@@ -47,7 +47,7 @@ export default async function TechnicianSiteDetailPage({
   const [cleaningRes, workOrdersRes, alertsRes, invertersRes, teamsRes, teamMembersRes, visitsRes] = await Promise.all([
     sb
       .from("cleaning_logs")
-      .select("*, profiles!cleaning_logs_performed_by_fkey(full_name, email)")
+      .select("*, profiles!cleaning_logs_performed_by_fkey(full_name, username)")
       .eq("site_id", id)
       .order("performed_at", { ascending: false })
       .limit(20),
@@ -68,7 +68,7 @@ export default async function TechnicianSiteDetailPage({
       .select("id, model, serial_number, status, capacity_kw")
       .eq("site_id", id),
     sb.from("technician_teams").select("id, name, color_code"),
-    sb.from("technician_team_members").select("team_id, technician_id, profiles(id, full_name, email)"),
+    sb.from("technician_team_members").select("team_id, technician_id, profiles(id, full_name, username)"),
     sb.from("cleaning_visits").select("assigned_team_id, team_id").eq("site_id", id).in("status", ["published", "planned", "approved"]).limit(1),
   ]);
 
@@ -83,7 +83,7 @@ export default async function TechnicianSiteDetailPage({
   const activeTeamMembers = (teamMembersRes.data ?? []).filter((m) => m.team_id === activeTeamId);
   const partners = activeTeamMembers
     .filter((m) => m.technician_id !== user.id)
-    .map((m: any) => m.profiles?.full_name || m.profiles?.email || "Technician");
+    .map((m: any) => m.profiles?.full_name || m.profiles?.username || "Technician");
 
   const now = Date.now();
   const lastCleaned = site.last_cleaned_on ? new Date(site.last_cleaned_on).getTime() : 0;
@@ -274,7 +274,7 @@ export default async function TechnicianSiteDetailPage({
                         {formatDateTime(log.performed_at)}
                       </Badge>
                       <span className="font-medium text-foreground">
-                        {log.profiles?.full_name || log.profiles?.email || "Technician"}
+                        {log.profiles?.full_name || log.profiles?.username || "Technician"}
                       </span>
                     </div>
 

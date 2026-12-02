@@ -738,7 +738,7 @@ function ServiceRequestsContent() {
                       <SelectItem value="unassigned">Unassigned (Draft)</SelectItem>
                       {technicians.map((t) => (
                         <SelectItem key={t.id} value={t.id}>
-                          {t.full_name || t.email} ({t.role})
+                          {t.full_name || t.username || "User"} ({t.role})
                         </SelectItem>
                       ))}
                     </SelectContent>
@@ -913,7 +913,7 @@ function ServiceRequestsContent() {
                 <SelectItem value="unassigned">Unassigned Only</SelectItem>
                 {technicians.map((t) => (
                   <SelectItem key={t.id} value={t.id}>
-                    {t.full_name || t.email}
+                    {t.full_name || t.username || "User"}
                   </SelectItem>
                 ))}
               </SelectContent>

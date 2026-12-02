@@ -799,7 +799,7 @@ export default function CleaningPage() {
                       <SelectItem value="unassigned">Unassigned (Queue)</SelectItem>
                       {technicians.map((t) => (
                         <SelectItem key={t.id} value={t.id}>
-                          {t.full_name || t.email}
+                          {t.full_name || t.username || "Technician"}
                         </SelectItem>
                       ))}
                     </SelectContent>

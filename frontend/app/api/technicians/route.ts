@@ -18,7 +18,7 @@ export async function GET(req: NextRequest) {
     const [profilesRes, membersRes, teamsRes] = await Promise.all([
       service
         .from("profiles")
-        .select("id, email, full_name, role, org_id, base_address, created_at")
+        .select("id, username, full_name, role, org_id, base_address, created_at")
         .eq("role", "technician")
         .order("full_name"),
       service
@@ -75,9 +75,9 @@ export async function POST(req: NextRequest) {
 
     const body = await req.json();
     const fullName = (body.full_name || body.name || "").trim();
-    const email = (body.email || "").trim().toLowerCase();
+    const rawUsername = (body.username || "").trim().toLowerCase().replace(/[^a-z0-9._-]/g, "");
     const phone = (body.phone || "").trim();
-    const password = (body.password || "").trim() || "SolarTech2026!";
+    const password = (body.password || "").trim() || "SolarAssist@1234";
     const baseAddress = (body.base_address || "Mumbai Field Hub").trim();
     const orgId = userProfile.org_id || "ac763745-aed5-469d-9956-459fb00a337e";
 
@@ -85,16 +85,19 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Full name must be at least 2 characters" }, { status: 400 });
     }
 
-    if (!email || !email.includes("@")) {
-      return NextResponse.json({ error: "A valid email address is required" }, { status: 400 });
+    if (!rawUsername || rawUsername.length < 2) {
+      return NextResponse.json({ error: "A valid username (min 2 characters) is required" }, { status: 400 });
     }
+
+    const internalAuthEmail = `${rawUsername}@solarassist.co.in`;
 
     // 1. Create or fetch Auth user in Supabase
     const { data: authData, error: authErr } = await service.auth.admin.createUser({
-      email,
+      email: internalAuthEmail,
       password,
       email_confirm: true,
       user_metadata: {
+        username: rawUsername,
         full_name: fullName,
         role: "technician",
         phone,
@@ -104,20 +107,20 @@ export async function POST(req: NextRequest) {
     let userId: string;
 
     if (authErr) {
-      // If user already exists in auth, check if profile exists
       if (authErr.message.toLowerCase().includes("already registered") || authErr.message.toLowerCase().includes("unique constraint")) {
         const { data: existingProf } = await service
           .from("profiles")
           .select("id")
-          .eq("email", email)
+          .ilike("username", rawUsername)
           .maybeSingle();
 
         if (existingProf) {
-          // Update existing profile to technician
           await service
             .from("profiles")
             .update({
               full_name: fullName,
+              username: rawUsername,
+              email: null,
               role: "technician",
               base_address: baseAddress,
               updated_at: new Date().toISOString(),
@@ -126,26 +129,27 @@ export async function POST(req: NextRequest) {
 
           return NextResponse.json({
             success: true,
-            message: `Updated existing user ${fullName} (${email}) as technician`,
-            technician: { id: existingProf.id, email, full_name: fullName, role: "technician" },
+            message: `Updated existing technician ${fullName} (${rawUsername})`,
+            technician: { id: existingProf.id, username: rawUsername, full_name: fullName, role: "technician" },
           });
         } else {
-          return NextResponse.json({ error: `User with email ${email} already exists in auth` }, { status: 400 });
+          return NextResponse.json({ error: `Username "${rawUsername}" already exists` }, { status: 400 });
         }
       } else {
-        return NextResponse.json({ error: `Failed to create auth user: ${authErr.message}` }, { status: 400 });
+        return NextResponse.json({ error: `Failed to create technician login: ${authErr.message}` }, { status: 400 });
       }
     } else {
       userId = authData.user.id;
     }
 
-    // 2. Ensure profile record is inserted/upserted in public.profiles
+    // 2. Ensure profile record is inserted/upserted in public.profiles (username-only, no email)
     const { data: profile, error: profErr } = await service
       .from("profiles")
       .upsert({
         id: userId,
         org_id: orgId,
-        email,
+        username: rawUsername,
+        email: null,
         full_name: fullName,
         role: "technician",
         base_address: baseAddress,

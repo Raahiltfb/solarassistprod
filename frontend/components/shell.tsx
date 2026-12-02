@@ -160,7 +160,8 @@ export function Shell({ profile, children }: { profile: Profile; children: React
   }
 
   const items = NAV.filter((n) => n.roles.includes(profile.role));
-  const initials = (profile.full_name || profile.email).split(" ").map((w) => w[0]).slice(0, 2).join("").toUpperCase();
+  const displayName = profile.full_name || profile.username || "User";
+  const initials = displayName.split(" ").map((w) => w[0]).slice(0, 2).join("").toUpperCase();
 
   return (
     <div className="min-h-screen flex bg-background">
@@ -217,13 +218,15 @@ export function Shell({ profile, children }: { profile: Profile; children: React
                   <div className="h-8 w-8 rounded-full bg-primary/10 text-primary flex items-center justify-center text-xs font-bold shrink-0">
                     {initials}
                   </div>
-                  <span className="hidden sm:inline text-sm font-medium">{profile.full_name || profile.email}</span>
+                  <span className="hidden sm:inline text-sm font-medium">{displayName}</span>
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-56">
                 <DropdownMenuLabel>
-                  <div className="font-medium break-words leading-tight">{profile.full_name || profile.email}</div>
-                  <div className="text-xs text-muted-foreground break-all mt-0.5">{profile.email}</div>
+                  <div className="font-medium break-words leading-tight">{displayName}</div>
+                  {profile.username && (
+                    <div className="text-xs text-muted-foreground font-mono mt-0.5">@{profile.username}</div>
+                  )}
                 </DropdownMenuLabel>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem asChild>

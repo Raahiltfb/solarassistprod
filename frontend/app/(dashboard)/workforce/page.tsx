@@ -42,7 +42,7 @@ export default function WorkforcePage() {
   const [savingTeam, setSavingTeam] = useState(false);
 
   const [addTechOpen, setAddTechOpen] = useState(false);
-  const [techForm, setTechForm] = useState({ full_name: "", email: "", phone: "", password: "" });
+  const [techForm, setTechForm] = useState({ full_name: "", username: "", phone: "", password: "" });
   const [savingTech, setSavingTech] = useState(false);
 
   const [manageTeam, setManageTeam] = useState<ExtendedTeam | null>(null);
@@ -100,7 +100,7 @@ export default function WorkforcePage() {
   // Handle Add Technician
   async function handleAddTechnician() {
     if (!techForm.full_name.trim()) return toast.error("Technician name is required");
-    if (!techForm.email.trim() || !techForm.email.includes("@")) return toast.error("Valid email is required");
+    if (!techForm.username.trim() || techForm.username.trim().length < 2) return toast.error("Valid username is required");
 
     setSavingTech(true);
     try {
@@ -116,7 +116,7 @@ export default function WorkforcePage() {
       } else {
         toast.success(data.message || `Technician ${techForm.full_name} created successfully`);
         setAddTechOpen(false);
-        setTechForm({ full_name: "", email: "", phone: "", password: "" });
+        setTechForm({ full_name: "", username: "", phone: "", password: "" });
         loadData();
       }
     } catch (err: any) {
@@ -372,7 +372,9 @@ export default function WorkforcePage() {
                         <TableCell className="py-3.5 px-6 font-semibold">
                           <div className="space-y-0.5">
                             <div className="text-foreground">{tech.full_name}</div>
-                            <div className="text-[10px] text-muted-foreground font-normal">{tech.email}</div>
+                            {tech.username && (
+                              <div className="text-[10px] text-muted-foreground font-mono font-normal">@{tech.username}</div>
+                            )}
                           </div>
                         </TableCell>
 
@@ -521,12 +523,12 @@ export default function WorkforcePage() {
               />
             </div>
             <div className="space-y-1.5">
-              <Label>Email Address <span className="text-red-500">*</span></Label>
+              <Label>Username <span className="text-red-500">*</span></Label>
               <Input
-                type="email"
-                placeholder="e.g. ramesh@solarassist.dev"
-                value={techForm.email}
-                onChange={(e) => setTechForm({ ...techForm, email: e.target.value })}
+                type="text"
+                placeholder="e.g. raj"
+                value={techForm.username}
+                onChange={(e) => setTechForm({ ...techForm, username: e.target.value })}
               />
             </div>
             <div className="space-y-1.5">
@@ -542,7 +544,7 @@ export default function WorkforcePage() {
               <Label>Initial Password</Label>
               <Input
                 type="text"
-                placeholder="SolarTech2026! (default)"
+                placeholder="SolarAssist@1234 (default)"
                 value={techForm.password}
                 onChange={(e) => setTechForm({ ...techForm, password: e.target.value })}
               />

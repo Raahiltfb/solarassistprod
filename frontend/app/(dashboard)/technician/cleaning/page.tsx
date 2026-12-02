@@ -139,7 +139,7 @@ function CleaningFormContent() {
 
     Promise.all([
       sb.from("technician_teams").select("id, name, color_code"),
-      sb.from("technician_team_members").select("team_id, technician_id, profiles(id, full_name, email)"),
+      sb.from("technician_team_members").select("team_id, technician_id, profiles(id, full_name, username)"),
       sb.from("cleaning_visits").select("site_id, cleaning_location_id, assigned_team_id, team_id, scheduled_date").in("status", ["published", "planned", "approved"]),
     ]).then(([teamsRes, membersRes, visitsRes]) => {
       const tMap = new Map<string, { id: string; name: string; color: string; members: Array<{ id: string; name: string }> }>();
@@ -151,7 +151,7 @@ function CleaningFormContent() {
         if (team && m.profiles) {
           team.members.push({
             id: m.technician_id,
-            name: m.profiles.full_name || m.profiles.email || "Technician",
+            name: m.profiles.full_name || m.profiles.username || "Technician",
           });
         }
       });

@@ -31,7 +31,7 @@ export async function GET(req: NextRequest) {
 
       const { data: admins } = await sb.from("profiles").select("email").eq("org_id", s.org_id).in("role", ["epc_admin","super_admin"]);
       await sendEmail({
-        to: (admins ?? []).map((x) => x.email),
+        to: (admins ?? []).map((x) => x.email).filter(Boolean),
         subject: `Cleaning overdue — ${s.name}`,
         html: cleaningOverdueHtml({ siteName: s.name, daysOverdue: days - s.cleaning_cycle_days }),
       });
