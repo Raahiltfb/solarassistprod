@@ -1,7 +1,7 @@
 "use client";
 
 import { useSearchParams, useRouter } from "next/navigation";
-import { useEffect, useState, Suspense } from "react";
+import { useEffect, useMemo, useState, Suspense } from "react";
 import { createClient } from "@/lib/supabase/client";
 
 import { Card, CardContent } from "@/components/ui/card";
@@ -12,6 +12,8 @@ import { Label } from "@/components/ui/label";
 
 import {
   Select,
+  SelectGroup,
+  SelectLabel,
   SelectTrigger,
   SelectContent,
   SelectItem,
@@ -28,9 +30,9 @@ import {
 } from "@/components/ui/dialog";
 
 import { toast } from "sonner";
-import { Camera, Image as ImageIcon, AlertTriangle, ArrowLeft, Calendar, Info, CheckCircle2, Users, MapPin, Loader2, RefreshCw } from "lucide-react";
+import { Camera, Image as ImageIcon, AlertTriangle, ArrowLeft, Calendar, Info, CheckCircle2, Users, MapPin, Loader2, RefreshCw, Layers } from "lucide-react";
 
-import type { Site } from "@/lib/types";
+import type { Site, CleaningLocation } from "@/lib/types";
 import { isValidStateTransition } from "@/lib/cleaning-domain";
 import { enqueueOfflineAction } from "@/lib/offline-sync";
 
@@ -43,6 +45,7 @@ function CleaningFormContent() {
   const querySiteId = searchParams.get("site_id");
 
   const [sites, setSites] = useState<Site[]>([]);
+  const [locations, setLocations] = useState<CleaningLocation[]>([]);
   const [open, setOpen] = useState(Boolean(queryWoId));
 
   const [form, setForm] = useState({
@@ -106,11 +109,26 @@ function CleaningFormContent() {
   const [currentUser, setCurrentUser] = useState<any | null>(null);
   const [teamsMap, setTeamsMap] = useState<Map<string, { id: string; name: string; color: string; members: Array<{ id: string; name: string }> }>>(new Map());
   const [siteTeamMap, setSiteTeamMap] = useState<Map<string, string>>(new Map());
+  const [locationTeamMap, setLocationTeamMap] = useState<Map<string, string>>(new Map());
 
   async function loadSites() {
-    const { data } = await sb.from("sites").select("*");
+    const [{ data: sitesData }, { data: locsData }] = await Promise.all([
+      sb.from("sites").select("*").order("name"),
+      sb.from("cleaning_locations").select("*").order("name"),
+    ]);
 
-    setSites((data as Site[]) ?? []);
+    const loadedSites = (sitesData as Site[]) ?? [];
+    const loadedLocs = (locsData as CleaningLocation[]) ?? [];
+    setSites(loadedSites);
+    setLocations(loadedLocs);
+
+    // If a site_id was passed via URL and belongs to a cleaning location group, auto-select the group
+    if (querySiteId) {
+      const matched = loadedSites.find((s) => s.id === querySiteId);
+      if (matched?.cleaning_location_id && loadedLocs.some((l) => l.id === matched.cleaning_location_id)) {
+        setForm((f) => ({ ...f, site_id: `group:${matched.cleaning_location_id}` }));
+      }
+    }
   }
 
   useEffect(() => {
@@ -122,7 +140,7 @@ function CleaningFormContent() {
     Promise.all([
       sb.from("technician_teams").select("id, name, color_code"),
       sb.from("technician_team_members").select("team_id, technician_id, profiles(id, full_name, email)"),
-      sb.from("cleaning_visits").select("site_id, assigned_team_id, team_id, scheduled_date").in("status", ["published", "planned", "approved"]),
+      sb.from("cleaning_visits").select("site_id, cleaning_location_id, assigned_team_id, team_id, scheduled_date").in("status", ["published", "planned", "approved"]),
     ]).then(([teamsRes, membersRes, visitsRes]) => {
       const tMap = new Map<string, { id: string; name: string; color: string; members: Array<{ id: string; name: string }> }>();
       (teamsRes.data || []).forEach((t: any) => {
@@ -140,13 +158,18 @@ function CleaningFormContent() {
       setTeamsMap(tMap);
 
       const sMap = new Map<string, string>();
+      const lMap = new Map<string, string>();
       (visitsRes.data || []).forEach((v: any) => {
         const teamId = v.assigned_team_id || v.team_id;
         if (v.site_id && teamId) {
           sMap.set(v.site_id, teamId);
         }
+        if (v.cleaning_location_id && teamId) {
+          lMap.set(v.cleaning_location_id, teamId);
+        }
       });
       setSiteTeamMap(sMap);
+      setLocationTeamMap(lMap);
     });
 
     if (querySiteId) {
@@ -244,15 +267,42 @@ function CleaningFormContent() {
 
     setSubmitting(true);
     const completedAtIso = new Date().toISOString();
+
+    const isGroupSelection = form.site_id.startsWith("group:");
+    const selectedGroupId = isGroupSelection ? form.site_id.slice(6) : null;
+    const selectedGroup = selectedGroupId
+      ? locations.find((l) => l.id === selectedGroupId) || null
+      : null;
+    const targetSites: Site[] = isGroupSelection
+      ? sites.filter((s) => s.cleaning_location_id === selectedGroupId)
+      : sites.filter((s) => s.id === form.site_id);
+
+    if (targetSites.length === 0) {
+      setSubmitting(false);
+      return toast.error("Selected site or group has no installations configured");
+    }
+
+    const groupRemark = selectedGroup ? ` [Group: ${selectedGroup.name}]` : "";
     const gpsRemark = gpsLocation
       ? ` [GPS: ${gpsLocation.latitude.toFixed(5)}, ${gpsLocation.longitude.toFixed(5)} (±${Math.round(gpsLocation.accuracy)}m)]`
       : "";
-    const finalRemarks = form.remarks ? `${form.remarks}${gpsRemark}` : (gpsRemark ? gpsRemark.trim() : "");
+    const metaSuffix = `${groupRemark}${gpsRemark}`;
+    const finalRemarks = form.remarks ? `${form.remarks}${metaSuffix}` : metaSuffix.trim();
+    const targetSiteIds = targetSites.map((s) => s.id);
+    const targetSiteCycles: Record<string, number> = {};
+    targetSites.forEach((s) => {
+      targetSiteCycles[s.id] = s.cleaning_cycle_days || 15;
+    });
 
     if (!navigator.onLine) {
       const { data: { user } } = await sb.auth.getUser().catch(() => ({ data: { user: null } }));
       enqueueOfflineAction("cleaning_submission", {
         ...form,
+        site_id: targetSiteIds[0],
+        target_site_ids: targetSiteIds,
+        target_site_cycles: targetSiteCycles,
+        cleaning_location_id: selectedGroupId,
+        group_name: selectedGroup?.name || null,
         remarks: finalRemarks,
         latitude: gpsLocation?.latitude || null,
         longitude: gpsLocation?.longitude || null,
@@ -276,17 +326,13 @@ function CleaningFormContent() {
         data: { user },
       } = await sb.auth.getUser();
 
-      const site = sites.find((s) => s.id === form.site_id);
-      const nextDue = site
-        ? new Date(Date.now() + site.cleaning_cycle_days * 86400_000)
-            .toISOString()
-            .slice(0, 10)
-        : null;
-
-      const { data: logData, error } = await sb
-        .from("cleaning_logs")
-        .insert({
-          site_id: form.site_id,
+      const todayDate = completedAtIso.slice(0, 10);
+      const logRows = targetSites.map((site) => {
+        const nextDue = new Date(Date.now() + (site.cleaning_cycle_days || 15) * 86400_000)
+          .toISOString()
+          .slice(0, 10);
+        return {
+          site_id: site.id,
           work_order_id: queryWoId || null,
           performed_by: user?.id ?? null,
           performed_at: completedAtIso,
@@ -302,13 +348,22 @@ function CleaningFormContent() {
           longitude: gpsLocation?.longitude || null,
           gps_accuracy: gpsLocation?.accuracy || null,
           geo_tagged_at: gpsLocation ? (gpsLocation.timestamp || completedAtIso) : null,
-        })
-        .select()
-        .single();
+        };
+      });
 
-      if (error || !logData) {
+      const { data: insertedLogs, error } = await sb
+        .from("cleaning_logs")
+        .insert(logRows)
+        .select("id, site_id");
+
+      if (error || !insertedLogs || insertedLogs.length === 0) {
         enqueueOfflineAction("cleaning_submission", {
           ...form,
+          site_id: targetSiteIds[0],
+          target_site_ids: targetSiteIds,
+          target_site_cycles: targetSiteCycles,
+          cleaning_location_id: selectedGroupId,
+          group_name: selectedGroup?.name || null,
           remarks: finalRemarks,
           latitude: gpsLocation?.latitude || null,
           longitude: gpsLocation?.longitude || null,
@@ -325,32 +380,78 @@ function CleaningFormContent() {
         return;
       }
 
-      await sb
-        .from("sites")
-        .update({
-          last_cleaned_on: new Date().toISOString().slice(0, 10),
-          next_cleaning_date: nextDue,
-          cleaning_schedule_type: "suggested",
-        })
-        .eq("id", form.site_id);
+      // Group sites by next_due_on so we minimize update queries
+      const sitesByNextDue = new Map<string, string[]>();
+      for (const site of targetSites) {
+        const nextDue = new Date(Date.now() + (site.cleaning_cycle_days || 15) * 86400_000)
+          .toISOString()
+          .slice(0, 10);
+        const list = sitesByNextDue.get(nextDue) || [];
+        list.push(site.id);
+        sitesByNextDue.set(nextDue, list);
+      }
 
-      // Sync canonical cleaning_visits record to completed
-      const { data: activeVisit } = await sb
+      await Promise.all(
+        Array.from(sitesByNextDue.entries()).map(([nextDue, ids]) =>
+          sb
+            .from("sites")
+            .update({
+              last_cleaned_on: todayDate,
+              next_cleaning_date: nextDue,
+              cleaning_schedule_type: "suggested",
+            })
+            .in("id", ids)
+        )
+      );
+
+      // Sync coordinated cleaning_visits (if logging a group)
+      if (selectedGroupId) {
+        const { data: coordVisits } = await sb
+          .from("cleaning_visits")
+          .select("*")
+          .eq("cleaning_location_id", selectedGroupId)
+          .in("status", ["published", "en_route", "in_progress", "planned", "approved"])
+          .order("target_due_date", { ascending: false });
+
+        for (const cv of coordVisits || []) {
+          await sb
+            .from("cleaning_visit_items")
+            .update({
+              status: "completed",
+              completed_at: completedAtIso,
+            })
+            .eq("cleaning_visit_id", cv.id);
+
+          if (isValidStateTransition(cv.status, "completed")) {
+            await sb
+              .from("cleaning_visits")
+              .update({
+                status: "completed",
+                execution_log_id: insertedLogs[0].id,
+                completed_at: completedAtIso,
+                updated_at: completedAtIso,
+              })
+              .eq("id", cv.id);
+          }
+        }
+      }
+
+      // Sync canonical per-site cleaning_visits records to completed
+      const logBySiteId = new Map(insertedLogs.map((l: any) => [l.site_id, l.id]));
+      const { data: activeVisits } = await sb
         .from("cleaning_visits")
         .select("*")
-        .eq("site_id", form.site_id)
+        .in("site_id", targetSiteIds)
         .in("status", ["published", "en_route", "in_progress", "planned", "approved"])
-        .order("target_due_date", { ascending: false })
-        .limit(1)
-        .maybeSingle();
+        .order("target_due_date", { ascending: false });
 
-      if (activeVisit) {
+      for (const activeVisit of activeVisits || []) {
         if (isValidStateTransition(activeVisit.status, "completed")) {
           await sb
             .from("cleaning_visits")
             .update({
               status: "completed",
-              execution_log_id: logData.id,
+              execution_log_id: logBySiteId.get(activeVisit.site_id) || insertedLogs[0].id,
               completed_at: completedAtIso,
               updated_at: completedAtIso,
             })
@@ -372,7 +473,11 @@ function CleaningFormContent() {
         toast.success("Task completed!");
       }
 
-      toast.success("Cleaning logged successfully");
+      toast.success(
+        selectedGroup
+          ? `Cleaning logged for ${selectedGroup.name} (${targetSites.length} sites)`
+          : "Cleaning logged successfully"
+      );
 
       setOpen(false);
       setForm({
@@ -396,7 +501,59 @@ function CleaningFormContent() {
     }
   }
 
-  const activeTeamId = targetWo?.team_id || (form.site_id ? siteTeamMap.get(form.site_id) : null);
+  // Build grouped location options (for sites belonging to a cleaning_location) + ungrouped individual sites
+  const { groupOptions, individualSites, selectedGroupOption } = useMemo(() => {
+    const sitesByLoc = new Map<string, Site[]>();
+    for (const s of sites) {
+      if (s.cleaning_location_id) {
+        const list = sitesByLoc.get(s.cleaning_location_id) || [];
+        list.push(s);
+        sitesByLoc.set(s.cleaning_location_id, list);
+      }
+    }
+
+    const activeGroups = locations
+      .map((loc) => ({
+        location: loc,
+        memberSites: (sitesByLoc.get(loc.id) || []).sort((a, b) => a.name.localeCompare(b.name)),
+      }))
+      .filter((g) => g.memberSites.length > 0)
+      .sort((a, b) => a.location.name.localeCompare(b.location.name));
+
+    const activeGroupIds = new Set(activeGroups.map((g) => g.location.id));
+
+    const ungrouped = sites
+      .filter((s) => !s.cleaning_location_id || !activeGroupIds.has(s.cleaning_location_id))
+      .sort((a, b) => a.name.localeCompare(b.name));
+
+    const currentGroup = form.site_id.startsWith("group:")
+      ? activeGroups.find((g) => g.location.id === form.site_id.slice(6)) || null
+      : null;
+
+    return {
+      groupOptions: activeGroups,
+      individualSites: ungrouped,
+      selectedGroupOption: currentGroup,
+    };
+  }, [sites, locations, form.site_id]);
+
+  const activeTeamId = (() => {
+    if (targetWo?.team_id) return targetWo.team_id;
+    if (!form.site_id) return null;
+    if (form.site_id.startsWith("group:")) {
+      const gid = form.site_id.slice(6);
+      const locTeam = locationTeamMap.get(gid);
+      if (locTeam) return locTeam;
+      if (selectedGroupOption) {
+        for (const ms of selectedGroupOption.memberSites) {
+          const st = siteTeamMap.get(ms.id);
+          if (st) return st;
+        }
+      }
+      return null;
+    }
+    return siteTeamMap.get(form.site_id) || null;
+  })();
   const activeTeam = activeTeamId ? teamsMap.get(activeTeamId) : null;
   const teamPartners = activeTeam
     ? activeTeam.members.filter((m) => m.id !== currentUser?.id).map((m) => m.name)
@@ -654,7 +811,7 @@ function CleaningFormContent() {
             </div>
 
             <div className="space-y-2">
-              <Label>Site Name <span className="text-red-500">*</span></Label>
+              <Label>Site / Group Name <span className="text-red-500">*</span></Label>
 
               <Select
                 value={form.site_id}
@@ -666,20 +823,53 @@ function CleaningFormContent() {
                 }
               >
                 <SelectTrigger>
-                  <SelectValue placeholder="Select site" />
+                  <SelectValue placeholder="Select site or group" />
                 </SelectTrigger>
 
                 <SelectContent>
-                  {sites.map((s) => (
-                    <SelectItem
-                      key={s.id}
-                      value={s.id}
-                    >
-                      {s.name}
-                    </SelectItem>
-                  ))}
+                  {groupOptions.length > 0 && (
+                    <SelectGroup>
+                      <SelectLabel>Site Groups</SelectLabel>
+                      {groupOptions.map((g) => (
+                        <SelectItem
+                          key={`group:${g.location.id}`}
+                          value={`group:${g.location.id}`}
+                        >
+                          {g.location.name} (Group · {g.memberSites.length} {g.memberSites.length === 1 ? "site" : "sites"})
+                        </SelectItem>
+                      ))}
+                    </SelectGroup>
+                  )}
+
+                  {individualSites.length > 0 && (
+                    <SelectGroup>
+                      {groupOptions.length > 0 && <SelectLabel>Individual Sites</SelectLabel>}
+                      {individualSites.map((s) => (
+                        <SelectItem
+                          key={s.id}
+                          value={s.id}
+                        >
+                          {s.name}
+                        </SelectItem>
+                      ))}
+                    </SelectGroup>
+                  )}
                 </SelectContent>
               </Select>
+
+              {selectedGroupOption && (
+                <div className="p-2.5 rounded-lg bg-blue-500/10 border border-blue-500/25 text-xs text-blue-900 dark:text-blue-200 flex items-start gap-2">
+                  <Layers className="h-4 w-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-semibold">
+                      Group Cleaning: {selectedGroupOption.location.name} ({selectedGroupOption.memberSites.length} sites)
+                    </p>
+                    <p className="text-[11px] text-muted-foreground mt-0.5">
+                      Submitting this form will log cleaning across all {selectedGroupOption.memberSites.length} sites in this group.
+                    </p>
+                  </div>
+                </div>
+              )}
             </div>
 
             {activeTeam && (

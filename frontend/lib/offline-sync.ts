@@ -217,6 +217,13 @@ export async function processOfflineQueue(sb: SupabaseClient): Promise<{
         const damageUrl = p.damageObserved ? await uploadPhotoIfNeeded(p.damagePhoto, "damage") : null;
 
         const completedAtIso = p.completedAt || new Date().toISOString();
+        const targetSiteIds: string[] =
+          Array.isArray(p.target_site_ids) && p.target_site_ids.length > 0
+            ? p.target_site_ids
+            : p.site_id
+            ? [p.site_id]
+            : [];
+        const targetSiteCycles: Record<string, number> = p.target_site_cycles || {};
 
         let executionLogId: string | null = null;
         if (p.work_order_id) {
@@ -231,14 +238,18 @@ export async function processOfflineQueue(sb: SupabaseClient): Promise<{
           }
         }
 
-        if (!executionLogId) {
-          const { data: logData, error: logErr } = await sb
-            .from("cleaning_logs")
-            .insert({
-              site_id: p.site_id,
+        if (!executionLogId && targetSiteIds.length > 0) {
+          const logRows = targetSiteIds.map((siteId) => {
+            const cycleDays = Number(targetSiteCycles[siteId]) || 15;
+            const nextDue = new Date(new Date(completedAtIso).getTime() + cycleDays * 86400_000)
+              .toISOString()
+              .slice(0, 10);
+            return {
+              site_id: siteId,
               work_order_id: p.work_order_id || null,
               performed_by: p.performed_by || null,
               performed_at: completedAtIso,
+              next_due_on: nextDue,
               remarks: p.remarks || null,
               safety_photo_url: safetyUrl,
               before_photo_url: beforeUrl,
@@ -250,38 +261,75 @@ export async function processOfflineQueue(sb: SupabaseClient): Promise<{
               longitude: p.longitude || null,
               gps_accuracy: p.gps_accuracy || null,
               geo_tagged_at: p.geo_tagged_at || (p.latitude ? completedAtIso : null),
-            })
-            .select()
-            .single();
+            };
+          });
+
+          const { data: insertedLogs, error: logErr } = await sb
+            .from("cleaning_logs")
+            .insert(logRows)
+            .select("id, site_id");
 
           if (logErr) throw logErr;
-          executionLogId = logData.id;
+          executionLogId = insertedLogs?.[0]?.id || null;
         }
 
-        await sb
-          .from("sites")
-          .update({ last_cleaned_on: completedAtIso.slice(0, 10) })
-          .eq("id", p.site_id);
-
-        const { data: activeVisit } = await sb
-          .from("cleaning_visits")
-          .select("*")
-          .eq("site_id", p.site_id)
-          .in("status", ["published", "en_route", "in_progress", "planned", "approved"])
-          .order("target_due_date", { ascending: false })
-          .limit(1)
-          .maybeSingle();
-
-        if (activeVisit && isValidStateTransition(activeVisit.status, "completed")) {
+        if (targetSiteIds.length > 0) {
           await sb
+            .from("sites")
+            .update({ last_cleaned_on: completedAtIso.slice(0, 10) })
+            .in("id", targetSiteIds);
+
+          const { data: activeVisits } = await sb
             .from("cleaning_visits")
-            .update({
-              status: "completed",
-              execution_log_id: executionLogId,
-              completed_at: completedAtIso,
-              updated_at: completedAtIso,
-            })
-            .eq("id", activeVisit.id);
+            .select("*")
+            .in("site_id", targetSiteIds)
+            .in("status", ["published", "en_route", "in_progress", "planned", "approved"])
+            .order("target_due_date", { ascending: false });
+
+          for (const activeVisit of activeVisits || []) {
+            if (isValidStateTransition(activeVisit.status, "completed")) {
+              await sb
+                .from("cleaning_visits")
+                .update({
+                  status: "completed",
+                  execution_log_id: executionLogId,
+                  completed_at: completedAtIso,
+                  updated_at: completedAtIso,
+                })
+                .eq("id", activeVisit.id);
+            }
+          }
+        }
+
+        if (p.cleaning_location_id) {
+          const { data: coordVisits } = await sb
+            .from("cleaning_visits")
+            .select("*")
+            .eq("cleaning_location_id", p.cleaning_location_id)
+            .in("status", ["published", "en_route", "in_progress", "planned", "approved"])
+            .order("target_due_date", { ascending: false });
+
+          for (const cv of coordVisits || []) {
+            await sb
+              .from("cleaning_visit_items")
+              .update({
+                status: "completed",
+                completed_at: completedAtIso,
+              })
+              .eq("cleaning_visit_id", cv.id);
+
+            if (isValidStateTransition(cv.status, "completed")) {
+              await sb
+                .from("cleaning_visits")
+                .update({
+                  status: "completed",
+                  execution_log_id: executionLogId,
+                  completed_at: completedAtIso,
+                  updated_at: completedAtIso,
+                })
+                .eq("id", cv.id);
+            }
+          }
         }
 
         if (p.work_order_id) {
