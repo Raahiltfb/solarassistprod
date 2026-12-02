@@ -241,13 +241,25 @@ export default function CleaningLocationsPage() {
       return toast.error("Please select an installation to add.");
     }
 
+    const targetSite = allSites.find((s) => s.id === selectedSiteIdToAdd);
+    if (targetSite?.cleaning_location_id) {
+      return toast.error("This site is already assigned to another cleaning group.");
+    }
+
     try {
-      const { error } = await sb
+      const { data: updated, error } = await sb
         .from("sites")
         .update({ cleaning_location_id: activeLocation.id })
-        .eq("id", selectedSiteIdToAdd);
+        .eq("id", selectedSiteIdToAdd)
+        .is("cleaning_location_id", null)
+        .select("id");
 
       if (error) throw error;
+      if (!updated || updated.length === 0) {
+        toast.error("This site is already assigned to another cleaning group.");
+        loadData();
+        return;
+      }
 
       toast.success("Installation added to cleaning location group.");
       setOpenAddMemberDialog(false);
@@ -457,10 +469,10 @@ export default function CleaningLocationsPage() {
     }
   }
 
-  // Available unassigned sites for adding to location
+  // Available unassigned sites for adding to location (exclude any site already in a group)
   const availableSitesToAdd = useMemo(() => {
     if (!activeLocation) return [];
-    return allSites.filter((s) => s.cleaning_location_id !== activeLocation.id);
+    return allSites.filter((s) => !s.cleaning_location_id);
   }, [allSites, activeLocation]);
 
   return (
@@ -1000,18 +1012,24 @@ export default function CleaningLocationsPage() {
           <div className="space-y-4 py-2">
             <div className="space-y-1.5">
               <Label>Select Installation</Label>
-              <Select value={selectedSiteIdToAdd} onValueChange={setSelectedSiteIdToAdd}>
-                <SelectTrigger>
-                  <SelectValue placeholder="Choose a site from fleet..." />
-                </SelectTrigger>
-                <SelectContent className="max-h-60">
-                  {availableSitesToAdd.map((s) => (
-                    <SelectItem key={s.id} value={s.id}>
-                      {s.name} ({s.capacity_kwp} kWp · {s.service_tier === "cleaning_only" ? "Cleaning Only" : "Full O&M"})
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              {availableSitesToAdd.length === 0 ? (
+                <p className="text-xs text-muted-foreground py-2">
+                  All sites are already assigned to a cleaning group. Remove a site from its current group first to reassign it.
+                </p>
+              ) : (
+                <Select value={selectedSiteIdToAdd} onValueChange={setSelectedSiteIdToAdd}>
+                  <SelectTrigger>
+                    <SelectValue placeholder="Choose an unassigned site from fleet..." />
+                  </SelectTrigger>
+                  <SelectContent className="max-h-60">
+                    {availableSitesToAdd.map((s) => (
+                      <SelectItem key={s.id} value={s.id}>
+                        {s.name} ({s.capacity_kwp} kWp · {s.service_tier === "cleaning_only" ? "Cleaning Only" : "Full O&M"})
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              )}
             </div>
           </div>
 
