@@ -132,6 +132,20 @@ export default function LoginPage() {
         </div>
 
         <div className="w-full max-w-md space-y-6 relative z-10">
+          {/* Mobile Prominent Logo with Text */}
+          <div className="flex justify-center lg:hidden -my-4">
+            <img
+              src="/logo-full.png"
+              alt="Solar Assist"
+              className="dark:hidden h-44 sm:h-48 w-auto object-contain"
+            />
+            <img
+              src="/logo-full-dark-trans.png"
+              alt="Solar Assist"
+              className="hidden dark:block h-44 sm:h-48 w-auto object-contain drop-shadow-md"
+            />
+          </div>
+
           <div className="text-center space-y-1">
             <h2 className="text-2xl sm:text-3xl font-display font-bold text-emerald-600 dark:text-emerald-400 tracking-tight">
               Sign In to Solar Assist
