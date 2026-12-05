@@ -136,6 +136,7 @@ export async function POST(req: NextRequest) {
       billing_frequency = "monthly",
       contract_value_inr,
       billing_amount_per_cycle_inr,
+      annual_escalation_pct = 0,
       sla_tier = "standard",
       payment_terms_days = 30,
       auto_renew = false,
@@ -162,6 +163,7 @@ export async function POST(req: NextRequest) {
         billing_frequency,
         contract_value_inr: Number(contract_value_inr || 0),
         billing_amount_per_cycle_inr: Number(billing_amount_per_cycle_inr || 0),
+        annual_escalation_pct: Number(annual_escalation_pct || 0),
         sla_tier,
         payment_terms_days: Number(payment_terms_days || 30),
         auto_renew: Boolean(auto_renew),
@@ -233,6 +235,7 @@ export async function PATCH(req: NextRequest) {
       billing_frequency,
       contract_value_inr,
       billing_amount_per_cycle_inr,
+      annual_escalation_pct,
       sla_tier,
       payment_terms_days,
       auto_renew,
@@ -255,6 +258,7 @@ export async function PATCH(req: NextRequest) {
     if (billing_frequency !== undefined) updatePayload.billing_frequency = billing_frequency;
     if (contract_value_inr !== undefined) updatePayload.contract_value_inr = Number(contract_value_inr || 0);
     if (billing_amount_per_cycle_inr !== undefined) updatePayload.billing_amount_per_cycle_inr = Number(billing_amount_per_cycle_inr || 0);
+    if (annual_escalation_pct !== undefined) updatePayload.annual_escalation_pct = Number(annual_escalation_pct || 0);
     if (sla_tier !== undefined) updatePayload.sla_tier = sla_tier;
     if (payment_terms_days !== undefined) updatePayload.payment_terms_days = Number(payment_terms_days || 30);
     if (auto_renew !== undefined) updatePayload.auto_renew = Boolean(auto_renew);

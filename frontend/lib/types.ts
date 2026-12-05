@@ -445,7 +445,7 @@ export type ContractType =
 
 export type ContractStatus = "active" | "pending_renewal" | "expired" | "terminated";
 
-export type BillingFrequency = "monthly" | "quarterly" | "annually";
+export type BillingFrequency = "monthly" | "quarterly" | "half_yearly" | "annually";
 
 export type SlaTier = "premium" | "standard" | "basic";
 
@@ -462,6 +462,7 @@ export interface Contract {
   billing_frequency: BillingFrequency;
   contract_value_inr: number;
   billing_amount_per_cycle_inr: number;
+  annual_escalation_pct?: number;
   sla_tier: SlaTier;
   payment_terms_days: number;
   auto_renew: boolean;

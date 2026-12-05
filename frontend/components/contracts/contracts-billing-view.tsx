@@ -28,7 +28,6 @@ import {
   BillingInvoice,
   ContractType,
   BillingFrequency,
-  SlaTier,
 } from "@/lib/types";
 import { SlaPerformanceReport } from "@/lib/contracts/contracts-engine";
 
@@ -54,6 +53,7 @@ const CONTRACT_TYPE_LABELS: Record<string, string> = {
 const BILLING_FREQ_SUFFIX: Record<string, string> = {
   monthly: "mo",
   quarterly: "qtr",
+  half_yearly: "6mo",
   annually: "yr",
 };
 
@@ -80,12 +80,12 @@ export function ContractsBillingView({
   const [cSiteId, setCSiteId] = useState("");
   const [cNumber, setCNumber] = useState("");
   const [cType, setCType] = useState<ContractType>("full_om");
-  const [cSlaTier, setCSlaTier] = useState<SlaTier>("standard");
   const [cStartDate, setCStartDate] = useState(defaultStart);
   const [cEndDate, setCEndDate] = useState(defaultEnd);
   const [cBillingFreq, setCBillingFreq] = useState<BillingFrequency>("monthly");
   const [cAnnualValue, setCAnnualValue] = useState<number | "">("");
   const [cCycleAmount, setCCycleAmount] = useState<number | "">("");
+  const [cEscalationPct, setCEscalationPct] = useState<number | "">(0);
   const [cPaymentTerms, setCPaymentTerms] = useState<number | "">(30);
   const [cAutoRenew, setCAutoRenew] = useState(false);
   const [cTermsNotes, setCTermsNotes] = useState("");
@@ -131,12 +131,12 @@ export function ContractsBillingView({
     setCSiteId("");
     setCNumber(`AMC-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`);
     setCType("full_om");
-    setCSlaTier("standard");
     setCStartDate(defaultStart);
     setCEndDate(defaultEnd);
     setCBillingFreq("monthly");
     setCAnnualValue("");
     setCCycleAmount("");
+    setCEscalationPct(0);
     setCPaymentTerms(30);
     setCAutoRenew(false);
     setCTermsNotes("");
@@ -148,12 +148,12 @@ export function ContractsBillingView({
     setCSiteId(c.site_id);
     setCNumber(c.contract_number);
     setCType(c.contract_type);
-    setCSlaTier(c.sla_tier);
     setCStartDate(c.start_date);
     setCEndDate(c.end_date);
     setCBillingFreq(c.billing_frequency);
     setCAnnualValue(Number(c.contract_value_inr || 0));
     setCCycleAmount(Number(c.billing_amount_per_cycle_inr || 0));
+    setCEscalationPct(Number(c.annual_escalation_pct || 0));
     setCPaymentTerms(c.payment_terms_days || 30);
     setCAutoRenew(Boolean(c.auto_renew));
     setCTermsNotes(c.terms_notes || "");
@@ -172,7 +172,7 @@ export function ContractsBillingView({
     setCAnnualValue(annual);
     setCBillingFreq(freq);
     if (typeof annual === "number" && annual > 0) {
-      const divisor = freq === "monthly" ? 12 : freq === "quarterly" ? 4 : 1;
+      const divisor = freq === "monthly" ? 12 : freq === "quarterly" ? 4 : freq === "half_yearly" ? 2 : 1;
       setCCycleAmount(Math.round(annual / divisor));
     }
   }
@@ -194,12 +194,13 @@ export function ContractsBillingView({
           site_id: cSiteId,
           contract_number: cNumber.trim().toUpperCase(),
           contract_type: cType,
-          sla_tier: cSlaTier,
+          sla_tier: "standard",
           start_date: cStartDate,
           end_date: cEndDate,
           billing_frequency: cBillingFreq,
           contract_value_inr: Number(cAnnualValue) || 0,
           billing_amount_per_cycle_inr: Number(cCycleAmount) || 0,
+          annual_escalation_pct: Number(cEscalationPct) || 0,
           payment_terms_days: Number(cPaymentTerms) || 30,
           auto_renew: cAutoRenew,
           terms_notes: cTermsNotes.trim() || null,
@@ -441,9 +442,9 @@ export function ContractsBillingView({
                   <th className="p-3">Contract #</th>
                   <th className="p-3">Solar Plant</th>
                   <th className="p-3">Agreement Type</th>
-                  <th className="p-3">SLA Tier</th>
                   <th className="p-3 text-right">Annual Value</th>
                   <th className="p-3 text-right">Cycle Billing</th>
+                  <th className="p-3 text-center">Escalation</th>
                   <th className="p-3">Term Period</th>
                   <th className="p-3 text-center">Status</th>
                   <th className="p-3 text-right">Actions</th>
@@ -469,22 +470,15 @@ export function ContractsBillingView({
                         {CONTRACT_TYPE_LABELS[c.contract_type] || c.contract_type.replace(/_/g, " ")}
                       </Badge>
                     </td>
-                    <td className="p-3">
-                      <Badge
-                        variant="outline"
-                        className={`text-[10px] uppercase font-bold ${
-                          c.sla_tier === "premium" ? "bg-primary/10 text-primary border-primary/30" : "bg-muted text-muted-foreground"
-                        }`}
-                      >
-                        {c.sla_tier}
-                      </Badge>
-                    </td>
                     <td className="p-3 text-right font-mono font-bold text-foreground">
                       ₹{Number(c.contract_value_inr).toLocaleString("en-IN")}
                     </td>
                     <td className="p-3 text-right font-mono text-muted-foreground">
                       ₹{Number(c.billing_amount_per_cycle_inr).toLocaleString("en-IN")}/
                       {BILLING_FREQ_SUFFIX[c.billing_frequency] || "mo"}
+                    </td>
+                    <td className="p-3 text-center font-mono text-muted-foreground">
+                      {Number(c.annual_escalation_pct || 0) > 0 ? `+${Number(c.annual_escalation_pct)}%/yr` : "—"}
                     </td>
                     <td className="p-3 text-muted-foreground font-mono text-[11px]">
                       {c.start_date} → {c.end_date}
@@ -809,18 +803,6 @@ export function ContractsBillingView({
 
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1">
-                  <label className="font-medium">SLA Compliance Tier</label>
-                  <select
-                    value={cSlaTier}
-                    onChange={(e) => setCSlaTier(e.target.value as SlaTier)}
-                    className="w-full h-9 rounded-md border border-input bg-background px-2.5 py-1 text-xs"
-                  >
-                    <option value="standard">Standard (P1: 12h, P2: 24h, Uptime: 98%)</option>
-                    <option value="premium">Premium (P1: 8h, P2: 16h, Uptime: 99%)</option>
-                    <option value="basic">Basic (P1: 24h, P2: 48h, Uptime: 95%)</option>
-                  </select>
-                </div>
-                <div className="space-y-1">
                   <label className="font-medium">Billing Frequency</label>
                   <select
                     value={cBillingFreq}
@@ -829,8 +811,21 @@ export function ContractsBillingView({
                   >
                     <option value="monthly">Monthly</option>
                     <option value="quarterly">Quarterly</option>
+                    <option value="half_yearly">Half-Yearly</option>
                     <option value="annually">Annually</option>
                   </select>
+                </div>
+                <div className="space-y-1">
+                  <label className="font-medium">Annual Escalation (%)</label>
+                  <Input
+                    type="number"
+                    step="0.5"
+                    min="0"
+                    max="100"
+                    placeholder="e.g. 5"
+                    value={cEscalationPct}
+                    onChange={(e) => setCEscalationPct(e.target.value === "" ? "" : Number(e.target.value))}
+                  />
                 </div>
               </div>
 
