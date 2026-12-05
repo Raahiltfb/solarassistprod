@@ -14,7 +14,6 @@ import { toast } from "sonner";
 import { AlertCircle, Wrench, Building2, Clock, ArrowRight, ShieldAlert, CheckCircle2, UserX, AlertTriangle, RefreshCw, Globe, Plus, Wifi } from "lucide-react";
 import { Ticket, WorkOrder, Site, Alert } from "@/lib/types";
 import { parseUtcDate } from "@/lib/status-utils";
-import { AutomationSandboxModal } from "./automation-sandbox-modal";
 
 export interface ExtendedTicket extends Ticket {
   sites?: { name: string } | null;
@@ -653,8 +652,6 @@ export function NeedsAttentionQueue({
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
-            <AutomationSandboxModal sites={offlineSites.map((s) => ({ id: s.id, name: s.name }))} />
-
             {/* Filter Pills */}
             <div className="flex items-center gap-1.5 bg-muted/60 p-1 rounded-lg text-xs font-medium">
               <button

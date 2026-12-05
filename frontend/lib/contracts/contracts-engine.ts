@@ -22,8 +22,12 @@ export interface SlaPerformanceReport {
   total_breaches: number;
   avg_mttr_hours: number;
   sla_uptime_target_pct: number;
-  actual_uptime_pct: number;
+  actual_uptime_pct: number | null;
   uptime_breached: boolean;
+  scheduled_cleanings: number;
+  completed_cleanings_on_time: number;
+  cleaning_compliance_pct: number | null;
+  cleaning_breached: boolean;
   penalty_credit_inr: number;
   compliance_status: SlaComplianceStatus;
 }
@@ -53,9 +57,24 @@ export function calculateSlaPerformance(params: {
   contract: Contract;
   slaPolicy?: SlaPolicy | null;
   tickets: Ticket[];
-  actualUptimePct?: number;
+  actualUptimePct?: number | null;
+  cleaningVisits?: Array<{
+    status: string;
+    target_due_date?: string | null;
+    scheduled_date?: string | null;
+    completed_at?: string | null;
+  }>;
 }): SlaPerformanceReport {
-  const { contract, tickets, actualUptimePct = 99.2 } = params;
+  const { contract, tickets, cleaningVisits } = params;
+  const isCleaningOnlyContract =
+    contract.contract_type === "cleaning_only_amc" ||
+    contract.contract_type === "preventive_cleaning";
+  const actualUptimePct =
+    params.actualUptimePct !== undefined
+      ? params.actualUptimePct
+      : isCleaningOnlyContract
+      ? null
+      : 99.2;
   const tier = contract.sla_tier;
 
   // Fallback policy standards if not in DB
@@ -121,14 +140,40 @@ export function calculateSlaPerformance(params: {
     }
   }
 
-  // Check Uptime Guarantee
-  const uptimeBreached = actualUptimePct < policy.uptime_guarantee_percent;
-  if (uptimeBreached) {
+  // Check Uptime Guarantee (applicable to Full O&M / monitored contracts)
+  const uptimeBreached =
+    actualUptimePct !== null && actualUptimePct < policy.uptime_guarantee_percent;
+  if (uptimeBreached && actualUptimePct !== null) {
     const shortfall = policy.uptime_guarantee_percent - actualUptimePct;
     // 1% shortfall penalizes 5% of monthly cycle billing
     const uptimePenalty = (shortfall / 100) * 5 * contract.billing_amount_per_cycle_inr;
     penaltyCreditInr += uptimePenalty;
   }
+
+  // Check Cleaning Schedule Compliance (cleanings completed on or before target due date + 1 day grace)
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const dueOrCompletedVisits = (cleaningVisits || []).filter((v) => {
+    if (v.status === "completed") return true;
+    const due = v.scheduled_date || v.target_due_date;
+    return Boolean(due && due <= todayIso);
+  });
+  const scheduledCleanings = dueOrCompletedVisits.length;
+  let completedOnTime = 0;
+  for (const v of dueOrCompletedVisits) {
+    if (v.status !== "completed") continue;
+    const dueStr = v.scheduled_date || v.target_due_date;
+    if (!dueStr || !v.completed_at) {
+      completedOnTime++;
+      continue;
+    }
+    const dueEndMs = new Date(`${dueStr}T23:59:59Z`).getTime() + 86400_000; // 1-day operational grace
+    if (new Date(v.completed_at).getTime() <= dueEndMs) {
+      completedOnTime++;
+    }
+  }
+  const cleaningCompliancePct =
+    scheduledCleanings > 0 ? Math.round((completedOnTime / scheduledCleanings) * 100) : null;
+  const cleaningBreached = cleaningCompliancePct !== null && cleaningCompliancePct < 80;
 
   const totalBreaches = p1Breaches + p2Breaches + p3Breaches;
   const avgMttr = resolvedCount > 0 ? Number((totalResolutionHours / resolvedCount).toFixed(1)) : 0;
@@ -138,9 +183,13 @@ export function calculateSlaPerformance(params: {
   const finalPenalty = Math.min(maxAllowedPenalty, Math.round(penaltyCreditInr));
 
   let complianceStatus: SlaComplianceStatus = "COMPLIANT";
-  if (totalBreaches >= 2 || uptimeBreached) {
+  if (totalBreaches >= 2 || uptimeBreached || cleaningBreached) {
     complianceStatus = "BREACHED";
-  } else if (totalBreaches === 1 || actualUptimePct <= policy.uptime_guarantee_percent + 0.5) {
+  } else if (
+    totalBreaches === 1 ||
+    (actualUptimePct !== null && actualUptimePct <= policy.uptime_guarantee_percent + 0.5) ||
+    (cleaningCompliancePct !== null && cleaningCompliancePct < 95)
+  ) {
     complianceStatus = "AT_RISK";
   }
 
@@ -158,8 +207,12 @@ export function calculateSlaPerformance(params: {
     total_breaches: totalBreaches,
     avg_mttr_hours: avgMttr,
     sla_uptime_target_pct: policy.uptime_guarantee_percent,
-    actual_uptime_pct: Number(actualUptimePct.toFixed(2)),
+    actual_uptime_pct: actualUptimePct !== null ? Number(actualUptimePct.toFixed(2)) : null,
     uptime_breached: uptimeBreached,
+    scheduled_cleanings: scheduledCleanings,
+    completed_cleanings_on_time: completedOnTime,
+    cleaning_compliance_pct: cleaningCompliancePct,
+    cleaning_breached: cleaningBreached,
     penalty_credit_inr: finalPenalty,
     compliance_status: complianceStatus,
   };

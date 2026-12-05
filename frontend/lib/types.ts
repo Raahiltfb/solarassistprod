@@ -436,6 +436,8 @@ export interface InventoryTransaction {
 }
 
 export type ContractType =
+  | "cleaning_only_amc"
+  | "full_om"
   | "comprehensive_amc"
   | "semi_comprehensive"
   | "preventive_cleaning"

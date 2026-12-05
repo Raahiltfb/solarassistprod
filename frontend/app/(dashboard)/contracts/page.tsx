@@ -2,6 +2,7 @@ import { redirect } from "next/navigation";
 import { createClient, createServiceClient } from "@/lib/supabase/server";
 import { ContractsBillingView } from "@/components/contracts/contracts-billing-view";
 import { calculateSlaPerformance } from "@/lib/contracts/contracts-engine";
+import { getInverterStatus } from "@/lib/status-utils";
 import { FileCheck2, ShieldCheck } from "lucide-react";
 import { Contract } from "@/lib/types";
 
@@ -33,7 +34,7 @@ export default async function ContractsPage() {
   const [contractsRes, invoicesRes, sitesRes] = await Promise.all([
     serviceClient
       .from("contracts")
-      .select("*, sites(id, name, capacity_kwp, location), sla_policies(*)")
+      .select("*, sites(id, name, capacity_kwp, location, service_tier), sla_policies(*)")
       .eq("org_id", orgId)
       .order("created_at", { ascending: false }),
     serviceClient
@@ -41,32 +42,79 @@ export default async function ContractsPage() {
       .select("*, sites(name, capacity_kwp), contracts(contract_number, contract_type, sla_tier)")
       .eq("org_id", orgId)
       .order("invoice_date", { ascending: false }),
-    serviceClient.from("sites").select("id, name, capacity_kwp").order("name"),
+    serviceClient.from("sites").select("id, name, capacity_kwp, service_tier").order("name"),
   ]);
 
   const rawContracts = contractsRes.data ?? [];
-  const siteIds = rawContracts.map((c) => c.site_id);
+  const siteIds = Array.from(new Set(rawContracts.map((c) => c.site_id)));
 
   let allTickets: any[] = [];
+  let allCleaningVisits: any[] = [];
+  let allInverters: any[] = [];
+  const latestTelMap = new Map<string, any>();
+
   if (siteIds.length > 0) {
-    const { data: tData } = await serviceClient
-      .from("tickets")
-      .select("id, site_id, priority, status, created_at, resolved_at, sla_due_at")
-      .in("site_id", siteIds);
-    allTickets = tData ?? [];
+    const [ticketsRes, visitsRes, invsRes] = await Promise.all([
+      serviceClient
+        .from("tickets")
+        .select("id, site_id, priority, status, created_at, resolved_at, sla_due_at")
+        .in("site_id", siteIds),
+      serviceClient
+        .from("cleaning_visits")
+        .select("id, site_id, status, target_due_date, scheduled_date, completed_at")
+        .in("site_id", siteIds),
+      serviceClient
+        .from("inverters")
+        .select("id, site_id, status, last_seen_at")
+        .in("site_id", siteIds),
+    ]);
+
+    allTickets = ticketsRes.data ?? [];
+    allCleaningVisits = visitsRes.data ?? [];
+    allInverters = invsRes.data ?? [];
+
+    const invIds = allInverters.map((i) => i.id);
+    if (invIds.length > 0) {
+      const { data: latestTel } = await serviceClient.rpc("get_latest_telemetry", {
+        inverter_ids: invIds,
+      });
+      for (const row of latestTel ?? []) {
+        if (row?.inverter_id) latestTelMap.set(row.inverter_id, row);
+      }
+    }
   }
 
-  // Compute live SLA performance report for each contract
+  // Compute live SLA performance report for each contract using real tickets, cleaning visits, and inverter uptime
   const contractsWithPerformance = rawContracts.map((contract: Contract) => {
     const siteTickets = allTickets.filter((t) => t.site_id === contract.site_id);
-    const slaPolicy = Array.isArray(contract.sla_policies) && contract.sla_policies.length > 0
-      ? contract.sla_policies[0]
-      : null;
+    const siteVisits = allCleaningVisits.filter((v) => v.site_id === contract.site_id);
+    const siteInvs = allInverters.filter((i) => i.site_id === contract.site_id);
+
+    const isCleaningOnly =
+      contract.contract_type === "cleaning_only_amc" ||
+      contract.contract_type === "preventive_cleaning" ||
+      (contract.sites as any)?.service_tier === "cleaning_only";
+
+    let realUptimePct: number | null = null;
+    if (!isCleaningOnly && siteInvs.length > 0) {
+      const healthyInvs = siteInvs.filter((inv) => {
+        const st = getInverterStatus(inv, latestTelMap.get(inv.id));
+        return st !== "OFFLINE" && st !== "FAULT";
+      }).length;
+      realUptimePct = Number(((healthyInvs / siteInvs.length) * 100).toFixed(2));
+    }
+
+    const slaPolicy =
+      Array.isArray(contract.sla_policies) && contract.sla_policies.length > 0
+        ? contract.sla_policies[0]
+        : null;
 
     const slaPerformance = calculateSlaPerformance({
       contract,
       slaPolicy,
       tickets: siteTickets,
+      actualUptimePct: realUptimePct,
+      cleaningVisits: siteVisits,
     });
 
     return {
@@ -84,13 +132,13 @@ export default async function ContractsPage() {
             <span>Operational Infrastructure</span>
           </div>
           <h1 className="text-2xl font-bold font-display tracking-tight text-foreground flex items-center gap-2.5">
-            <span>SLA Tracking, Contracts & Billing</span>
+            <span>Contracts, SLA & Billing</span>
             <span className="text-xs px-2 py-0.5 rounded-full bg-primary/10 text-primary font-mono font-medium flex items-center gap-1">
               <ShieldCheck className="h-3 w-3" /> AMC Governance
             </span>
           </h1>
           <p className="text-xs text-muted-foreground mt-0.5">
-            Manage annual maintenance agreements, track MTTR and uptime SLA guarantees in real time, and generate automated billing invoices.
+            Manage Cleaning-Only AMC and Full O&M agreements, track on-schedule cleanings & ticket turnaround SLAs, and issue billing invoices.
           </p>
         </div>
       </div>

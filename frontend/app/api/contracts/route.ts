@@ -130,7 +130,7 @@ export async function POST(req: NextRequest) {
       site_id,
       client_org_id,
       contract_number,
-      contract_type = "comprehensive_amc",
+      contract_type = "full_om",
       start_date,
       end_date,
       billing_frequency = "monthly",
@@ -140,13 +140,14 @@ export async function POST(req: NextRequest) {
       payment_terms_days = 30,
       auto_renew = false,
       terms_notes,
+      penalty_per_hour_breach_inr,
     } = body;
 
     if (!site_id || !contract_number || !start_date || !end_date) {
       return NextResponse.json({ error: "Missing required contract fields" }, { status: 400 });
     }
 
-    // 1. Create or upsert contract
+    // 1. Create contract
     const { data: contract, error: contractErr } = await serviceClient
       .from("contracts")
       .insert({
@@ -166,18 +167,153 @@ export async function POST(req: NextRequest) {
         auto_renew: Boolean(auto_renew),
         terms_notes: terms_notes || null,
       })
-      .select()
+      .select("*, sites(id, name, capacity_kwp, location)")
       .single();
 
     if (contractErr) {
       return NextResponse.json({ error: contractErr.message }, { status: 422 });
     }
 
-    // 2. Provision SLA policy
-    const slaPolicyData = generateDefaultSlaPolicy(contract.id, orgId, sla_tier);
-    await serviceClient.from("sla_policies").insert(slaPolicyData);
+    // 2. Provision SLA policy (defaults to internal compliance tracking with ₹0 penalty unless explicitly configured)
+    const slaPolicyData = {
+      ...generateDefaultSlaPolicy(contract.id, orgId, sla_tier),
+      penalty_per_hour_breach_inr:
+        penalty_per_hour_breach_inr !== undefined && penalty_per_hour_breach_inr !== ""
+          ? Number(penalty_per_hour_breach_inr)
+          : 0,
+    };
+    const { data: insertedPolicy } = await serviceClient
+      .from("sla_policies")
+      .insert(slaPolicyData)
+      .select("*")
+      .single();
 
-    return NextResponse.json({ success: true, contract }, { status: 201 });
+    const fullContract = {
+      ...contract,
+      sla_policies: insertedPolicy ? [insertedPolicy] : [],
+    };
+
+    return NextResponse.json({ success: true, contract: fullContract }, { status: 201 });
+  } catch (err: any) {
+    return NextResponse.json({ error: err.message || "Internal server error" }, { status: 500 });
+  }
+}
+
+export async function PATCH(req: NextRequest) {
+  try {
+    const sb = await createClient();
+    const {
+      data: { user },
+    } = await sb.auth.getUser();
+
+    if (!user) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const serviceClient = createServiceClient();
+    const { data: profile } = await serviceClient
+      .from("profiles")
+      .select("role, org_id")
+      .eq("id", user.id)
+      .single();
+
+    if (!profile || (profile.role !== "super_admin" && profile.role !== "epc_admin")) {
+      return NextResponse.json({ error: "Forbidden: Admin privileges required" }, { status: 403 });
+    }
+
+    const body = await req.json();
+    const {
+      id,
+      site_id,
+      contract_number,
+      contract_type,
+      start_date,
+      end_date,
+      status,
+      billing_frequency,
+      contract_value_inr,
+      billing_amount_per_cycle_inr,
+      sla_tier,
+      payment_terms_days,
+      auto_renew,
+      terms_notes,
+    } = body;
+
+    if (!id) {
+      return NextResponse.json({ error: "Contract ID is required" }, { status: 400 });
+    }
+
+    const updatePayload: Record<string, any> = {
+      updated_at: new Date().toISOString(),
+    };
+    if (site_id !== undefined) updatePayload.site_id = site_id;
+    if (contract_number !== undefined) updatePayload.contract_number = contract_number.trim().toUpperCase();
+    if (contract_type !== undefined) updatePayload.contract_type = contract_type;
+    if (start_date !== undefined) updatePayload.start_date = start_date;
+    if (end_date !== undefined) updatePayload.end_date = end_date;
+    if (status !== undefined) updatePayload.status = status;
+    if (billing_frequency !== undefined) updatePayload.billing_frequency = billing_frequency;
+    if (contract_value_inr !== undefined) updatePayload.contract_value_inr = Number(contract_value_inr || 0);
+    if (billing_amount_per_cycle_inr !== undefined) updatePayload.billing_amount_per_cycle_inr = Number(billing_amount_per_cycle_inr || 0);
+    if (sla_tier !== undefined) updatePayload.sla_tier = sla_tier;
+    if (payment_terms_days !== undefined) updatePayload.payment_terms_days = Number(payment_terms_days || 30);
+    if (auto_renew !== undefined) updatePayload.auto_renew = Boolean(auto_renew);
+    if (terms_notes !== undefined) updatePayload.terms_notes = terms_notes || null;
+
+    const { data: updated, error } = await serviceClient
+      .from("contracts")
+      .update(updatePayload)
+      .eq("id", id)
+      .select("*, sites(id, name, capacity_kwp, location), sla_policies(*)")
+      .single();
+
+    if (error) {
+      return NextResponse.json({ error: error.message }, { status: 422 });
+    }
+
+    return NextResponse.json({ success: true, contract: updated });
+  } catch (err: any) {
+    return NextResponse.json({ error: err.message || "Internal server error" }, { status: 500 });
+  }
+}
+
+export async function DELETE(req: NextRequest) {
+  try {
+    const sb = await createClient();
+    const {
+      data: { user },
+    } = await sb.auth.getUser();
+
+    if (!user) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const serviceClient = createServiceClient();
+    const { data: profile } = await serviceClient
+      .from("profiles")
+      .select("role")
+      .eq("id", user.id)
+      .single();
+
+    if (!profile || (profile.role !== "super_admin" && profile.role !== "epc_admin")) {
+      return NextResponse.json({ error: "Forbidden: Admin privileges required" }, { status: 403 });
+    }
+
+    const { searchParams } = new URL(req.url);
+    const id = searchParams.get("id");
+    if (!id) {
+      return NextResponse.json({ error: "Contract ID is required" }, { status: 400 });
+    }
+
+    await serviceClient.from("billing_invoices").delete().eq("contract_id", id);
+    await serviceClient.from("sla_policies").delete().eq("contract_id", id);
+    const { error } = await serviceClient.from("contracts").delete().eq("id", id);
+
+    if (error) {
+      return NextResponse.json({ error: error.message }, { status: 422 });
+    }
+
+    return NextResponse.json({ success: true });
   } catch (err: any) {
     return NextResponse.json({ error: err.message || "Internal server error" }, { status: 500 });
   }

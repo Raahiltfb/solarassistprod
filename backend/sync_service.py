@@ -2,7 +2,7 @@ import os
 import time
 import logging
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from typing import Set
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import requests
@@ -160,101 +160,250 @@ SEVERITY_TO_PRIORITY = {
     "low": "p4"
 }
 
+def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    import math
+    r = 6371.0
+    dlat = math.radians(lat2 - lat1)
+    dlon = math.radians(lon2 - lon1)
+    a = (
+        math.sin(dlat / 2) ** 2
+        + math.cos(math.radians(lat1)) * math.cos(math.radians(lat2)) * math.sin(dlon / 2) ** 2
+    )
+    return r * 2 * math.atan2(math.sqrt(a), math.sqrt(max(0.0, 1 - a)))
+
+
+def _select_optimal_technician(site_id: str, org_id: str) -> tuple:
+    """Workload- and proximity-balanced technician assignment (matches TS Decision Engine)."""
+    today_date = datetime.now(timezone.utc).date().isoformat()
+    # Priority 1: Technician already scheduled at this exact site today
+    try:
+        site_wos = supabase_get("work_orders", params={
+            "site_id": f"eq.{site_id}",
+            "scheduled_date": f"eq.{today_date}",
+            "technician_id": "not.is.null",
+            "status": "in.(scheduled,en_route,in_progress)"
+        })
+        if site_wos:
+            tech_id = site_wos[0]["technician_id"]
+            prof = supabase_get("profiles", params={"id": f"eq.{tech_id}"})
+            tech_name = prof[0].get("full_name") if prof else "Assigned Field Tech"
+            return tech_id, tech_name
+    except Exception as e:
+        logger.error(f"Error querying site WOs for technician assignment: {e}")
+
+    # Priority 2: Workload-balanced + nearest technician to site
+    try:
+        sites = supabase_get("sites", params={"id": f"eq.{site_id}"})
+        site = sites[0] if sites else {}
+        site_lat = float(site.get("latitude") or 19.076)
+        site_lng = float(site.get("longitude") or 72.8777)
+
+        techs = supabase_get("profiles", params={"role": "eq.technician", "org_id": f"eq.{org_id}"})
+        if not techs:
+            techs = supabase_get("profiles", params={"role": "eq.technician"})
+        if not techs:
+            return None, None
+
+        open_wos = supabase_get("work_orders", params={
+            "technician_id": "not.is.null",
+            "status": "in.(scheduled,en_route,in_progress)"
+        })
+        workloads: dict = {}
+        for wo in (open_wos or []):
+            tid = wo.get("technician_id")
+            if tid:
+                workloads[tid] = workloads.get(tid, 0) + 1
+
+        best_tech = None
+        best_score = float("inf")
+        for t in techs:
+            active_jobs = workloads.get(t["id"], 0)
+            if active_jobs >= 3:
+                continue
+            t_lat = float(t.get("base_latitude") or 19.076)
+            t_lng = float(t.get("base_longitude") or 72.8777)
+            score = (active_jobs * 50.0) + _haversine_km(site_lat, site_lng, t_lat, t_lng)
+            if score < best_score:
+                best_score = score
+                best_tech = t
+
+        if not best_tech:
+            best_tech = min(
+                techs,
+                key=lambda t: _haversine_km(
+                    site_lat, site_lng,
+                    float(t.get("base_latitude") or 19.076),
+                    float(t.get("base_longitude") or 72.8777),
+                ),
+            )
+        return best_tech["id"], best_tech.get("full_name") or "Field Tech"
+    except Exception as e:
+        logger.error(f"Error selecting optimal technician: {e}")
+        return None, None
+
+
 def process_alert_automation_python(alert_row: dict):
-    """Idempotent Python helper to create/associate Ticket and Draft Work Order for actionable alerts."""
+    """
+    OEM-Agnostic 6-Class Severity & Recurrence Decision Automation Engine:
+    Evaluates any incoming OEM/synthetic alert -> classifies into:
+      ESCALATE | NOTIFY | MONITOR | DISPATCH_IMMEDIATELY | SCHEDULE | INVESTIGATE
+    -> persists classification on alert, creates idempotent Ticket with SLA due time,
+       and immediately dispatches / schedules optimal technician when pre-authorized.
+    """
     try:
         alert_id = alert_row.get("id")
-        requires_technician = alert_row.get("requires_technician", False)
         status = alert_row.get("status")
-        
-        if not requires_technician or status != "open":
-            logger.info(f"Skipping automation for alert {alert_id}: requires_technician is False or status is not open.")
+        if not alert_id or status != "open":
             return
-            
+
         org_id = alert_row.get("org_id")
         site_id = alert_row.get("site_id")
-        code = alert_row.get("code")
-        title = alert_row.get("title", "")
-        description = alert_row.get("description", "")
-        severity = alert_row.get("severity", "medium")
+        code = str(alert_row.get("alarm_code") or alert_row.get("code") or "")
+        code_upper = code.upper()
+        title = str(alert_row.get("title") or "")
+        title_upper = title.upper()
+        description = str(alert_row.get("description") or "")
+        severity = str(alert_row.get("severity") or "medium").lower()
+        requires_technician = alert_row.get("requires_technician")
+        is_auto_resolvable = bool(alert_row.get("is_auto_resolvable", False))
         priority = SEVERITY_TO_PRIORITY.get(severity, "p3")
-        
-        # 1. Idempotent Ticket Lookup / Creation
+
+        # Count 7-day recurrences of this fault code at this site
+        seven_days_ago = (datetime.now(timezone.utc) - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        recent_alerts = supabase_get("alerts", params={
+            "site_id": f"eq.{site_id}",
+            "code": f"eq.{alert_row.get('code')}",
+            "triggered_at": f"gte.{seven_days_ago}",
+            "select": "id"
+        }) or []
+        recent_count = max(1, len(recent_alerts))
+
+        # 6-Class Decision Matrix (OEM-agnostic)
+        decision_class = "INVESTIGATE"
+        confidence_pct = 70
+        reasoning = f"Operational alert ({code}) queued for engineering review before field dispatch."
+        create_ticket = True
+        create_job = False
+
+        if recent_count >= 3:
+            decision_class = "ESCALATE"
+            confidence_pct = 95
+            reasoning = f"Recurring fault ({recent_count} occurrences in 7 days). Escalated for senior review and urgent field inspection."
+            create_ticket = True
+            create_job = True
+        elif any(k in code_upper for k in ("GRID", "NO-GRID")) or any(k in title_upper for k in ("GRID OUTAGE", "GRID FAULT")):
+            decision_class = "NOTIFY"
+            confidence_pct = 90
+            reasoning = f"External grid outage ({code}). Waiting for grid restoration and auto-resolve; no physical technician visit dispatched."
+            create_ticket = False
+            create_job = False
+        elif requires_technician is False or (severity == "low" and not requires_technician) or (is_auto_resolvable and severity in ("low", "medium") and not requires_technician):
+            decision_class = "MONITOR"
+            confidence_pct = 85
+            reasoning = f"Transient/non-critical telemetry anomaly ({code}). Monitoring for persistence or auto-resolution."
+            create_ticket = False
+            create_job = False
+        elif severity == "critical" or "SHUTDOWN" in title_upper or "ISO" in code_upper:
+            decision_class = "DISPATCH_IMMEDIATELY"
+            confidence_pct = 95
+            reasoning = f"Critical plant outage/fault ({code}: {title}). Pre-authorized urgent dispatch assigned immediately."
+            create_ticket = True
+            create_job = True
+        elif severity == "high" or "STRING" in title_upper or "UNDERPERFORM" in title_upper:
+            decision_class = "SCHEDULE"
+            confidence_pct = 85
+            reasoning = f"High-severity/performance fault ({code}). Field inspection scheduled automatically."
+            create_ticket = True
+            create_job = True
+        else:
+            decision_class = "INVESTIGATE"
+            confidence_pct = 70
+            reasoning = f"Medium-severity operational alert ({code}). Ticket opened for admin review."
+            create_ticket = True
+            create_job = False
+
+        # Persist classification metadata onto alert (best-effort if columns exist)
+        try:
+            supabase_patch("alerts", {
+                "action_decision_class": decision_class,
+                "decision_confidence_pct": confidence_pct,
+                "decision_reasoning": reasoning,
+            }, params={"id": f"eq.{alert_id}"})
+        except Exception:
+            pass
+
+        if not create_ticket:
+            logger.info(f"[Automation] Alert {alert_id} ({code}) -> {decision_class}: no ticket/dispatch required.")
+            return
+
+        # 1. Idempotent Ticket Lookup / Creation with SLA due time
         existing_tickets = supabase_get("tickets", params={
             "alert_id": f"eq.{alert_id}",
             "status": "in.(open,in_progress,on_hold)"
         })
-        
+
         ticket_id = None
         if existing_tickets:
             ticket_id = existing_tickets[0]["id"]
             logger.info(f"Reusing active Ticket ID {ticket_id} for alert {alert_id}")
         else:
+            sla_hours = 4 if priority == "p1" else (12 if priority == "p2" else 24)
+            sla_due_iso = (datetime.now(timezone.utc) + timedelta(hours=sla_hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
             ticket_payload = {
                 "org_id": org_id,
                 "site_id": site_id,
                 "alert_id": alert_id,
-                "title": f"[ALARM] {title}",
-                "description": f"Automated ticket created for alert code {code}. {description}",
+                "title": f"[{decision_class}] {title}",
+                "description": f"Action Decision: {decision_class} ({confidence_pct}% Confidence)\nReasoning: {reasoning}\n\nAlert Code: {code}. {description}",
                 "status": "open",
-                "priority": priority
+                "priority": priority,
+                "sla_due_at": sla_due_iso,
             }
             res_ticket = supabase_post("tickets", [ticket_payload], headers_override={"Prefer": "return=representation"})
             if res_ticket:
                 ticket_id = res_ticket[0]["id"]
-                logger.info(f"Created Ticket ID {ticket_id} for alert {alert_id}")
-                
-        if not ticket_id:
+                logger.info(f"[Automation] Created Ticket {ticket_id} ({decision_class}, {priority}) for alert {alert_id}")
+                try:
+                    supabase_patch("alerts", {"ticket_id": ticket_id}, params={"id": f"eq.{alert_id}"})
+                except Exception:
+                    pass
+
+        if not ticket_id or not create_job:
             return
-            
-        # 2. Idempotent Draft Work Order Lookup / Creation
+
+        # 2. Idempotent Work Order Lookup / Creation & Optimal Tech Assignment
         existing_wos = supabase_get("work_orders", params={
             "ticket_id": f"eq.{ticket_id}",
             "status": "in.(draft,scheduled,en_route,in_progress)"
         })
-        
+
         if existing_wos:
             logger.info(f"Reusing active Work Order ID {existing_wos[0]['id']} for Ticket {ticket_id}")
         else:
-            # Priority 1: Technician already at this site today
             today_date = datetime.now(timezone.utc).date().isoformat()
-            technician_id = None
-            try:
-                site_wos = supabase_get("work_orders", params={
-                    "site_id": f"eq.{site_id}",
-                    "scheduled_date": f"eq.{today_date}",
-                    "technician_id": "not.is.null"
-                })
-                if site_wos:
-                    technician_id = site_wos[0]["technician_id"]
-                    logger.info(f"Assigning technician {technician_id} because they have another Job at this site today.")
-            except Exception as e:
-                logger.error(f"Error querying existing WOs for technician assignment: {e}")
-                
-            if not technician_id:
-                try:
-                    techs = supabase_get("profiles", params={"role": "eq.technician"})
-                    if techs:
-                        technician_id = techs[0]["id"]
-                        logger.info(f"Fallback assignment to technician {technician_id}.")
-                except Exception as e:
-                    logger.error(f"Error falling back to any technician: {e}")
-                    
+            technician_id, technician_name = _select_optimal_technician(site_id, org_id)
+
             wo_payload = {
                 "org_id": org_id,
                 "site_id": site_id,
                 "ticket_id": ticket_id,
                 "technician_id": technician_id,
-                "title": f"Alarm Investigation: {title}",
-                "description": f"Field investigation task for alert code {code}. {description}\nRecommended Action: {alert_row.get('recommended_action', 'Perform manual inspection.')}",
+                "title": f"[{decision_class}] {title}",
+                "description": (
+                    f"Automated Job Dispatch [{decision_class}]\n"
+                    f"Reasoning: {reasoning}\n"
+                    f"Assigned Tech: {technician_name or 'Unassigned'}\n\n"
+                    f"Alert Code: {code}. {description}\n"
+                    f"Recommended Action: {alert_row.get('recommended_action', 'Perform field inspection.')}"
+                ),
                 "type": "alarm_investigation",
                 "status": "scheduled" if technician_id else "draft",
                 "scheduled_date": today_date if technician_id else None,
-                "estimated_duration_mins": 60
+                "estimated_duration_mins": 120 if priority == "p1" else 60,
             }
             res_wo = supabase_post("work_orders", [wo_payload], headers_override={"Prefer": "return=representation"})
             if res_wo:
-                logger.info(f"Created Work Order ID {res_wo[0]['id']} for Ticket {ticket_id}")
+                logger.info(f"[Automation] Dispatched Work Order {res_wo[0]['id']} ({decision_class}) -> tech={technician_name}")
     except Exception as e:
         logger.error(f"Error processing alert automation for alert {alert_row.get('id')}: {e}", exc_info=True)
 
