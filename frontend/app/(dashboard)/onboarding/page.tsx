@@ -1,7 +1,7 @@
 import { redirect } from "next/navigation";
 import { createClient, createServiceClient } from "@/lib/supabase/server";
 import { OnboardingWizard } from "@/components/onboarding/onboarding-wizard";
-import { PlusCircle, Sparkles } from "lucide-react";
+import { PlusCircle, CheckCircle2 } from "lucide-react";
 
 export const dynamic = "force-dynamic";
 
@@ -42,7 +42,7 @@ export default async function OnboardingPage() {
           <h1 className="text-2xl font-bold font-display tracking-tight text-foreground flex items-center gap-2.5">
             <span>Automated Plant Onboarding</span>
             <span className="text-xs px-2 py-0.5 rounded-full bg-primary/10 text-primary font-mono font-medium flex items-center gap-1">
-              <Sparkles className="h-3 w-3" /> Zero Manual Stitching
+              <CheckCircle2 className="h-3 w-3" /> Zero Manual Stitching
             </span>
           </h1>
           <p className="text-xs text-muted-foreground mt-0.5">

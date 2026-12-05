@@ -14,7 +14,6 @@ import {
   Plus, 
   Trash2, 
   Loader2, 
-  Sparkles,
   ShieldCheck,
   Zap
 } from "lucide-react";
@@ -663,7 +662,7 @@ export function OnboardingWizard({ cleaningLocations, clientProfiles }: Onboardi
                 </>
               ) : (
                 <>
-                  <Sparkles className="h-4 w-4" />
+                  <CheckCircle2 className="h-4 w-4" />
                   <span>Execute Automated Onboarding</span>
                 </>
               )}

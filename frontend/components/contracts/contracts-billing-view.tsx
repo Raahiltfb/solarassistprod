@@ -17,7 +17,6 @@ import {
   FileText,
   Pencil,
   Trash2,
-  Sparkles,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -732,7 +731,7 @@ export function ContractsBillingView({
           </div>
 
           <div className="p-3.5 rounded-xl border border-dashed bg-muted/20 flex items-center gap-2.5 text-xs text-muted-foreground">
-            <Sparkles className="h-4 w-4 text-primary shrink-0" />
+            <FileCheck2 className="h-4 w-4 text-primary shrink-0" />
             <span>
               <strong className="text-foreground">Planned Integrations:</strong> Zoho Books invoice sync and digital contract e-signing will connect directly into this module in the next billing pass.
             </span>

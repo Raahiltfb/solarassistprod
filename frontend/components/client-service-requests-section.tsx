@@ -20,8 +20,7 @@ import {
   Cpu,
   UserCheck,
   Calendar,
-  Layers,
-  Sparkles
+  Layers
 } from "lucide-react";
 import { 
   ResponsiveContainer, 
