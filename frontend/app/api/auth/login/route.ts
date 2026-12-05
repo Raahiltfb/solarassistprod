@@ -57,6 +57,10 @@ const USERNAME_ALIAS_MAP: Record<string, string> = {
   "raj.hatole": "raj",
   "rajhatole": "raj",
 
+  "viki": "viki",
+  "viki.hivrale": "viki",
+  "vikihivrale": "viki",
+
   // Client Portals
   "anoopam": "anoopam",
   "anoopammission": "anoopam",
