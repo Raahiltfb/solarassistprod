@@ -10,9 +10,14 @@ import { AlertTriangle, CheckCircle2, Clock, SprayCan, ArrowRight, Building2 } f
 import { getSiteStatus } from "@/lib/status-utils";
 import { formatDate } from "@/lib/utils";
 import { KpiCard } from "@/components/kpi-card";
+import { analyzeStringAnomalies, StringAnomaly } from "@/lib/string-anomaly-engine";
 
 import { FleetStatusBanner } from "@/components/command-center/fleet-status-banner";
-import { NeedsAttentionQueue } from "@/components/command-center/needs-attention-queue";
+import {
+  NeedsAttentionQueue,
+  DashboardStringIssue,
+  DashboardCleaningIssue,
+} from "@/components/command-center/needs-attention-queue";
 import { TodaysOperationsTracker } from "@/components/command-center/todays-operations-tracker";
 import { FleetActivityFeed } from "@/components/command-center/fleet-activity-feed";
 import { FleetSiteMatrix } from "@/components/command-center/fleet-site-matrix";
@@ -271,14 +276,48 @@ export default async function DashboardPage() {
     ) ?? null;
   const canonicalVisits = canonicalVisitsRes.data ?? [];
 
-  // Fetch telemetry snapshots per inverter
+  // Fetch telemetry snapshots per inverter + fleet string metadata & telemetry for Technical Intelligence
+  const monitoredSites = sites.filter((s) => s.service_tier !== "cleaning_only");
+  const monitoredSiteIds = new Set(monitoredSites.map((s) => s.id));
+  const monitoredInverters = inverters.filter((i) => monitoredSiteIds.has(i.site_id));
   const inverterIds = inverters.map((i) => i.id);
-  let latestTelemetry: any[] = [];
+  const monitoredInverterIds = monitoredInverters.map((i) => i.id);
 
-  if (inverterIds.length > 0) {
-    const latestTelsRes = await sb.rpc("get_latest_telemetry", { inverter_ids: inverterIds });
-    latestTelemetry = latestTelsRes.data ?? [];
+  async function fetchStringsChunked(invIds: string[]): Promise<any[]> {
+    if (invIds.length === 0) return [];
+    const CHUNK = 50;
+    const chunks: string[][] = [];
+    for (let i = 0; i < invIds.length; i += CHUNK) {
+      chunks.push(invIds.slice(i, i + CHUNK));
+    }
+    const results = await Promise.all(
+      chunks.map(async (c) => {
+        const { data } = await sb
+          .from("strings")
+          .select("id, inverter_id, string_index, capacity_kw, status")
+          .in("inverter_id", c);
+        return data ?? [];
+      })
+    );
+    return results.flat();
   }
+
+  const [latestTelsRes, allStrings, fleetStringTelemetryRes] = await Promise.all([
+    inverterIds.length > 0
+      ? sb.rpc("get_latest_telemetry", { inverter_ids: inverterIds })
+      : Promise.resolve({ data: [] }),
+    fetchStringsChunked(monitoredInverterIds),
+    monitoredInverterIds.length > 0
+      ? sb
+          .from("string_telemetry")
+          .select("string_id, timestamp, voltage_v, current_a, power_kw, status")
+          .order("timestamp", { ascending: false })
+          .limit(3000)
+      : Promise.resolve({ data: [] }),
+  ]);
+
+  const latestTelemetry: any[] = latestTelsRes.data ?? [];
+  const fleetStringTelemetry: any[] = fleetStringTelemetryRes.data ?? [];
 
   // Telemetry lookup maps
   const latestTelemetryMap = new Map<string, any>();
@@ -346,22 +385,14 @@ export default async function DashboardPage() {
     siteInvertersMap.set(inv.site_id, list);
   }
 
-  let onlineSites = 0;
-  let normalSites = 0;
-  let attentionSites = 0;
-  let offlineSites = 0;
+  let fullOfflineSites = 0;
+  let partialOfflineSites = 0;
 
   const offlineSitesList: any[] = [];
 
-  for (const site of sites) {
-    if (site.service_tier === "cleaning_only") {
-      continue; // Exclude cleaning-only sites from technical monitoring/telemetry status
-    }
+  for (const site of monitoredSites) {
     const siteInvs = siteInvertersMap.get(site.id) ?? [];
     const status = getSiteStatus(siteInvs, latestTelemetryMap, undefined, site.service_tier);
-
-    const siteTickets = tickets.filter((t) => t.site_id === site.id && t.status !== "resolved" && t.status !== "closed");
-    const siteAlerts = activeAlerts.filter((a) => a.site_id === site.id && (a.status === "open" || a.status === "acknowledged"));
 
     const offlineInvsCount = siteInvs.filter((i) => {
       const st = getSiteStatus([i], latestTelemetryMap);
@@ -369,9 +400,11 @@ export default async function DashboardPage() {
     }).length;
 
     if (status === "OFFLINE" || status === "PARTIALLY ONLINE" || offlineInvsCount > 0) {
-      attentionSites++;
-      if (status === "OFFLINE") {
-        offlineSites++;
+      const isPartial = status === "PARTIALLY ONLINE" || (status !== "OFFLINE" && offlineInvsCount < siteInvs.length);
+      if (isPartial) {
+        partialOfflineSites++;
+      } else {
+        fullOfflineSites++;
       }
 
       offlineSitesList.push({
@@ -379,17 +412,148 @@ export default async function DashboardPage() {
         status,
         offlineInvertersCount: offlineInvsCount || (status === "OFFLINE" ? siteInvs.length || 1 : 1),
         totalInvertersCount: siteInvs.length || 1,
-        isPartialOutage: status === "PARTIALLY ONLINE",
+        isPartialOutage: isPartial,
       });
-    } else if (siteTickets.length > 0 || siteAlerts.length > 0) {
-      attentionSites++;
-    } else {
-      normalSites++;
     }
   }
 
-  const onlineInverters = inverters.filter((i) => getSiteStatus([i], latestTelemetryMap) !== "OFFLINE").length;
-  const offlineInverters = inverters.filter((i) => getSiteStatus([i], latestTelemetryMap) === "OFFLINE").length;
+  const offlineInverters = monitoredInverters.filter((i) => getSiteStatus([i], latestTelemetryMap) === "OFFLINE").length;
+
+  // =========================================================
+  // LIVE STRING ISSUES (Aligned with Technical Intelligence)
+  // =========================================================
+  const telemetryStringAnomalies: StringAnomaly[] = analyzeStringAnomalies(
+    fleetStringTelemetry,
+    allStrings,
+    monitoredInverters,
+    monitoredSites
+  );
+
+  // Merge verified DB string deviation alerts (exact same guard as Technical Intelligence)
+  const existingStringKeys = new Set(
+    telemetryStringAnomalies.map((a) => `${a.site_id}:${a.inverter_id}:${a.string_index}`)
+  );
+  const dbStringAnomalies: StringAnomaly[] = [];
+  for (const alt of activeAlerts) {
+    const isStrDev =
+      alt.code === "STRING_PERFORMANCE_DEVIATION" ||
+      alt.code === "STRING_ANOMALY" ||
+      Boolean(alt.metrics?.actual_current && alt.metrics?.string_index);
+    if (!isStrDev) continue;
+    if (
+      !alt.metrics ||
+      Number(alt.metrics.actual_current || 0) <= 0 ||
+      Number(alt.metrics.expected_current || 0) <= 0 ||
+      !alt.metrics.string_index
+    ) {
+      continue;
+    }
+    const invObj =
+      monitoredInverters.find((i) => i.id === alt.inverter_id) ||
+      monitoredInverters.find((i) => i.site_id === alt.site_id);
+    const strIdx = Number(alt.metrics.string_index || 1);
+    const matchedString = allStrings.find(
+      (s) => s.inverter_id === invObj?.id && s.string_index === strIdx
+    );
+    if (!matchedString && !alt.device_id) continue;
+    const key = `${alt.site_id}:${invObj?.id || "site"}:${strIdx}`;
+    if (existingStringKeys.has(key)) continue;
+
+    const siteObj = monitoredSites.find((s) => s.id === alt.site_id);
+    dbStringAnomalies.push({
+      id: `alert-${alt.id}`,
+      string_id: matchedString?.id || alt.device_id,
+      string_index: strIdx,
+      inverter_id: invObj?.id || alt.inverter_id || "",
+      inverter_name: invObj?.serial_number ? `SN: ${invObj.serial_number}` : "Main Inverter",
+      site_id: alt.site_id,
+      site_name: siteObj?.name || alt.sites?.name || "Site",
+      type: "sustained_underperformance",
+      severity: alt.severity === "critical" ? "critical" : alt.severity === "high" ? "high" : "medium",
+      action_recommendation: alt.ticket_id ? "NOTIFY" : "CREATE_SERVICE_REQUEST",
+      actual_current_a: Number(alt.metrics.actual_current || 0),
+      benchmark_current_a: Number(alt.metrics.expected_current || 0),
+      historical_current_a: Number(alt.metrics.historical_current || 0),
+      expected_current_a: Number(alt.metrics.expected_current || 0),
+      actual_voltage_v: Number(alt.metrics.voltage || 0),
+      benchmark_voltage_v: Number(alt.metrics.voltage || 0),
+      historical_voltage_v: Number(alt.metrics.voltage || 0),
+      expected_voltage_v: Number(alt.metrics.voltage || 0),
+      deviation_abs_a: Number(alt.metrics.deviation_abs || 0),
+      deviation_pct: Number(alt.metrics.deviation_pct || -25),
+      historical_deviation_pct: Number(alt.metrics.historical_deviation_pct || 0),
+      voltage_deviation_pct: 0,
+      duration_mins: 60,
+      first_detected_at: alt.triggered_at,
+      last_detected_at: alt.triggered_at,
+      benchmark_methodology: "Peer String Deviation Baseline",
+      peer_strings_included: [1, 2],
+      peer_strings_excluded: [],
+      estimated_loss_kwh: Number(alt.estimated_impact_kwh || 10.5),
+      estimated_loss_inr: Math.round(Number(alt.estimated_impact_kwh || 10.5) * 7.5),
+      status: "active",
+      linked_ticket_id: alt.ticket_id || null,
+      explanation_notes: alt.description || alt.title || "String performance deviation detected.",
+      recommended_action: alt.recommended_action || "Inspect string connectors and shading.",
+    });
+    existingStringKeys.add(key);
+  }
+
+  // Keep only active string-level anomalies (offline inverters stay strictly in Offline Sites)
+  const activeStringAnomalies = [...telemetryStringAnomalies, ...dbStringAnomalies].filter(
+    (a) =>
+      a.status === "active" &&
+      a.type !== "inverter_offline" &&
+      a.type !== "global_low_production"
+  );
+
+  // Group string anomalies by site for Command Center
+  const stringIssuesBySite = new Map<string, StringAnomaly[]>();
+  for (const anomaly of activeStringAnomalies) {
+    const list = stringIssuesBySite.get(anomaly.site_id) ?? [];
+    list.push(anomaly);
+    stringIssuesBySite.set(anomaly.site_id, list);
+  }
+
+  const stringIssuesList: DashboardStringIssue[] = Array.from(stringIssuesBySite.entries())
+    .map(([siteId, list]) => {
+      const disconnected = list.filter((a) => a.type === "string_disconnected");
+      const underperforming = list.filter((a) => a.type !== "string_disconnected");
+      const dailyLossInr = list.reduce((sum, a) => sum + Number(a.estimated_loss_inr || 0), 0);
+      const dailyLossKwh = list.reduce((sum, a) => sum + Number(a.estimated_loss_kwh || 0), 0);
+      const primary = disconnected[0] || list[0];
+      const topSummary =
+        primary.type === "string_disconnected"
+          ? `String ${primary.string_index} disconnected (${primary.actual_current_a.toFixed(1)}A vs ${primary.benchmark_current_a.toFixed(1)}A peer)`
+          : `String ${primary.string_index} at ${primary.deviation_pct.toFixed(0)}% vs peer (${primary.actual_current_a.toFixed(1)}A vs ${primary.benchmark_current_a.toFixed(1)}A)`;
+      const latestDetected = list.reduce(
+        (latest, a) =>
+          new Date(a.last_detected_at).getTime() > new Date(latest).getTime()
+            ? a.last_detected_at
+            : latest,
+        list[0].last_detected_at
+      );
+
+      return {
+        siteId,
+        siteName: primary.site_name,
+        flaggedStringsCount: list.length,
+        disconnectedCount: disconnected.length,
+        underperformingCount: underperforming.length,
+        dailyLossInr,
+        dailyLossKwh,
+        topSummary,
+        detectedAt: latestDetected,
+      };
+    })
+    .sort((a, b) => {
+      if (b.disconnectedCount !== a.disconnectedCount) return b.disconnectedCount - a.disconnectedCount;
+      return b.dailyLossInr - a.dailyLossInr;
+    });
+
+  const stringIssueSitesCount = stringIssuesList.length;
+  const flaggedStringsCount = activeStringAnomalies.length;
+  const stringDailyLossInr = stringIssuesList.reduce((sum, s) => sum + s.dailyLossInr, 0);
 
   function isConnectivityTicket(t: any) {
     return (
@@ -399,36 +563,117 @@ export default async function DashboardPage() {
     );
   }
 
+  const INTERNET_ALARM_RE = /internet|network|communicat|wi-?fi|datalogger|gprs|lan\b|1D4C2/i;
+  const offlineSiteIdSet = new Set(offlineSitesList.map((s) => s.id));
+  const stringIssueSiteIdSet = new Set(stringIssuesList.map((s) => s.siteId));
+
   const openTickets = tickets.filter(
     (t) => t.status !== "resolved" && t.status !== "closed" && !isConnectivityTicket(t)
   );
-  const openAlerts = activeAlerts.filter((a) => a.status === "open" || a.status === "acknowledged");
+
+  // Count distinct sites with unresolved non-string, non-offline-internet alerts not already linked to an open ticket
+  const otherAlertSites = new Set<string>();
+  for (const a of activeAlerts) {
+    if (a.status !== "open" && a.status !== "acknowledged") continue;
+    if (tickets.some((t) => t.alert_id === a.id && t.status !== "resolved" && t.status !== "closed")) {
+      continue;
+    }
+    const isStrDev =
+      a.code === "STRING_PERFORMANCE_DEVIATION" ||
+      a.code === "STRING_ANOMALY" ||
+      Boolean(a.metrics?.actual_current && a.metrics?.string_index);
+    if (isStrDev) continue;
+    if (
+      a.site_id &&
+      offlineSiteIdSet.has(a.site_id) &&
+      INTERNET_ALARM_RE.test(`${a.code} ${a.title} ${a.alarm_code || ""}`)
+    ) {
+      continue;
+    }
+    otherAlertSites.add(a.site_id || a.id);
+  }
+  const otherAlertsCount = otherAlertSites.size;
 
   // Today's work orders (scheduled, en_route, in_progress, completed)
   const todayWorkOrders = workOrders.filter((wo) => wo.scheduled_date === todayStr);
 
-  // Concise Cleaning Overview calculation
+  // =========================================================
+  // ACCURATE OVERDUE CLEANING CALCULATION
+  // A site is only overdue if:
+  //   1) It has a real last_cleaned_on AND its due date (next_cleaning_date or last_cleaned_on + cycle) < today, OR
+  //   2) It has an active uncompleted cleaning_visits row with scheduled_date < today.
+  // Never-cleaned sites with no scheduled visit are NOT marked overdue.
+  // =========================================================
   const now = new Date();
   const next7Days = new Date(now.getTime() + 7 * 86400_000).toISOString().split("T")[0];
 
-  let cleaningsDueThisWeek = 0;
-  let overdueCleanings = 0;
-
-  for (const site of sites) {
-    const targetDate = site.next_cleaning_date;
-    if (targetDate) {
-      if (targetDate < todayStr) overdueCleanings++;
-      else if (targetDate <= next7Days) cleaningsDueThisWeek++;
-    } else if (site.last_cleaned_on && site.cleaning_cycle_days) {
-      const lastCleanedDate = new Date(site.last_cleaned_on);
-      const suggestedDate = new Date(lastCleanedDate.getTime() + site.cleaning_cycle_days * 86400_000)
-        .toISOString()
-        .split("T")[0];
-
-      if (suggestedDate < todayStr) overdueCleanings++;
-      else if (suggestedDate <= next7Days) cleaningsDueThisWeek++;
+  const overdueVisitBySite = new Map<string, any>();
+  for (const visit of canonicalVisits) {
+    if (
+      visit.site_id &&
+      visit.scheduled_date &&
+      visit.scheduled_date < todayStr &&
+      !["completed", "acknowledged", "cancelled"].includes(visit.status)
+    ) {
+      const existing = overdueVisitBySite.get(visit.site_id);
+      if (!existing || visit.scheduled_date < existing.scheduled_date) {
+        overdueVisitBySite.set(visit.site_id, visit);
+      }
     }
   }
+
+  let cleaningsDueThisWeek = 0;
+  const cleaningIssuesList: DashboardCleaningIssue[] = [];
+
+  for (const site of sites) {
+    const overdueVisit = overdueVisitBySite.get(site.id);
+    let dueDate: string | null = null;
+    let reason = "";
+
+    if (site.last_cleaned_on) {
+      if (site.next_cleaning_date) {
+        dueDate = site.next_cleaning_date;
+      } else if (site.cleaning_cycle_days) {
+        const lastCleanedDate = new Date(site.last_cleaned_on);
+        dueDate = new Date(lastCleanedDate.getTime() + site.cleaning_cycle_days * 86400_000)
+          .toISOString()
+          .split("T")[0];
+      }
+      reason = `${site.cleaning_cycle_days || 15}-day cleaning cycle exceeded`;
+    }
+
+    if (overdueVisit && (!dueDate || overdueVisit.scheduled_date < dueDate)) {
+      dueDate = overdueVisit.scheduled_date;
+      reason = `Scheduled visit (${overdueVisit.scheduled_date}) not completed`;
+    }
+
+    if (dueDate) {
+      if (dueDate < todayStr) {
+        const daysOverdue = Math.max(
+          1,
+          Math.floor((new Date(todayStr).getTime() - new Date(dueDate).getTime()) / 86400_000)
+        );
+        cleaningIssuesList.push({
+          siteId: site.id,
+          siteName: site.name,
+          daysOverdue,
+          dueDate,
+          lastCleanedOn: site.last_cleaned_on || null,
+          reason,
+        });
+      } else if (dueDate <= next7Days) {
+        cleaningsDueThisWeek++;
+      }
+    }
+  }
+
+  cleaningIssuesList.sort((a, b) => b.daysOverdue - a.daysOverdue);
+  const overdueCleanings = cleaningIssuesList.length;
+
+  const monthlyCleaningsCompleted = canonicalVisits.filter(
+    (v) => v.status === "completed" || v.status === "acknowledged"
+  ).length;
+  const monthlyCleaningsTotal = canonicalVisits.length;
 
   // Enrich sites for Matrix component
   const enrichedMatrixSites = sites.map((site) => {
@@ -456,8 +701,33 @@ export default async function DashboardPage() {
   });
 
   const unassignedWorkOrdersCount = workOrders.filter(
-    (wo) => !wo.technician_id && wo.status !== "completed" && wo.status !== "cancelled"
+    (wo) =>
+      !wo.technician_id &&
+      wo.status !== "completed" &&
+      wo.status !== "cancelled" &&
+      !tickets.some((t) => t.id === wo.ticket_id && t.status !== "resolved")
   ).length;
+
+  const overdueStandaloneWoCount = workOrders.filter(
+    (wo) =>
+      wo.technician_id &&
+      wo.scheduled_date &&
+      wo.scheduled_date < todayStr &&
+      wo.status !== "completed" &&
+      wo.status !== "cancelled" &&
+      !tickets.some((t) => t.id === wo.ticket_id && t.status !== "resolved")
+  ).length;
+
+  const pendingFieldJobsCount = unassignedWorkOrdersCount + overdueStandaloneWoCount;
+
+  const totalActionItems =
+    overdueCleanings +
+    fullOfflineSites +
+    partialOfflineSites +
+    stringIssueSitesCount +
+    openTickets.length +
+    otherAlertsCount +
+    pendingFieldJobsCount;
 
   return (
     <div className="space-y-8 pb-12" data-testid="dashboard-page">
@@ -466,40 +736,46 @@ export default async function DashboardPage() {
         <div>
           <h1 className="text-3xl lg:text-4xl font-display font-bold tracking-tight text-foreground flex items-center gap-3">
             <span>Operations Command Center</span>
-            {attentionSites > 0 && (
+            {totalActionItems > 0 && (
               <Badge variant="destructive" className="text-xs font-mono font-bold uppercase tracking-wider">
-                {attentionSites} {attentionSites === 1 ? "Site Needs Action" : "Sites Need Action"}
+                {totalActionItems} {totalActionItems === 1 ? "Action Item" : "Action Items"}
               </Badge>
             )}
           </h1>
           <p className="text-sm text-muted-foreground mt-1">
-            Real-time incident dispatch, outage alerts, equipment fault tracking, and field execution supervision.
+            Immediate daily overview of Cleanings, Offline Sites, String Issues, and Other Operational Faults.
           </p>
         </div>
       </div>
 
-      {/* 1. Fleet Executive Status Banner & Metric Cards */}
+      {/* 1. Fleet Executive Status Banner & 4 Core Pillar Cards */}
       <FleetStatusBanner
         totalSites={sites.length}
-        onlineSites={onlineSites}
-        normalSites={normalSites}
-        attentionSites={attentionSites}
-        offlineSites={offlineSites}
-        totalInverters={inverters.length}
-        onlineInverters={onlineInverters}
-        offlineInverters={offlineInverters}
-        openTicketsCount={openTickets.length}
-        openAlertsCount={openAlerts.length}
+        monitoredSitesCount={monitoredSites.length}
         overdueCleanings={overdueCleanings}
-        unassignedJobsCount={unassignedWorkOrdersCount}
+        cleaningsDueThisWeek={cleaningsDueThisWeek}
+        monthlyCleaningsCompleted={monthlyCleaningsCompleted}
+        monthlyCleaningsTotal={monthlyCleaningsTotal}
+        offlineSites={fullOfflineSites}
+        partialOfflineSites={partialOfflineSites}
+        offlineInverters={offlineInverters}
+        totalInverters={monitoredInverters.length}
+        stringIssueSitesCount={stringIssueSitesCount}
+        flaggedStringsCount={flaggedStringsCount}
+        stringDailyLossInr={stringDailyLossInr}
+        openTicketsCount={openTickets.length}
+        otherAlertsCount={otherAlertsCount}
+        unassignedJobsCount={pendingFieldJobsCount}
       />
 
-      {/* 2. Needs Attention Deduplicated Incident Queue */}
+      {/* 2. Needs Attention Deduplicated Incident Queue (Organized by the 4 Pillars) */}
       <NeedsAttentionQueue
         tickets={tickets}
         workOrders={workOrders}
         offlineSites={offlineSitesList}
         alerts={activeAlerts}
+        stringIssues={stringIssuesList}
+        cleaningIssues={cleaningIssuesList}
         latestSyncRun={latestSyncRun}
       />
 

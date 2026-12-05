@@ -6,12 +6,39 @@ import { useRouter } from "next/navigation";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+  DialogFooter,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from "@/components/ui/select";
+import {
+  Select,
+  SelectTrigger,
+  SelectValue,
+  SelectContent,
+  SelectItem,
+} from "@/components/ui/select";
 import { toast } from "sonner";
-import { AlertCircle, Wrench, Building2, Clock, ArrowRight, ShieldAlert, CheckCircle2, UserX, AlertTriangle, RefreshCw, Globe, Plus, Wifi } from "lucide-react";
+import {
+  Wrench,
+  Clock,
+  ArrowRight,
+  ShieldAlert,
+  CheckCircle2,
+  UserX,
+  AlertTriangle,
+  RefreshCw,
+  Globe,
+  Plus,
+  WifiOff,
+  Layers,
+  SprayCan,
+} from "lucide-react";
 import { Ticket, WorkOrder, Site, Alert } from "@/lib/types";
 import { parseUtcDate } from "@/lib/status-utils";
 
@@ -28,17 +55,44 @@ export interface ExtendedWorkOrder extends WorkOrder {
 
 export interface ExtendedSite extends Site {
   offlineInvertersCount?: number;
+  totalInvertersCount?: number;
+  isPartialOutage?: boolean;
 }
 
 export interface ExtendedAlert extends Alert {
   sites?: { name: string } | null;
 }
 
+export interface DashboardStringIssue {
+  siteId: string;
+  siteName: string;
+  flaggedStringsCount: number;
+  disconnectedCount: number;
+  underperformingCount: number;
+  dailyLossInr: number;
+  dailyLossKwh: number;
+  topSummary: string;
+  detectedAt: string;
+}
+
+export interface DashboardCleaningIssue {
+  siteId: string;
+  siteName: string;
+  daysOverdue: number;
+  dueDate: string;
+  lastCleanedOn: string | null;
+  reason: string;
+}
+
+type QueueCategory = "cleanings" | "offline" | "strings" | "other";
+
 interface NeedsAttentionQueueProps {
   tickets: ExtendedTicket[];
   workOrders: ExtendedWorkOrder[];
   offlineSites: ExtendedSite[];
   alerts: ExtendedAlert[];
+  stringIssues?: DashboardStringIssue[];
+  cleaningIssues?: DashboardCleaningIssue[];
   latestSyncRun?: { status?: string; error_message?: string; completed_at?: string } | null;
 }
 
@@ -49,16 +103,16 @@ function formatUnresolvedDuration(timestampStr?: string | null): string {
   const diffMs = Math.max(0, Date.now() - date.getTime());
   const diffMins = Math.floor(diffMs / 60000);
   if (diffMins < 60) {
-    return `${diffMins}m unresolved`;
+    return `${diffMins}m open`;
   }
   const diffHours = Math.floor(diffMins / 60);
   if (diffHours < 24) {
     const remMins = diffMins % 60;
-    return `${diffHours}h ${remMins}m unresolved`;
+    return `${diffHours}h ${remMins}m open`;
   }
   const diffDays = Math.floor(diffHours / 24);
   const remHours = diffHours % 24;
-  return `${diffDays}d ${remHours}h unresolved`;
+  return `${diffDays}d ${remHours}h open`;
 }
 
 const INTERNET_ALARM_RE = /internet|network|communicat|wi-?fi|datalogger|gprs|lan\b|1D4C2/i;
@@ -71,24 +125,40 @@ function isConnectivityTicket(t: ExtendedTicket) {
   );
 }
 
+function isStringDeviationAlert(a: ExtendedAlert) {
+  return (
+    a.code === "STRING_PERFORMANCE_DEVIATION" ||
+    a.code === "STRING_ANOMALY" ||
+    Boolean((a as any).metrics?.actual_current && (a as any).metrics?.string_index)
+  );
+}
+
 const SEVERITY_RANK: Record<string, number> = { critical: 0, high: 1, medium: 2, low: 3 };
+const CATEGORY_LABEL: Record<QueueCategory, string> = {
+  cleanings: "Cleaning",
+  offline: "Offline Site",
+  strings: "String Issue",
+  other: "Other Issue",
+};
 
 export function NeedsAttentionQueue({
   tickets,
   workOrders,
   offlineSites,
   alerts,
+  stringIssues = [],
+  cleaningIssues = [],
   latestSyncRun,
 }: NeedsAttentionQueueProps) {
   const router = useRouter();
-  const [filter, setFilter] = useState<"all" | "p1" | "unassigned" | "offline">("all");
+  const [filter, setFilter] = useState<"all" | QueueCategory>("all");
   const [acknowledgedInternetSites, setAcknowledgedInternetSites] = useState<Set<string>>(new Set());
   const [submittingSiteId, setSubmittingSiteId] = useState<string | null>(null);
   const [undoneSites, setUndoneSites] = useState<Set<string>>(new Set());
 
-  // A sync run only counts as "failing" if it genuinely errored (skipped overlap runs are filtered server-side)
   const isSyncFailing = latestSyncRun?.status === "failed";
-  const istHour = (new Date().getUTCHours() + 5 + (new Date().getUTCMinutes() + 30 >= 60 ? 1 : 0)) % 24;
+  const istHour =
+    (new Date().getUTCHours() + 5 + (new Date().getUTCMinutes() + 30 >= 60 ? 1 : 0)) % 24;
   const isNightIST = istHour < 6 || istHour >= 19;
 
   async function handleUndoInternet(siteId: string, siteName: string, ticketId: string | null) {
@@ -134,14 +204,16 @@ export function NeedsAttentionQueue({
   function openCreateTicketModal(siteId: string, siteName: string, defaultCause = "internet_outage") {
     setTargetSite({ id: siteId, name: siteName });
     setTicketForm({
-      title: defaultCause === "internet_outage"
-        ? `[Internet/WiFi Down] ${siteName} Datalogger Disconnected`
-        : `[Inverter Disconnection] ${siteName}`,
+      title:
+        defaultCause === "internet_outage"
+          ? `[Internet/WiFi Down] ${siteName} Datalogger Disconnected`
+          : `[Inverter Disconnection] ${siteName}`,
       rootCause: defaultCause,
       priority: defaultCause === "internet_outage" ? "p4" : "p1",
-      description: defaultCause === "internet_outage"
-        ? `Local WiFi/router disconnection observed. Inverter operating locally without internet gateway. Customer scope.`
-        : `Inverter telemetry heartbeat ceased. Potential hardware trip, DC isolation, or grid disconnect.`,
+      description:
+        defaultCause === "internet_outage"
+          ? `Local WiFi/router disconnection observed. Inverter operating locally without internet gateway. Customer scope.`
+          : `Inverter telemetry heartbeat ceased. Potential hardware trip, DC isolation, or grid disconnect.`,
       dispatchTechnician: defaultCause !== "internet_outage",
     });
     setCreateTicketOpen(true);
@@ -228,7 +300,10 @@ export function NeedsAttentionQueue({
 
   const todayStr = new Date().toISOString().split("T")[0];
 
-  // 1. Identify Unassigned or Overdue Work Orders (Excluding draft or completed)
+  const offlineSiteIds = new Set(offlineSites.map((s) => s.id));
+  const stringIssueSiteIds = new Set(stringIssues.map((s) => s.siteId));
+
+  // Unassigned / overdue work orders
   const unassignedWorkOrders = workOrders.filter(
     (wo) => !wo.technician_id && wo.status !== "completed" && wo.status !== "cancelled"
   );
@@ -241,68 +316,54 @@ export function NeedsAttentionQueue({
       wo.status !== "cancelled"
   );
 
-  // 2. Identify open / acknowledged alerts that don't have an open ticket linked yet
-  const unresolvedAlertsWithoutTicket = alerts.filter(
-    (a) =>
-      (a.status === "open" || a.status === "acknowledged") &&
-      !tickets.some((t) => t.alert_id === a.id && t.status !== "resolved" && t.status !== "closed")
-  );
+  // Unresolved alerts not already linked to an open ticket, not duplicated in String Issues, and not internet alarms on already-listed Offline Sites
+  const unresolvedAlertsWithoutTicket = alerts.filter((a) => {
+    if (a.status !== "open" && a.status !== "acknowledged") return false;
+    if (tickets.some((t) => t.alert_id === a.id && t.status !== "resolved" && t.status !== "closed")) {
+      return false;
+    }
+    if (isStringDeviationAlert(a) && a.site_id && stringIssueSiteIds.has(a.site_id)) {
+      return false;
+    }
+    if (
+      a.site_id &&
+      offlineSiteIds.has(a.site_id) &&
+      INTERNET_ALARM_RE.test(`${a.code} ${a.title} ${a.alarm_code || ""}`)
+    ) {
+      return false;
+    }
+    return true;
+  });
 
-  // Deduplicated incidents array
+  // Unified, deduplicated operational queue mapped cleanly to the 4 pillars
   const incidents = [
-    // Verification Failed Tickets (Reopened post-repair)
-    ...tickets
-      .filter((t) => (t as any).verification_status === "verification_failed" || (t as any).reopened_count > 0)
-      .map((t) => ({
-        id: `failed-verification-${t.id}`,
-        type: "verification_failed" as const,
-        siteName: t.sites?.name || "Site",
-        siteId: t.site_id,
-        title: `REPAIR VERIFICATION FAILED: ${t.title}`,
-        subtitle: `Technician marked repair completed but post-repair telemetry shows fault persists · Reopened ${(t as any).reopened_count || 1}x`,
-        actionExplanation: `TELEMETRY VERIFICATION FAILED — Post-repair string telemetry measured below peer baseline. Ticket reopened & escalated to ${t.priority.toUpperCase()}.`,
-        severity: "critical" as const,
-        timestamp: (t as any).reopened_at || (t as any).updated_at || t.created_at,
-        actionUrl: `/tickets/${t.id}`,
-        actionLabel: "Inspect Verification Failure",
-        badgeText: "VERIFICATION FAILED",
-        badgeVariant: "destructive" as const,
-      })),
+    // =========================================================
+    // PILLAR 1: CLEANINGS (Overdue Sites)
+    // =========================================================
+    ...cleaningIssues.map((ci) => ({
+      id: `cleaning-${ci.siteId}`,
+      category: "cleanings" as QueueCategory,
+      type: "overdue_cleaning" as const,
+      siteName: ci.siteName,
+      siteId: ci.siteId,
+      title: `Cleaning Overdue by ${ci.daysOverdue} ${ci.daysOverdue === 1 ? "day" : "days"}`,
+      subtitle: `Due ${ci.dueDate} · ${ci.lastCleanedOn ? `Last cleaned ${ci.lastCleanedOn}` : ci.reason}`,
+      actionExplanation: `Schedule a technician visit in Cleaning Planner or log the completed cleaning if already done on site.`,
+      severity: ci.daysOverdue >= 7 ? ("high" as const) : ("medium" as const),
+      timestamp: ci.dueDate,
+      actionUrl: "/cleaning",
+      actionLabel: "Open Cleaning",
+      badgeText: `${ci.daysOverdue}D OVERDUE`,
+      badgeVariant: ci.daysOverdue >= 7 ? ("destructive" as const) : ("warning" as const),
+    })),
 
-    // OEM Polling / Sync Failure alert (only genuine API failures — skipped overlap runs are ignored upstream)
-    ...(isSyncFailing
-      ? [
-        {
-          id: "sync-failure",
-          type: "sync_failure" as const,
-          siteName: "OEM API Daemon",
-          siteId: "system",
-          title: "OEM Telemetry Synchronization Failure",
-          subtitle: `Polling failed: ${latestSyncRun?.error_message || "API connection timeout"}`,
-          actionExplanation: "TELEMETRY POLLING FAILURE — Solis Cloud API did not respond. Next scheduled poll retries automatically (every 15 min). Offline sites below are NOT escalated while sync is failing.",
-          severity: "high" as const,
-          timestamp: latestSyncRun?.completed_at || new Date().toISOString(),
-          actionUrl: "",
-          actionLabel: "",
-          badgeText: "OEM Poll Failed",
-          badgeVariant: "warning" as const,
-          hideAction: true,
-        },
-      ]
-      : []),
-
-    // Offline & Partially Disconnected Sites/Inverters — auto-classified root cause
-    // (Only include sites that do not already have an open ticket or unresolved alerts card)
-    ...offlineSites
-      .filter((site) => {
-        const hasOpenTicket = tickets.some((t) => t.site_id === site.id && t.status !== "resolved" && t.status !== "closed");
-        const hasOpenAlert = unresolvedAlertsWithoutTicket.some((a) => a.site_id === site.id);
-        return !hasOpenTicket && !hasOpenAlert;
-      })
-      .map((site) => {
-      const isPartial = (site as any).isPartialOutage;
-      const offlineCount = (site as any).offlineInvertersCount || 1;
-      const totalCount = (site as any).totalInvertersCount || 1;
+    // =========================================================
+    // PILLAR 2: OFFLINE SITES (Full & Partial Outages)
+    // =========================================================
+    ...offlineSites.map((site) => {
+      const isPartial = Boolean(site.isPartialOutage);
+      const offlineCount = site.offlineInvertersCount || 1;
+      const totalCount = site.totalInvertersCount || 1;
 
       const openSiteTickets = tickets.filter(
         (t) => t.site_id === site.id && t.status !== "resolved" && t.status !== "closed"
@@ -311,7 +372,6 @@ export function NeedsAttentionQueue({
       const otherTicket = openSiteTickets.find((t) => !isConnectivityTicket(t));
       const linkedWo = otherTicket ? workOrders.find((wo) => wo.ticket_id === otherTicket.id) : undefined;
 
-      // OEM-reported internet/communication alarm for this site
       const internetAlarm = alerts.find(
         (a) =>
           a.site_id === site.id &&
@@ -320,11 +380,16 @@ export function NeedsAttentionQueue({
       );
 
       const ticketStatus = otherTicket
-        ? `Ticket ${otherTicket.priority.toUpperCase()} open${linkedWo ? ` · Job ${linkedWo.status}${linkedWo.profiles?.full_name ? ` → ${linkedWo.profiles.full_name}` : " (unassigned)"}` : " · no technician dispatched"}`
-        : "No ticket raised (site-offline events are not auto-ticketed)";
+        ? `Ticket ${otherTicket.priority.toUpperCase()} open${
+            linkedWo
+              ? ` · Job ${linkedWo.status}${linkedWo.profiles?.full_name ? ` → ${linkedWo.profiles.full_name}` : " (unassigned)"}`
+              : " · no technician dispatched"
+          }`
+        : "No hardware ticket raised yet";
 
       const base = {
         id: `site-${site.id}`,
+        category: "offline" as QueueCategory,
         type: "site_offline" as const,
         siteName: site.name,
         siteId: site.id,
@@ -334,149 +399,265 @@ export function NeedsAttentionQueue({
         ticketStatus,
         hasTicket: !!otherTicket,
         connectivityTicketId: connectivityTicket?.id || null,
+        impactedInvertersCount: offlineCount,
       };
 
-      // 1. Human-confirmed internet outage (persisted as a connectivity ticket in DB)
+      // 1. Human-confirmed internet outage
       if ((connectivityTicket && !undoneSites.has(site.id)) || acknowledgedInternetSites.has(site.id)) {
         return {
           ...base,
           rootCause: "internet_confirmed" as const,
-          title: `${site.name} — Internet / Datalogger Offline`,
-          subtitle: `Marked as client-side connectivity issue · Out of O&M scope · No alerts or dispatch will be raised`,
-          actionExplanation: `SUPPRESSED — Root cause confirmed as router/WiFi outage. Auto-clears when the datalogger reconnects. Use "Undo" if this was wrong.`,
+          title: `Internet / Datalogger Offline (Client Scope)`,
+          subtitle: `${offlineCount}/${totalCount} inverters silent · Marked as customer WiFi/router issue`,
+          actionExplanation: `Suppressed — no O&M dispatch needed. Auto-clears when router reconnects. Click Undo if this is actually an inverter fault.`,
           severity: "low" as const,
           timestamp: connectivityTicket?.created_at || site.created_at,
-          badgeText: "INTERNET (CONFIRMED)",
+          badgeText: "INTERNET CONFIRMED",
           badgeVariant: "secondary" as const,
         };
       }
 
-      // 2. Our polling is failing — data is stale for everyone, not a site problem
+      // 2. Polling is failing
       if (isSyncFailing) {
         return {
           ...base,
           rootCause: "sync" as const,
-          title: `${site.name} — Data stale (OEM sync failing)`,
-          subtitle: `Solis Cloud API not responding. Inverters may be generating normally. Will re-evaluate after next successful poll.`,
-          actionExplanation: `AUTO-CLASSIFIED: API SYNC — no action needed, no ticket raised.`,
+          title: `Telemetry Stale (OEM Sync Retrying)`,
+          subtitle: `OEM API did not respond on last poll. Plant may still be generating normally.`,
+          actionExplanation: `Wait for next automatic 15-minute sync before dispatching anyone.`,
           severity: "low" as const,
           badgeText: "API SYNC",
           badgeVariant: "secondary" as const,
         };
       }
 
-      // 3. Inverter itself reported an internet / communication loss alarm
+      // 3. Inverter reported communication/internet loss alarm
       if (internetAlarm) {
         return {
           ...base,
           rootCause: "internet_auto" as const,
-          title: `${site.name} — Internet / Datalogger Offline`,
-          subtitle: `OEM alarm "${internetAlarm.title}" (${internetAlarm.code}) · Client-side connectivity`,
-          actionExplanation: `AUTO-CLASSIFIED: INTERNET — inverter reported loss of network. No P1 escalation. Notify client to restore router/WiFi.`,
+          title: `Likely WiFi / Datalogger Disconnected`,
+          subtitle: `OEM reported "${internetAlarm.title}" (${internetAlarm.code}) · ${offlineCount}/${totalCount} inverters affected`,
+          actionExplanation: `Ask client to restart WiFi router/datalogger, or click "Confirm Internet" to suppress alerts until online.`,
           severity: "low" as const,
           badgeText: "INTERNET (AUTO)",
           badgeVariant: "secondary" as const,
         };
       }
 
-      // 4. Night-time: inverters sleep after sunset — not a fault
+      // 4. Night-time standby
       if (isNightIST) {
         return {
           ...base,
           rootCause: "night" as const,
-          title: `${site.name} — Offline (night standby)`,
-          subtitle: `No irradiance — inverters power down after sunset. Will re-evaluate after sunrise.`,
-          actionExplanation: `AUTO-CLASSIFIED: NIGHT STANDBY — not escalated.`,
+          title: `Offline (Night Standby)`,
+          subtitle: `No sunlight — inverters sleep after sunset and will be re-checked after sunrise.`,
+          actionExplanation: `No action needed tonight.`,
           severity: "low" as const,
-          badgeText: "NIGHT",
+          badgeText: "NIGHT STANDBY",
           badgeVariant: "secondary" as const,
         };
       }
 
-      // 5. Partial outage: other inverters on the same site/network are reporting → internet is fine → genuine inverter fault
+      // 5. Partial outage (high-confidence inverter/breaker fault)
       if (isPartial) {
         return {
           ...base,
           rootCause: "hardware" as const,
-          title: `${site.name} — Inverter Fault (${offlineCount} of ${totalCount} offline)`,
-          subtitle: `Other inverters on this site are reporting, so the site internet is up — this is an inverter / AC breaker / DC isolator issue.`,
+          title: `Inverter Fault — ${offlineCount} of ${totalCount} Inverters Offline`,
+          subtitle: `Other inverters at this site are online, so internet is working. Likely inverter trip, AC breaker, or DC isolator.`,
           actionExplanation: otherTicket
-            ? `AUTO-CLASSIFIED: HARDWARE (high confidence). ${ticketStatus}.`
-            : `AUTO-CLASSIFIED: HARDWARE (high confidence). Raise a P1 ticket & dispatch.`,
+            ? `Active ticket in progress (${ticketStatus}). Follow up with technician.`
+            : `Create a P1 ticket and dispatch a technician to inspect the tripped inverter.`,
           severity: "critical" as const,
           badgeText: "INVERTER FAULT",
           badgeVariant: "destructive" as const,
         };
       }
 
-      // 6. Whole site silent, no alarm, daytime — ambiguous; most often internet
+      // 6. Whole site silent during daytime — unconfirmed
       return {
         ...base,
         rootCause: "unconfirmed" as const,
-        title: `${site.name} — All inverters silent (cause unconfirmed)`,
-        subtitle: `All ${totalCount} inverter(s) stopped reporting with no OEM alarm. Usually router/WiFi; could be a grid trip or main breaker. Call client to confirm.`,
-        actionExplanation: `NEEDS CONFIRMATION — mark as Internet Down (suppresses alerts) or raise a ticket if the client confirms no generation.`,
-        severity: "medium" as const,
-        badgeText: "UNCONFIRMED",
+        title: `All ${totalCount} ${totalCount === 1 ? "Inverter" : "Inverters"} Offline (Cause Unconfirmed)`,
+        subtitle: `Stopped reporting with no OEM fault code. Usually router/WiFi down, or a main AC/grid trip.`,
+        actionExplanation: `Call site contact to check router & main breaker — then either "Mark Internet Down" or "Create Ticket".`,
+        severity: "high" as const,
+        badgeText: "NEEDS CHECK",
         badgeVariant: "warning" as const,
       };
     }),
 
-    // Open Tickets (connectivity tickets are folded into their site card above)
+    // =========================================================
+    // PILLAR 3: STRING ISSUES (Live from Technical Intelligence)
+    // =========================================================
+    ...stringIssues.map((si) => {
+      const parts: string[] = [];
+      if (si.disconnectedCount > 0) {
+        parts.push(`${si.disconnectedCount} ${si.disconnectedCount === 1 ? "String" : "Strings"} Disconnected`);
+      }
+      if (si.underperformingCount > 0) {
+        parts.push(`${si.underperformingCount} Underperforming`);
+      }
+      const title = parts.length > 0 ? parts.join(" · ") : `${si.flaggedStringsCount} Flagged String(s)`;
+      const lossText =
+        si.dailyLossInr > 0
+          ? `Est. loss ₹${Math.round(si.dailyLossInr).toLocaleString("en-IN")}/day (${si.dailyLossKwh.toFixed(1)} kWh)`
+          : "Generation deviation detected vs peer strings";
+
+      return {
+        id: `string-issue-${si.siteId}`,
+        category: "strings" as QueueCategory,
+        type: "string_issue" as const,
+        siteName: si.siteName,
+        siteId: si.siteId,
+        title,
+        subtitle: `${lossText} · ${si.topSummary}`,
+        actionExplanation:
+          si.disconnectedCount > 0
+            ? `Open Technical Intelligence to verify open-circuit/blown string fuse or loose MC4 connector, then dispatch technician.`
+            : `Review string current/voltage curves in Technical Intelligence to check for shading, soiling, or bypass diode fault.`,
+        severity: si.disconnectedCount > 0 ? ("high" as const) : ("medium" as const),
+        timestamp: si.detectedAt,
+        actionUrl: `/diagnostics?site_id=${si.siteId}&tab=site`,
+        actionLabel: "Inspect Strings",
+        badgeText:
+          si.disconnectedCount > 0
+            ? `${si.disconnectedCount} DISCONNECTED`
+            : `${si.flaggedStringsCount} STRING ${si.flaggedStringsCount === 1 ? "ALERT" : "ALERTS"}`,
+        badgeVariant: si.disconnectedCount > 0 ? ("destructive" as const) : ("warning" as const),
+        totalAlertsCount: si.flaggedStringsCount,
+      };
+    }),
+
+    // =========================================================
+    // PILLAR 4: OTHER ISSUES (Tickets, OEM Alarms, Unassigned/Overdue Tasks, Sync)
+    // =========================================================
+    // Verification Failed Tickets
     ...tickets
-      .filter((t) => t.status !== "resolved" && t.status !== "closed" && !isConnectivityTicket(t))
+      .filter(
+        (t) =>
+          (t as any).verification_status === "verification_failed" || (t as any).reopened_count > 0
+      )
+      .map((t) => ({
+        id: `failed-verification-${t.id}`,
+        category: "other" as QueueCategory,
+        type: "verification_failed" as const,
+        siteName: t.sites?.name || "Site",
+        siteId: t.site_id,
+        title: `Repair Verification Failed: ${t.title}`,
+        subtitle: `Marked repaired, but live telemetry shows fault persists · Reopened ${(t as any).reopened_count || 1}x`,
+        actionExplanation: `Escalate to senior technician — revisit site and verify output before closing.`,
+        severity: "critical" as const,
+        timestamp: (t as any).reopened_at || (t as any).updated_at || t.created_at,
+        actionUrl: `/tickets/${t.id}`,
+        actionLabel: "Inspect Ticket",
+        badgeText: "REOPENED",
+        badgeVariant: "destructive" as const,
+      })),
+
+    // OEM Polling Failure
+    ...(isSyncFailing
+      ? [
+          {
+            id: "sync-failure",
+            category: "other" as QueueCategory,
+            type: "sync_failure" as const,
+            siteName: "OEM Sync Engine",
+            siteId: "system",
+            title: "OEM Telemetry Sync Failed",
+            subtitle: `Last poll error: ${latestSyncRun?.error_message || "API connection timeout"}`,
+            actionExplanation: `Automatic retry runs every 15 minutes. Check OEM credentials if error repeats across multiple cycles.`,
+            severity: "high" as const,
+            timestamp: latestSyncRun?.completed_at || new Date().toISOString(),
+            actionUrl: "",
+            actionLabel: "",
+            badgeText: "SYNC ERROR",
+            badgeVariant: "warning" as const,
+            hideAction: true,
+          },
+        ]
+      : []),
+
+    // Open Non-Connectivity Tickets (excluding verification-failed duplicates)
+    ...tickets
+      .filter(
+        (t) =>
+          t.status !== "resolved" &&
+          t.status !== "closed" &&
+          !isConnectivityTicket(t) &&
+          (t as any).verification_status !== "verification_failed" &&
+          !((t as any).reopened_count > 0)
+      )
       .map((ticket) => {
         const linkedWo = workOrders.find((wo) => wo.ticket_id === ticket.id);
         const linkedAlert = alerts.find((a) => a.id === ticket.alert_id);
 
         let subtitle = linkedAlert
-          ? `Alert: ${linkedAlert.code} · ${linkedAlert.title}`
-          : ticket.description || "Operational incident requires technician dispatch";
+          ? `Alarm ${linkedAlert.code}: ${linkedAlert.title}`
+          : ticket.description || "Open incident requiring follow-up";
         subtitle += ` · ${formatUnresolvedDuration(ticket.created_at)}`;
         if (linkedWo) {
-          subtitle += ` · Job #${linkedWo.id.slice(0, 8)} (${linkedWo.status})`;
+          subtitle += ` · Job ${linkedWo.status}${linkedWo.profiles?.full_name ? ` (${linkedWo.profiles.full_name})` : " (unassigned)"}`;
         }
 
-        const decisionClass = (ticket as any).action_decision_class || (ticket.priority === "p1" ? "DISPATCH_IMMEDIATELY" : ticket.priority === "p2" ? "SCHEDULE" : "INVESTIGATE");
+        const decisionClass =
+          (ticket as any).action_decision_class ||
+          (ticket.priority === "p1"
+            ? "DISPATCH_IMMEDIATELY"
+            : ticket.priority === "p2"
+            ? "SCHEDULE"
+            : "INVESTIGATE");
 
-        let actionExplanation = "Automated ticket created. Awaiting coordinator review.";
+        let actionExplanation = "Review ticket details and assign a technician if field visit is needed.";
         if (decisionClass === "DISPATCH_IMMEDIATELY") {
           actionExplanation = linkedWo?.profiles?.full_name
-            ? `DISPATCH IMMEDIATELY (95% Confidence) — Created P1 Urgent Ticket & assigned field job to ${linkedWo.profiles.full_name}.`
-            : "DISPATCH IMMEDIATELY (95% Confidence) — Created P1 Urgent Ticket & field job dispatch initialized.";
+            ? `Urgent P1 dispatched to ${linkedWo.profiles.full_name}. Track arrival and resolution.`
+            : "Urgent P1 ticket — assign a technician immediately.";
         } else if (decisionClass === "SCHEDULE") {
           actionExplanation = linkedWo?.profiles?.full_name
-            ? `SCHEDULED DISPATCH (85% Confidence) — Created P2 Ticket & scheduled field job for ${linkedWo.profiles.full_name}.`
-            : "SCHEDULED DISPATCH (85% Confidence) — Created P2 Ticket & queued maintenance job into routine daily route window.";
-        } else if (decisionClass === "INVESTIGATE") {
-          actionExplanation = "HUMAN REVIEW REQUIRED (70% Confidence) — Telemetry ambiguity detected. Ticket created; awaiting admin review before technician dispatch.";
+            ? `Scheduled with ${linkedWo.profiles.full_name}. Monitor completion.`
+            : "Queue this P2 job into the next daily route.";
         } else if (decisionClass === "ESCALATE") {
-          actionExplanation = "RECURRING FAULT - ESCALATED — 3+ repeat faults in 7 days. Mandatory senior engineering review required.";
+          actionExplanation = "Repeat fault (3+ times in 7 days) — assign senior engineer for root-cause fix.";
         }
 
         return {
           id: `ticket-${ticket.id}`,
+          category: "other" as QueueCategory,
           type: "ticket" as const,
           siteName: ticket.sites?.name || "Unknown Site",
           siteId: ticket.site_id,
           title: ticket.title,
           subtitle,
           actionExplanation,
-          severity: ticket.priority === "p1" ? ("critical" as const) : ticket.priority === "p2" ? ("high" as const) : ticket.priority === "p3" ? ("medium" as const) : ("low" as const),
+          severity:
+            ticket.priority === "p1"
+              ? ("critical" as const)
+              : ticket.priority === "p2"
+              ? ("high" as const)
+              : ticket.priority === "p3"
+              ? ("medium" as const)
+              : ("low" as const),
           priority: ticket.priority,
           timestamp: ticket.created_at,
           actionUrl: `/tickets/${ticket.id}`,
-          actionLabel: linkedWo ? "View Incident" : "Create Service Request",
-          badgeText: `${decisionClass.replace("_", " ")}`,
-          badgeVariant: decisionClass === "DISPATCH_IMMEDIATELY" ? ("destructive" as const) : decisionClass === "SCHEDULE" ? ("warning" as const) : ("secondary" as const),
+          actionLabel: linkedWo ? "View Ticket" : "Assign / Dispatch",
+          badgeText: `${ticket.priority.toUpperCase()} TICKET`,
+          badgeVariant:
+            ticket.priority === "p1"
+              ? ("destructive" as const)
+              : ticket.priority === "p2"
+              ? ("warning" as const)
+              : ("secondary" as const),
         };
       }),
 
-    // Unresolved OEM Alerts not yet linked to an open ticket (Grouped by site so each site has at most ONE alert card)
+    // Unresolved Non-String OEM Alerts grouped per site
     ...(() => {
       const SEVERITY_WEIGHT: Record<string, number> = { critical: 0, high: 1, medium: 2, low: 3 };
-
       const alertsBySite = new Map<string, typeof unresolvedAlertsWithoutTicket>();
+
       for (const alert of unresolvedAlertsWithoutTicket) {
         const key = alert.site_id || `alert-${alert.id}`;
         const list = alertsBySite.get(key) ?? [];
@@ -485,7 +666,6 @@ export function NeedsAttentionQueue({
       }
 
       return Array.from(alertsBySite.entries()).map(([siteKey, siteAlerts]) => {
-        // Sort alerts by severity (highest first), then most recent
         const sorted = [...siteAlerts].sort((a, b) => {
           const wA = SEVERITY_WEIGHT[a.severity] ?? 9;
           const wB = SEVERITY_WEIGHT[b.severity] ?? 9;
@@ -494,9 +674,7 @@ export function NeedsAttentionQueue({
         });
 
         const primaryAlert = sorted[0];
-        const impactedInverterIds = new Set(
-          sorted.map((a) => a.inverter_id).filter(Boolean)
-        );
+        const impactedInverterIds = new Set(sorted.map((a) => a.inverter_id).filter(Boolean));
         const invCount = impactedInverterIds.size;
 
         const oldestTriggeredAt = sorted.reduce((oldest, a) => {
@@ -506,38 +684,22 @@ export function NeedsAttentionQueue({
         }, primaryAlert.triggered_at);
 
         let subtitle = `Code: ${primaryAlert.code}`;
-        if (invCount > 1) {
-          subtitle += ` · ${invCount} inverters impacted`;
-        } else if (sorted.length > 1) {
-          subtitle += ` · ${sorted.length} active alerts`;
-        }
+        if (invCount > 1) subtitle += ` · ${invCount} inverters impacted`;
+        else if (sorted.length > 1) subtitle += ` · ${sorted.length} active alarms`;
         subtitle += ` · ${formatUnresolvedDuration(oldestTriggeredAt)}`;
-        if (sorted.some((a) => a.requires_technician)) {
-          subtitle += " · Tech Action Required";
-        }
 
-        const severity = primaryAlert.severity === "critical"
-          ? ("critical" as const)
-          : primaryAlert.severity === "high"
-          ? ("high" as const)
-          : ("medium" as const);
+        const severity =
+          primaryAlert.severity === "critical"
+            ? ("critical" as const)
+            : primaryAlert.severity === "high"
+            ? ("high" as const)
+            : ("medium" as const);
 
-        const actionExplanation = severity === "critical"
-          ? "DISPATCH IMMEDIATELY — Critical fault code detected. Automated P1 ticket & job creation queued."
-          : "HUMAN REVIEW REQUIRED — Telemetry anomaly detected. System awaiting admin review.";
-
-        const isStringDeviation =
-          primaryAlert.code === "STRING_PERFORMANCE_DEVIATION" ||
-          primaryAlert.code === "STRING_ANOMALY" ||
-          Boolean((primaryAlert as any).metrics?.actual_current && (primaryAlert as any).metrics?.string_index);
-
-        const techIntelUrl = primaryAlert.site_id
-          ? `/diagnostics?site_id=${primaryAlert.site_id}&tab=site`
-          : "/diagnostics";
-
-        // Clicking View Alert takes the user directly to the site details page to see all inverters and full telemetry
-        const actionUrl = isStringDeviation
-          ? techIntelUrl
+        const isStrDev = isStringDeviationAlert(primaryAlert);
+        const actionUrl = isStrDev
+          ? primaryAlert.site_id
+            ? `/diagnostics?site_id=${primaryAlert.site_id}&tab=site`
+            : "/diagnostics"
           : primaryAlert.ticket_id
           ? `/tickets/${primaryAlert.ticket_id}`
           : primaryAlert.site_id
@@ -545,24 +707,34 @@ export function NeedsAttentionQueue({
           : "/alerts";
 
         const uniqueTitles = Array.from(new Set(sorted.map((a) => a.title).filter(Boolean)));
-        const title = uniqueTitles.length > 1
-          ? `${primaryAlert.title} (+${sorted.length - 1} more)`
-          : primaryAlert.title;
+        const title =
+          uniqueTitles.length > 1
+            ? `${primaryAlert.title} (+${sorted.length - 1} more)`
+            : primaryAlert.title;
 
         return {
           id: `alert-site-${siteKey}`,
+          category: (isStrDev ? "strings" : "other") as QueueCategory,
           type: "alert" as const,
           siteName: primaryAlert.sites?.name || "Unknown Site",
           siteId: primaryAlert.site_id,
           title,
           subtitle,
-          actionExplanation,
+          actionExplanation:
+            severity === "critical"
+              ? "Critical OEM fault code active — inspect site immediately and dispatch technician if not auto-clearing."
+              : "Review inverter alarm details and confirm whether field service is required.",
           severity,
           timestamp: oldestTriggeredAt,
           actionUrl,
-          actionLabel: isStringDeviation ? "View Deviation" : primaryAlert.ticket_id ? "View Ticket" : "View Alert",
-          badgeText: `Alert ${severity.toUpperCase()}`,
-          badgeVariant: severity === "critical" ? ("destructive" as const) : severity === "high" ? ("warning" as const) : ("secondary" as const),
+          actionLabel: isStrDev ? "Inspect Strings" : "Inspect Site",
+          badgeText: `OEM ${severity.toUpperCase()}`,
+          badgeVariant:
+            severity === "critical"
+              ? ("destructive" as const)
+              : severity === "high"
+              ? ("warning" as const)
+              : ("secondary" as const),
           totalAlertsCount: sorted.length,
           impactedInvertersCount: invCount,
         };
@@ -574,17 +746,18 @@ export function NeedsAttentionQueue({
       .filter((wo) => !tickets.some((t) => t.id === wo.ticket_id && t.status !== "resolved"))
       .map((wo) => ({
         id: `wo-unassigned-${wo.id}`,
+        category: "other" as QueueCategory,
         type: "unassigned_wo" as const,
         siteName: wo.sites?.name || "Unknown Site",
         siteId: wo.site_id,
-        title: `Unassigned Task: ${wo.title}`,
-        subtitle: `Scheduled for ${wo.scheduled_date || "TBD"} · Duration ~${wo.estimated_duration_mins}m · ${formatUnresolvedDuration(wo.created_at)}`,
-        actionExplanation: "FIELD TASK UNASSIGNED — Service request created. Technician assignment pending.",
+        title: `Unassigned Job: ${wo.title}`,
+        subtitle: `Scheduled ${wo.scheduled_date || "TBD"} · ~${wo.estimated_duration_mins}m · ${formatUnresolvedDuration(wo.created_at)}`,
+        actionExplanation: "Assign a field technician so this job enters their route.",
         severity: "medium" as const,
         timestamp: wo.created_at,
         actionUrl: `/service-requests/${wo.id}`,
-        actionLabel: "Assign Technician",
-        badgeText: "Unassigned Task",
+        actionLabel: "Assign Tech",
+        badgeText: "UNASSIGNED",
         badgeVariant: "secondary" as const,
       })),
 
@@ -597,23 +770,23 @@ export function NeedsAttentionQueue({
       )
       .map((wo) => ({
         id: `wo-overdue-${wo.id}`,
+        category: "other" as QueueCategory,
         type: "overdue_wo" as const,
         siteName: wo.sites?.name || "Unknown Site",
         siteId: wo.site_id,
-        title: `Overdue Task: ${wo.title}`,
-        subtitle: `Was scheduled for ${wo.scheduled_date} · Assigned to ${wo.profiles?.full_name || "Unassigned"} · ${formatUnresolvedDuration(wo.created_at)}`,
-        actionExplanation: "OVERDUE FIELD TASK — Task past scheduled target date. Reschedule or reassign technician.",
+        title: `Overdue Job: ${wo.title}`,
+        subtitle: `Was due ${wo.scheduled_date} · Assigned to ${wo.profiles?.full_name || "Unassigned"}`,
+        actionExplanation: "Past scheduled date — follow up with technician or reschedule.",
         severity: "high" as const,
         timestamp: wo.created_at,
         actionUrl: `/service-requests/${wo.id}`,
         actionLabel: "Reschedule",
-        badgeText: "Overdue Task",
+        badgeText: "OVERDUE JOB",
         badgeVariant: "warning" as const,
       })),
   ];
 
-  // Highest severity first; suppressed/auto-classified low items sink to the bottom.
-  // Within the same severity level, sites with more impacted inverters/alerts or newer timestamps appear first.
+  // Sort: highest severity first; suppressed/internet-confirmed items sink to bottom
   incidents.sort((a, b) => {
     const rankA = SEVERITY_RANK[a.severity] ?? 9;
     const rankB = SEVERITY_RANK[b.severity] ?? 9;
@@ -624,106 +797,155 @@ export function NeedsAttentionQueue({
     return new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime();
   });
 
-  const criticalCount = incidents.filter((i) => i.severity === "critical").length;
+  const cleaningsCount = incidents.filter((i) => i.category === "cleanings").length;
+  const offlineCount = incidents.filter((i) => i.category === "offline").length;
+  const stringsCount = incidents.filter((i) => i.category === "strings").length;
+  const otherCount = incidents.filter((i) => i.category === "other").length;
 
-  // Apply UI Filters
-  const filteredIncidents = incidents.filter((item) => {
-    if (filter === "p1") return item.severity === "critical";
-    if (filter === "unassigned") return item.type === "unassigned_wo";
-    if (filter === "offline") return item.type === "site_offline";
-    return true;
-  });
+  const filteredIncidents =
+    filter === "all" ? incidents : incidents.filter((item) => item.category === filter);
+
+  const emptyStateCopy: Record<"all" | QueueCategory, { title: string; desc: string }> = {
+    all: {
+      title: "Everything Clear Across the Fleet",
+      desc: "No overdue cleanings, offline plants, string anomalies, or open operational faults right now.",
+    },
+    cleanings: {
+      title: "No Overdue Cleanings",
+      desc: "All scheduled site cleanings are on track.",
+    },
+    offline: {
+      title: "All Monitored Sites Online",
+      desc: "Every monitored inverter is actively reporting telemetry.",
+    },
+    strings: {
+      title: "No Active String Issues",
+      desc: "All DC strings are tracking within healthy peer baselines in Technical Intelligence.",
+    },
+    other: {
+      title: "No Other Open Issues",
+      desc: "No open fault tickets, unhandled OEM alarms, or unassigned field jobs.",
+    },
+  };
 
   return (
     <Card className="border shadow-sm" data-testid="needs-attention-queue">
-      <CardHeader className="p-6 pb-4">
-        <div className="flex flex-wrap items-center justify-between gap-4">
+      <CardHeader className="p-5 sm:p-6 pb-4">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="space-y-1">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <ShieldAlert className="h-5 w-5 text-amber-500" />
               <CardTitle className="text-lg font-bold">Needs Attention Queue</CardTitle>
-              <Badge variant={incidents.length > 0 ? "destructive" : "secondary"} className="font-mono">
-                {incidents.length} Actionable {incidents.length === 1 ? "Item" : "Items"}
+              <Badge
+                variant={incidents.length > 0 ? "destructive" : "secondary"}
+                className="font-mono"
+              >
+                {incidents.length} {incidents.length === 1 ? "Item" : "Items"}
               </Badge>
             </div>
-            <CardDescription className="text-sm">
-              Deduplicated operational queue surfacing unresolved alerts, offline sites, unassigned jobs, and polling errors.
+            <CardDescription className="text-xs sm:text-sm">
+              Prioritized action list organized by Cleanings, Offline Sites, String Issues, and Other Issues.
             </CardDescription>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
-            {/* Filter Pills */}
-            <div className="flex items-center gap-1.5 bg-muted/60 p-1 rounded-lg text-xs font-medium">
-              <button
-                onClick={() => setFilter("all")}
-                className={`px-3 py-1.5 rounded-md transition-colors ${filter === "all" ? "bg-background text-foreground shadow-sm font-semibold" : "text-muted-foreground hover:text-foreground"
-                  }`}
-              >
-                All ({incidents.length})
-              </button>
-              <button
-                onClick={() => setFilter("p1")}
-                className={`px-3 py-1.5 rounded-md transition-colors ${filter === "p1" ? "bg-background text-foreground shadow-sm font-semibold" : "text-muted-foreground hover:text-foreground"
-                  }`}
-              >
-                Critical ({criticalCount})
-              </button>
-              <button
-                onClick={() => setFilter("unassigned")}
-                className={`px-3 py-1.5 rounded-md transition-colors ${filter === "unassigned" ? "bg-background text-foreground shadow-sm font-semibold" : "text-muted-foreground hover:text-foreground"
-                  }`}
-              >
-                Unassigned ({unassignedWorkOrders.length})
-              </button>
-              <button
-                onClick={() => setFilter("offline")}
-                className={`px-3 py-1.5 rounded-md transition-colors ${filter === "offline" ? "bg-background text-foreground shadow-sm font-semibold" : "text-muted-foreground hover:text-foreground"
-                  }`}
-              >
-                Offline ({offlineSites.length})
-              </button>
-            </div>
+          {/* 4-Pillar Filter Bar */}
+          <div className="flex flex-wrap items-center gap-1.5 bg-muted/60 p-1 rounded-lg text-xs font-medium">
+            <button
+              onClick={() => setFilter("all")}
+              className={`px-2.5 py-1.5 rounded-md transition-colors ${
+                filter === "all"
+                  ? "bg-background text-foreground shadow-sm font-semibold"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              All ({incidents.length})
+            </button>
+            <button
+              onClick={() => setFilter("cleanings")}
+              className={`px-2.5 py-1.5 rounded-md transition-colors flex items-center gap-1.5 ${
+                filter === "cleanings"
+                  ? "bg-background text-foreground shadow-sm font-semibold"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <SprayCan className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+              Cleanings ({cleaningsCount})
+            </button>
+            <button
+              onClick={() => setFilter("offline")}
+              className={`px-2.5 py-1.5 rounded-md transition-colors flex items-center gap-1.5 ${
+                filter === "offline"
+                  ? "bg-background text-foreground shadow-sm font-semibold"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <WifiOff className="h-3.5 w-3.5 text-destructive" />
+              Offline ({offlineCount})
+            </button>
+            <button
+              onClick={() => setFilter("strings")}
+              className={`px-2.5 py-1.5 rounded-md transition-colors flex items-center gap-1.5 ${
+                filter === "strings"
+                  ? "bg-background text-foreground shadow-sm font-semibold"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <Layers className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />
+              Strings ({stringsCount})
+            </button>
+            <button
+              onClick={() => setFilter("other")}
+              className={`px-2.5 py-1.5 rounded-md transition-colors flex items-center gap-1.5 ${
+                filter === "other"
+                  ? "bg-background text-foreground shadow-sm font-semibold"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <AlertTriangle className="h-3.5 w-3.5 text-primary" />
+              Other ({otherCount})
+            </button>
           </div>
         </div>
       </CardHeader>
 
-      <CardContent className="p-6 pt-0">
+      <CardContent className="p-5 sm:p-6 pt-0">
         {filteredIncidents.length === 0 ? (
           <div className="flex flex-col items-center justify-center p-8 text-center border border-dashed rounded-xl bg-muted/20">
             <div className="h-12 w-12 rounded-full bg-emerald-500/10 text-emerald-600 flex items-center justify-center mb-3">
               <CheckCircle2 className="h-6 w-6" />
             </div>
-            <h3 className="font-bold text-foreground">Zero Critical Operational Issues</h3>
+            <h3 className="font-bold text-foreground">{emptyStateCopy[filter].title}</h3>
             <p className="text-xs text-muted-foreground mt-1 max-w-md">
-              All fleet sites are communicating normally with no unhandled alerts, unassigned jobs, or overdue service requests.
+              {emptyStateCopy[filter].desc}
             </p>
           </div>
         ) : (
           <div className="space-y-3">
-            {incidents.length >= 100 && (
-              <div className="flex items-center justify-between p-3 rounded-lg bg-muted/60 border text-xs text-muted-foreground">
-                <span>Displaying top 100 highest-priority active items. Additional resolved or lower-priority items can be viewed in Operations.</span>
-                <Link href="/operations" className="text-primary font-semibold hover:underline flex items-center gap-1 shrink-0 ml-2">
-                  View All Operations <ArrowRight className="h-3 w-3" />
-                </Link>
-              </div>
-            )}
             {filteredIncidents.map((item) => (
               <div
                 key={item.id}
                 className="flex flex-col sm:flex-row sm:items-center justify-between p-4 rounded-xl border bg-card hover:bg-muted/30 transition-colors gap-4"
               >
-                <div className="flex items-start gap-3.5">
+                <div className="flex items-start gap-3.5 min-w-0 flex-1">
                   <div
-                    className={`mt-0.5 h-9 w-9 rounded-lg flex items-center justify-center shrink-0 ${item.severity === "critical"
+                    className={`mt-0.5 h-9 w-9 rounded-lg flex items-center justify-center shrink-0 ${
+                      item.type === "string_issue"
+                        ? "bg-orange-500/15 text-orange-600 dark:text-orange-400"
+                        : item.type === "overdue_cleaning"
+                        ? "bg-amber-500/15 text-amber-600 dark:text-amber-400"
+                        : item.severity === "critical"
                         ? "bg-destructive/15 text-destructive"
                         : item.severity === "high"
-                          ? "bg-amber-500/15 text-amber-600 dark:text-amber-400"
-                          : "bg-primary/10 text-primary"
-                      }`}
+                        ? "bg-amber-500/15 text-amber-600 dark:text-amber-400"
+                        : "bg-primary/10 text-primary"
+                    }`}
                   >
                     {item.type === "site_offline" ? (
-                      <AlertCircle className="h-5 w-5" />
+                      <WifiOff className="h-5 w-5" />
+                    ) : item.type === "string_issue" ? (
+                      <Layers className="h-5 w-5" />
+                    ) : item.type === "overdue_cleaning" ? (
+                      <SprayCan className="h-5 w-5" />
                     ) : item.type === "sync_failure" ? (
                       <RefreshCw className="h-5 w-5" />
                     ) : item.type === "alert" ? (
@@ -737,12 +959,23 @@ export function NeedsAttentionQueue({
                     )}
                   </div>
 
-                  <div className="space-y-1.5 flex-1">
+                  <div className="space-y-1.5 flex-1 min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
+                      {filter === "all" && (
+                        <Badge
+                          variant="outline"
+                          className="text-[10px] px-1.5 py-0 font-semibold uppercase tracking-wide"
+                        >
+                          {CATEGORY_LABEL[item.category]}
+                        </Badge>
+                      )}
                       <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                         {item.siteName}
                       </span>
-                      <Badge variant={item.badgeVariant} className="text-[10px] px-2 py-0 font-bold uppercase">
+                      <Badge
+                        variant={item.badgeVariant}
+                        className="text-[10px] px-2 py-0 font-bold uppercase"
+                      >
                         {item.badgeText}
                       </Badge>
                     </div>
@@ -757,16 +990,10 @@ export function NeedsAttentionQueue({
                     </h4>
                     <p className="text-xs text-muted-foreground leading-relaxed">{item.subtitle}</p>
 
-                    {/* System Action Explanation Box */}
                     {item.actionExplanation && (
-                      <div className="mt-2 text-[11px] bg-muted/40 border rounded-md px-2.5 py-1.5 flex items-start gap-1.5 font-medium text-foreground/90">
-                        <span className="text-primary font-bold shrink-0">System Action:</span>
+                      <div className="mt-1.5 text-[11px] bg-muted/40 border rounded-md px-2.5 py-1.5 flex items-start gap-1.5 font-medium text-foreground/90">
+                        <span className="text-primary font-bold shrink-0">Next Step:</span>
                         <span className="leading-snug">{item.actionExplanation}</span>
-                      </div>
-                    )}
-                    {item.type === "site_offline" && (item as any).ticketStatus && (item as any).rootCause !== "internet_confirmed" && (
-                      <div className={`text-[11px] font-medium ${(item as any).hasTicket ? "text-emerald-700 dark:text-emerald-400" : "text-muted-foreground"}`}>
-                        {(item as any).hasTicket ? "✓ " : "○ "}{(item as any).ticketStatus}
                       </div>
                     )}
                   </div>
@@ -780,18 +1007,30 @@ export function NeedsAttentionQueue({
                     }) || item.timestamp}
                   </span>
 
-                  {(item as any).hideAction ? null : item.type === "site_offline" && (item as any).rootCause === "internet_confirmed" ? (
+                  {(item as any).hideAction ? null : item.type === "site_offline" &&
+                    (item as any).rootCause === "internet_confirmed" ? (
                     <Button
                       size="sm"
                       variant="outline"
                       className="text-xs h-8 gap-1.5"
-                      onClick={() => handleUndoInternet(item.siteId, item.siteName, (item as any).connectivityTicketId)}
+                      onClick={() =>
+                        handleUndoInternet(
+                          item.siteId,
+                          item.siteName,
+                          (item as any).connectivityTicketId
+                        )
+                      }
                       disabled={submittingSiteId === item.siteId}
                     >
                       <RefreshCw className="h-3.5 w-3.5" />
-                      <span>{submittingSiteId === item.siteId ? "Undoing..." : "Undo Internet Label"}</span>
+                      <span>
+                        {submittingSiteId === item.siteId ? "Undoing..." : "Undo Internet"}
+                      </span>
                     </Button>
-                  ) : item.type === "site_offline" && ((item as any).rootCause === "sync" || (item as any).rootCause === "night") ? null : item.type === "site_offline" && !(item as any).hasTicket ? (
+                  ) : item.type === "site_offline" &&
+                    ((item as any).rootCause === "sync" ||
+                      (item as any).rootCause === "night") ? null : item.type === "site_offline" &&
+                    !(item as any).hasTicket ? (
                     <div className="flex flex-wrap items-center gap-1.5">
                       {(item as any).rootCause !== "hardware" && (
                         <Button
@@ -803,14 +1042,22 @@ export function NeedsAttentionQueue({
                           title="Confirm client internet/router issue — suppresses alerts until datalogger reconnects"
                         >
                           <Globe className="h-3.5 w-3.5" />
-                          <span>{submittingSiteId === item.siteId ? "Marking..." : (item as any).rootCause === "internet_auto" ? "Confirm Internet" : "Mark Internet Down"}</span>
+                          <span>
+                            {submittingSiteId === item.siteId
+                              ? "Marking..."
+                              : (item as any).rootCause === "internet_auto"
+                              ? "Confirm Internet"
+                              : "Mark Internet Down"}
+                          </span>
                         </Button>
                       )}
                       <Button
                         size="sm"
                         variant={item.severity === "critical" ? "destructive" : "default"}
                         className="text-xs h-8 gap-1.5 font-semibold shadow-sm"
-                        onClick={() => openCreateTicketModal(item.siteId, item.siteName, "inverter_fault")}
+                        onClick={() =>
+                          openCreateTicketModal(item.siteId, item.siteName, "inverter_fault")
+                        }
                       >
                         <Plus className="h-3.5 w-3.5" />
                         <span>Create Ticket</span>
@@ -820,7 +1067,13 @@ export function NeedsAttentionQueue({
                     <Button
                       asChild
                       size="sm"
-                      variant={item.severity === "critical" ? "destructive" : item.severity === "high" ? "default" : "outline"}
+                      variant={
+                        item.severity === "critical"
+                          ? "destructive"
+                          : item.severity === "high"
+                          ? "default"
+                          : "outline"
+                      }
                       className="text-xs h-8 gap-1.5 font-semibold shadow-sm"
                     >
                       <Link href={item.actionUrl}>
@@ -857,15 +1110,18 @@ export function NeedsAttentionQueue({
                   setTicketForm((prev) => ({
                     ...prev,
                     rootCause: val,
-                    priority: val === "internet_outage" || val === "api_sync_error" ? "p4" : "p1",
-                    dispatchTechnician: val !== "internet_outage" && val !== "api_sync_error",
-                    description: val === "internet_outage"
-                      ? "Customer WiFi/datalogger disconnection. Classified as Internet Issue (Client Scope). Non-emergency inverter operational status."
-                      : val === "api_sync_error"
-                      ? "OEM Solis Cloud API sync timeout. Telemetry delayed. Waiting for API polling retry."
-                      : val === "grid_outage"
-                      ? "External grid power failure from utility provider. Inverters idle awaiting grid supply."
-                      : "Inverter hardware fault or DC trip observed. Field inspection dispatch required.",
+                    priority:
+                      val === "internet_outage" || val === "api_sync_error" ? "p4" : "p1",
+                    dispatchTechnician:
+                      val !== "internet_outage" && val !== "api_sync_error",
+                    description:
+                      val === "internet_outage"
+                        ? "Customer WiFi/datalogger disconnection. Classified as Internet Issue (Client Scope). Non-emergency inverter operational status."
+                        : val === "api_sync_error"
+                        ? "OEM Cloud API sync timeout. Telemetry delayed. Waiting for API polling retry."
+                        : val === "grid_outage"
+                        ? "External grid power failure from utility provider. Inverters idle awaiting grid supply."
+                        : "Inverter hardware fault or DC trip observed. Field inspection dispatch required.",
                   }));
                 }}
               >
@@ -874,20 +1130,18 @@ export function NeedsAttentionQueue({
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="internet_outage">
-                    🌐 Internet / WiFi / Datalogger Down (Client Scope - Non-Critical)
+                    Internet / WiFi / Datalogger Down (Client Scope - Non-Critical)
                   </SelectItem>
                   <SelectItem value="inverter_fault">
-                    ⚡ Inverter Hardware Fault / DC Trip (Solar Assist Scope - Critical)
+                    Inverter Hardware Fault / DC Trip (Solar Assist Scope - Critical)
                   </SelectItem>
                   <SelectItem value="api_sync_error">
-                    🔄 OEM Cloud API Polling Delay (Cloud Daemon Retry)
+                    OEM Cloud API Polling Delay (Cloud Daemon Retry)
                   </SelectItem>
                   <SelectItem value="grid_outage">
-                    🔌 External Grid Outage (DISCOM Supply Interruption)
+                    External Grid Outage (DISCOM Supply Interruption)
                   </SelectItem>
-                  <SelectItem value="other">
-                    🔍 Other / Under Investigation
-                  </SelectItem>
+                  <SelectItem value="other">Other / Under Investigation</SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -923,7 +1177,9 @@ export function NeedsAttentionQueue({
               <Label className="font-semibold text-xs">Description & Technical Context</Label>
               <textarea
                 value={ticketForm.description}
-                onChange={(e) => setTicketForm((prev) => ({ ...prev, description: e.target.value }))}
+                onChange={(e) =>
+                  setTicketForm((prev) => ({ ...prev, description: e.target.value }))
+                }
                 rows={3}
                 className="w-full rounded-md border border-input bg-transparent px-3 py-2 text-xs shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
               />
@@ -933,13 +1189,17 @@ export function NeedsAttentionQueue({
               <input
                 type="checkbox"
                 checked={ticketForm.dispatchTechnician}
-                onChange={(e) => setTicketForm((prev) => ({ ...prev, dispatchTechnician: e.target.checked }))}
+                onChange={(e) =>
+                  setTicketForm((prev) => ({ ...prev, dispatchTechnician: e.target.checked }))
+                }
                 className="rounded text-primary mt-0.5"
               />
               <div className="space-y-0.5">
-                <span className="font-semibold text-foreground text-xs">Schedule Field Dispatch (Create Work Order)</span>
+                <span className="font-semibold text-foreground text-xs">
+                  Schedule Field Dispatch (Create Work Order)
+                </span>
                 <p className="text-[11px] text-muted-foreground leading-snug">
-                  If checked, generates an active field job in Operations Queue for today's daily route dispatch. Uncheck if issue is client-side internet or cloud API delay.
+                  If checked, generates an active field job in Operations Queue for today&apos;s daily route dispatch. Uncheck if issue is client-side internet or cloud API delay.
                 </p>
               </div>
             </label>
