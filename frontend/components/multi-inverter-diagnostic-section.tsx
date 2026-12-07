@@ -15,20 +15,23 @@ export function MultiInverterDiagnosticSection({
   latestTelemetryMap,
   strings = [],
   stringTelemetryMap = new Map(),
-  activeAlerts = []
+  activeAlerts = [],
+  stringAnomalies,
 }: { 
   inverters: any[];
   latestTelemetryMap: Map<string, any>;
   strings?: any[];
   stringTelemetryMap?: Map<string, any>;
   activeAlerts?: any[];
+  stringAnomalies?: any[];
 }) {
   const comparisonResults: InverterComparisonResult[] = compareInvertersDiagnostic(
     inverters, 
     latestTelemetryMap,
     strings,
     stringTelemetryMap,
-    activeAlerts
+    activeAlerts,
+    stringAnomalies
   );
 
   const [sortField, setSortField] = useState<keyof InverterComparisonResult>("performance_rank");
@@ -118,7 +121,7 @@ export function MultiInverterDiagnosticSection({
           <div>
             <div className="text-xs text-muted-foreground font-medium">Thermal Derating Warnings</div>
             <div className="font-bold text-sm text-foreground font-mono">{thermalDeratingCount}</div>
-            <div className="text-xs text-muted-foreground">Internal temp &gt; 65°C under load</div>
+            <div className="text-xs text-muted-foreground">Internal temp &gt; 70°C under load</div>
           </div>
         </div>
       </div>
@@ -227,10 +230,12 @@ export function MultiInverterDiagnosticSection({
                       {r.yield_deviation_pct > 0 ? `+${r.yield_deviation_pct}%` : `${r.yield_deviation_pct}%`}
                     </span>
                   </TableCell>
-                  <TableCell className="text-right font-mono">{r.efficiency_pct.toFixed(1)}%</TableCell>
                   <TableCell className="text-right font-mono">
-                    <span className={r.temperature_c > 65 ? "text-amber-600 font-bold" : "text-muted-foreground"}>
-                      {r.temperature_c}°C
+                    {r.efficiency_pct > 0 ? `${r.efficiency_pct.toFixed(1)}%` : "—"}
+                  </TableCell>
+                  <TableCell className="text-right font-mono">
+                    <span className={r.temperature_c > 70 ? "text-destructive font-bold" : r.temperature_c > 60 ? "text-amber-600 font-bold" : "text-muted-foreground"}>
+                      {r.temperature_c > 0 ? `${r.temperature_c}°C` : "—"}
                     </span>
                   </TableCell>
                   <TableCell className="text-right">
@@ -296,7 +301,9 @@ export function MultiInverterDiagnosticSection({
                   </div>
                   <div>
                     <span className="text-muted-foreground block text-[10px]">Conversion Efficiency</span>
-                    <span className="font-bold font-mono text-sm text-foreground">{selectedInverter.efficiency_pct}%</span>
+                    <span className="font-bold font-mono text-sm text-foreground">
+                      {selectedInverter.efficiency_pct > 0 ? `${selectedInverter.efficiency_pct}%` : "—"}
+                    </span>
                   </div>
                 </div>
               </div>

@@ -433,6 +433,70 @@ async function runPhase5Tests() {
     );
   }
 
+  // --- Test X: Healthy online inverter with fresh RPC telemetry gets 100/100 (NOT 50/100) and real metrics ---
+  {
+    const nowIso = new Date().toISOString();
+    const inverters = [
+      {
+        id: "4bcbe491-067e-4efb-b0a1-187e64a209d1",
+        serial_number: "1812011257110009",
+        oem: "solis",
+        model: "S5-GC60K",
+        status: "online",
+        capacity_kw: 60,
+        last_seen_at: nowIso,
+      },
+    ];
+    const telMap = new Map();
+    telMap.set("4bcbe491-067e-4efb-b0a1-187e64a209d1", {
+      inverter_id: "4bcbe491-067e-4efb-b0a1-187e64a209d1",
+      timestamp: nowIso,
+      ac_power_kw: 7.26,
+      dc_power_kw: 7.26,
+      daily_generation_kwh: 268.3,
+      specific_yield: 4.47,
+      efficiency_pct: 95,
+      temperature_c: 68.5,
+      online_status: true,
+    });
+
+    const comparison = compareMultiInverters(inverters, telMap, [], new Map(), [], []);
+    assert(
+      comparison.length === 1 &&
+        comparison[0].health_score === 100 &&
+        comparison[0].communication_state === "fresh" &&
+        comparison[0].specific_yield_kwh_kwp === 4.47 &&
+        comparison[0].today_generation_kwh === 268.3 &&
+        comparison[0].temperature_c === 68.5,
+      "Test X: Performing inverter with fresh telemetry scores 100/100 and displays exact real yield/temp/power",
+      `Got health=${comparison[0]?.health_score}, comm=${comparison[0]?.communication_state}, yield=${comparison[0]?.specific_yield_kwh_kwp}`
+    );
+  }
+
+  // --- Test Y: Missing telemetry does NOT fabricate fake specific yield, 97.5% efficiency, or 42C temp ---
+  {
+    const inverters = [
+      {
+        id: "4bcbe491-067e-4efb-b0a1-187e64a209d1",
+        serial_number: "1812011257110009",
+        status: "offline",
+        capacity_kw: 60,
+        last_seen_at: null,
+      },
+    ];
+    const comparison = compareMultiInverters(inverters, new Map(), [], new Map(), [], []);
+    assert(
+      comparison.length === 1 &&
+        comparison[0].communication_state === "offline" &&
+        comparison[0].health_score === 50 &&
+        comparison[0].specific_yield_kwh_kwp === 0 &&
+        comparison[0].efficiency_pct === 0 &&
+        comparison[0].temperature_c === 0,
+      "Test Y: Missing telemetry reports 0 (rendered as —) instead of fake charCode yield, 97.5% efficiency, or 42C temp",
+      `Got yield=${comparison[0]?.specific_yield_kwh_kwp}, eff=${comparison[0]?.efficiency_pct}, temp=${comparison[0]?.temperature_c}`
+    );
+  }
+
   console.log("\n==================================================");
   console.log(`TEST SUMMARY: ${passed} PASSED, ${failed} FAILED`);
   console.log("==================================================");

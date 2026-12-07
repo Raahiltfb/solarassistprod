@@ -273,6 +273,10 @@ export function DiagnosticsClientWrapper({
         return strObj && siteInverterIds.has(strObj.inverter_id);
       });
 
+      const siteLatestTels = siteInvs
+        .map((inv) => fleetLatestTelemetryMap.get(inv.id))
+        .filter(Boolean);
+
       const hasGenToday =
         siteStrTel.some((st) => {
           const dt = parseUtcDate(st.timestamp);
@@ -280,7 +284,7 @@ export function DiagnosticsClientWrapper({
           const hoursAgo = (Date.now() - dt.getTime()) / (1000 * 3600);
           return hoursAgo < 16 && (Number(st.current_a || 0) > 0.05 || Number(st.power_kw || 0) > 0.05);
         }) ||
-        siteTel.some((t) => {
+        [...siteLatestTels, ...siteTel].some((t) => {
           const dt = parseUtcDate(t.timestamp || t.last_update);
           if (!dt) return false;
           const hoursAgo = (Date.now() - dt.getTime()) / (1000 * 3600);
@@ -446,11 +450,51 @@ export function DiagnosticsClientWrapper({
 
   const siteTickets = allResolvedTickets.filter((t) => t.site_id === selectedSite.id);
 
-  // Map latest telemetry per inverter ID
+  // Map latest telemetry per inverter ID from authoritative RPC records first, then siteTelemetry fallback
   const latestTelemetryMap = new Map<string, any>();
+  for (const inv of siteInverters) {
+    const rpcTel = fleetLatestTelemetryMap.get(inv.id);
+    if (rpcTel) {
+      latestTelemetryMap.set(inv.id, rpcTel);
+    }
+  }
   for (const tel of siteTelemetry) {
-    if (!latestTelemetryMap.has(tel.inverter_id)) {
+    const existing = latestTelemetryMap.get(tel.inverter_id);
+    if (!existing) {
       latestTelemetryMap.set(tel.inverter_id, tel);
+    } else {
+      const existingMs = parseUtcDate(existing.timestamp || existing.last_update)?.getTime() || 0;
+      const candMs = parseUtcDate(tel.timestamp || tel.last_update)?.getTime() || 0;
+      if (candMs > existingMs) {
+        latestTelemetryMap.set(tel.inverter_id, tel);
+      }
+    }
+  }
+
+  // Map latest string telemetry per string ID (newest timestamp wins)
+  const siteStringTelemetryMap = new Map<string, any>();
+  for (const st of siteStringTelemetry) {
+    const existing = siteStringTelemetryMap.get(st.string_id);
+    if (!existing) {
+      siteStringTelemetryMap.set(st.string_id, st);
+    } else {
+      const existingMs = parseUtcDate(existing.timestamp)?.getTime() || 0;
+      const candMs = parseUtcDate(st.timestamp)?.getTime() || 0;
+      if (candMs > existingMs) {
+        siteStringTelemetryMap.set(st.string_id, st);
+      }
+    }
+  }
+
+  const siteActiveAlerts = activeAlerts.filter((a) => a.site_id === selectedSite.id);
+
+  // Merge latest RPC telemetry into siteTelemetry so Meter Comparison also has fresh inverter rows
+  const siteTelemetryForMeter = [...siteTelemetry];
+  const existingTelKeys = new Set(siteTelemetry.map((t) => `${t.inverter_id}_${t.timestamp}`));
+  for (const tel of latestTelemetryMap.values()) {
+    const key = `${tel.inverter_id}_${tel.timestamp}`;
+    if (!existingTelKeys.has(key)) {
+      siteTelemetryForMeter.push(tel);
     }
   }
 
@@ -843,6 +887,10 @@ export function DiagnosticsClientWrapper({
                 key={`inv-diag-${selectedSite.id}`}
                 inverters={siteInverters}
                 latestTelemetryMap={latestTelemetryMap}
+                strings={siteStrings}
+                stringTelemetryMap={siteStringTelemetryMap}
+                activeAlerts={siteActiveAlerts}
+                stringAnomalies={anomalies}
               />
             </TabsContent>
 
@@ -850,7 +898,7 @@ export function DiagnosticsClientWrapper({
             <TabsContent value="meter-loss" className="pt-4">
               <MeterComparisonSection
                 site={selectedSite}
-                telemetry={siteTelemetry}
+                telemetry={siteTelemetryForMeter}
               />
             </TabsContent>
 
