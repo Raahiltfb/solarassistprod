@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect } from "react";
 import Link from "next/link";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -25,18 +25,29 @@ export interface SiteCardData {
 
 interface FleetTelemetryCardsProps {
   sites: SiteCardData[];
+  initialStatusFilter?: "all" | "online" | "offline" | "errors";
 }
 
-export function FleetTelemetryCards({ sites }: FleetTelemetryCardsProps) {
+export function FleetTelemetryCards({
+  sites,
+  initialStatusFilter = "all",
+}: FleetTelemetryCardsProps) {
   const [searchQuery, setSearchQuery] = useState("");
-  const [statusFilter, setStatusFilter] = useState<"all" | "online" | "offline" | "errors">("all");
+  const [statusFilter, setStatusFilter] = useState<"all" | "online" | "offline" | "errors">(initialStatusFilter);
+
+  useEffect(() => {
+    setStatusFilter(initialStatusFilter);
+  }, [initialStatusFilter]);
   const [sortBy, setSortBy] = useState<
     "name-asc" | "name-desc" | "status-online" | "status-offline" | "errors-desc" | "capacity-desc" | "capacity-asc"
   >("name-asc");
 
   // Summary counts
   const onlineCount = useMemo(() => sites.filter((s) => s.siteStatus === "ONLINE").length, [sites]);
-  const offlineCount = useMemo(() => sites.filter((s) => s.siteStatus === "OFFLINE").length, [sites]);
+  const offlineCount = useMemo(
+    () => sites.filter((s) => s.siteStatus === "OFFLINE" || s.siteStatus === "PARTIALLY ONLINE").length,
+    [sites]
+  );
   const errorsCount = useMemo(() => sites.filter((s) => s.alertsCount > 0).length, [sites]);
 
   // Filter & sort
@@ -50,7 +61,7 @@ export function FleetTelemetryCards({ sites }: FleetTelemetryCardsProps) {
 
       // Status / error filter
       if (statusFilter === "online") return s.siteStatus === "ONLINE";
-      if (statusFilter === "offline") return s.siteStatus === "OFFLINE";
+      if (statusFilter === "offline") return s.siteStatus === "OFFLINE" || s.siteStatus === "PARTIALLY ONLINE";
       if (statusFilter === "errors") return s.alertsCount > 0;
 
       return true;

@@ -10,7 +10,30 @@ import { SitesConfigurationTable } from "@/components/sites/sites-configuration-
 import { FleetTelemetryCards } from "@/components/sites/fleet-telemetry-cards";
 import { SubNav } from "@/components/sub-nav";
 
-export default async function SitesPage() {
+export const dynamic = "force-dynamic";
+
+export default async function SitesPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ status?: string; tab?: string }>;
+}) {
+  const { status, tab } = await searchParams;
+  const normalizedStatus = (status || "").toLowerCase();
+  const initialTableFilter: "all" | "online" | "offline" | "errors" | "cleaning_only" =
+    normalizedStatus === "offline" ||
+    normalizedStatus === "online" ||
+    normalizedStatus === "errors" ||
+    normalizedStatus === "cleaning_only"
+      ? normalizedStatus
+      : "all";
+  const initialCardFilter: "all" | "online" | "offline" | "errors" =
+    normalizedStatus === "offline" ||
+    normalizedStatus === "online" ||
+    normalizedStatus === "errors"
+      ? normalizedStatus
+      : "all";
+  const defaultTab = tab === "table" ? "table" : tab === "grid" || normalizedStatus === "offline" ? "grid" : "table";
+
   const sb = await createClient();
 
   const [sitesRes, invertersRes, alertsRes, rulesRes, locsRes] = await Promise.all([
@@ -117,7 +140,7 @@ export default async function SitesPage() {
         <p className="text-sm text-muted-foreground mt-1">Solar installations, capacity specs, and technical asset configurations.</p>
       </div>
 
-      <Tabs defaultValue="table" className="space-y-6">
+      <Tabs defaultValue={defaultTab} className="space-y-6">
         <TabsList className="bg-muted p-1">
           <TabsTrigger value="table" className="text-xs font-semibold px-4">
             Operational Cleaning Configuration ({sites.length})
@@ -134,11 +157,15 @@ export default async function SitesPage() {
             locations={locations}
             siteStatusMap={siteStatusMap}
             siteAlertsMap={siteAlertsMap}
+            initialStatusFilter={initialTableFilter}
           />
         </TabsContent>
 
         <TabsContent value="grid">
-          <FleetTelemetryCards sites={siteCardDataList} />
+          <FleetTelemetryCards
+            sites={siteCardDataList}
+            initialStatusFilter={initialCardFilter}
+          />
         </TabsContent>
       </Tabs>
     </div>

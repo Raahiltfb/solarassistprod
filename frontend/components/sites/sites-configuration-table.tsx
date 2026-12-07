@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect } from "react";
 import Link from "next/link";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
@@ -22,6 +22,7 @@ interface SitesConfigurationTableProps {
   locations?: Array<{ id: string; name: string }>;
   siteStatusMap?: Record<string, "ONLINE" | "OFFLINE" | "PARTIALLY ONLINE">;
   siteAlertsMap?: Record<string, number>;
+  initialStatusFilter?: "all" | "online" | "offline" | "errors" | "cleaning_only";
 }
 
 export function SitesConfigurationTable({
@@ -30,10 +31,15 @@ export function SitesConfigurationTable({
   locations = [],
   siteStatusMap = {},
   siteAlertsMap = {},
+  initialStatusFilter = "all",
 }: SitesConfigurationTableProps) {
   const sb = createClient();
   const [searchQuery, setSearchQuery] = useState("");
-  const [statusFilter, setStatusFilter] = useState<"all" | "online" | "offline" | "errors" | "cleaning_only">("all");
+  const [statusFilter, setStatusFilter] = useState<"all" | "online" | "offline" | "errors" | "cleaning_only">(initialStatusFilter);
+
+  useEffect(() => {
+    setStatusFilter(initialStatusFilter);
+  }, [initialStatusFilter]);
   const [sortBy, setSortBy] = useState<
     "name-asc" | "name-desc" | "status-online" | "status-offline" | "errors-desc" | "capacity-desc" | "capacity-asc"
   >("name-asc");
@@ -126,7 +132,11 @@ export function SitesConfigurationTable({
   }, [sites, siteStatusMap]);
 
   const offlineCount = useMemo(() => {
-    return sites.filter((s) => siteStatusMap[s.id] === "OFFLINE" && s.service_tier !== "cleaning_only").length;
+    return sites.filter(
+      (s) =>
+        (siteStatusMap[s.id] === "OFFLINE" || siteStatusMap[s.id] === "PARTIALLY ONLINE") &&
+        s.service_tier !== "cleaning_only"
+    ).length;
   }, [sites, siteStatusMap]);
 
   const errorsCount = useMemo(() => {
@@ -149,7 +159,7 @@ export function SitesConfigurationTable({
       const alts = siteAlertsMap[s.id] || 0;
 
       if (statusFilter === "online") return st === "ONLINE";
-      if (statusFilter === "offline") return st === "OFFLINE" && s.service_tier !== "cleaning_only";
+      if (statusFilter === "offline") return (st === "OFFLINE" || st === "PARTIALLY ONLINE") && s.service_tier !== "cleaning_only";
       if (statusFilter === "errors") return alts > 0 && s.service_tier !== "cleaning_only";
       if (statusFilter === "cleaning_only") return s.service_tier === "cleaning_only";
 

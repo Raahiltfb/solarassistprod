@@ -99,23 +99,63 @@ export class SuryalogixAdapter implements OemAdapter {
     }
 
     const now = Math.floor(Date.now() / 1000);
-    const payload = {
-      secret: this.secret,
-      plant: plantToken,
-      format: "std",
-      for: "data",
-      stime: String(now - 7200),
-      etime: String(now)
-    };
+    // Suryalogix get_datalog_v7 caps responses at 12 records (~1 hour at 5-min cadence) ascending from stime.
+    // Always query recent windows first so the newest live reading is never truncated.
+    // If a window returns >= 12 records and its newest timestamp is still > 15 mins behind `now`,
+    // advance stime forward to page to the true latest reading.
+    let latestData: Record<string, any> | null = null;
+    for (const lookbackSecs of [2100, 3600, 7200, 14400]) {
+      let stime = now - lookbackSecs;
+      const merged: Record<string, any> = {};
 
-    const res = await this.ratePacedFetch(this.apiUrl, payload);
-    if (res.result !== 0) {
-      console.warn(`Suryalogix warning for plant ${plantToken}: ${res.cmsg} (code: ${res.result})`);
-      return null;
+      for (let page = 0; page < 4; page++) {
+        const payload = {
+          secret: this.secret,
+          plant: plantToken,
+          format: "std",
+          for: "data",
+          stime: String(stime),
+          etime: String(now)
+        };
+
+        const res = await this.ratePacedFetch(this.apiUrl, payload);
+        if (res.result !== 0) {
+          console.warn(`Suryalogix warning for plant ${plantToken}: ${res.cmsg} (code: ${res.result})`);
+          break;
+        }
+
+        const candidate = res.data;
+        if (!candidate || typeof candidate !== "object") {
+          break;
+        }
+
+        const keys = Object.keys(candidate).sort((a, b) => Number(a) - Number(b));
+        if (keys.length === 0) {
+          break;
+        }
+
+        for (const k of keys) {
+          merged[k] = candidate[k];
+        }
+
+        const newestTs = Number(keys[keys.length - 1]);
+        // Stop paging if we did not hit the 12-record cap OR we are already within 15 minutes of now
+        if (keys.length < 12 || (now - newestTs) <= 900) {
+          break;
+        }
+        stime = newestTs + 1;
+      }
+
+      if (Object.keys(merged).length > 0) {
+        latestData = merged;
+        break;
+      }
     }
 
-    this.cache.set(plantToken, { timestamp: Date.now(), data: res.data });
-    return res.data;
+    if (latestData) {
+      this.cache.set(plantToken, { timestamp: Date.now(), data: latestData });
+    }
+    return latestData;
   }
 
   async listStations(): Promise<NormalizedStation[]> {
@@ -136,7 +176,7 @@ export class SuryalogixAdapter implements OemAdapter {
     const data = await this.fetchPlantData(plantId);
     if (!data || typeof data !== "object") return [];
 
-    const timestamps = Object.keys(data).sort();
+    const timestamps = Object.keys(data).sort((a, b) => Number(a) - Number(b));
     if (timestamps.length === 0) return [];
     const latestTs = timestamps[timestamps.length - 1];
     const entry = data[latestTs];
@@ -179,7 +219,7 @@ export class SuryalogixAdapter implements OemAdapter {
 
       const deviceIsoTime = new Date(parseInt(latestTs, 10) * 1000).toISOString();
       const diffMins = (Date.now() - parseInt(latestTs, 10) * 1000) / 60000;
-      const istHours = (new Date().getUTCHours() + 5.5) % 24;
+      const istHours = (new Date().getUTCHours() + 5.5 + new Date().getUTCMinutes() / 60) % 24;
       const isNighttime = istHours >= 17.5 || istHours < 6.0;
 
       const isGenerating = acPower > 0.05 || dcPower > 0.05;
@@ -228,7 +268,7 @@ export class SuryalogixAdapter implements OemAdapter {
     const data = await this.fetchPlantData(plantId);
     if (!data || typeof data !== "object") return [null, []];
 
-    const timestamps = Object.keys(data).sort();
+    const timestamps = Object.keys(data).sort((a, b) => Number(a) - Number(b));
     if (timestamps.length === 0) return [null, []];
     const latestTs = timestamps[timestamps.length - 1];
     const entry = data[latestTs];
@@ -246,7 +286,7 @@ export class SuryalogixAdapter implements OemAdapter {
     const specificYield = acCap > 0 ? dailyKwh / acCap : 0;
     const tempC = parseFloat(inv.TEMP_HS) || parseFloat(inv.TEMP_INT) || 35.0;
     const diffMins = (Date.now() - parseInt(latestTs, 10) * 1000) / 60000;
-    const istHours = (new Date().getUTCHours() + 5.5) % 24;
+    const istHours = (new Date().getUTCHours() + 5.5 + new Date().getUTCMinutes() / 60) % 24;
     const isNighttime = istHours >= 17.5 || istHours < 6.0;
     const isGenerating = acPowerKw > 0.05 || dcPowerKw > 0.05;
     const isOnlineCode = inv.inverter_status === 4 || inv.inverter_status === "4" || inv.inverter_status === 8 || inv.inverter_status === "8";
@@ -350,7 +390,7 @@ export class SuryalogixAdapter implements OemAdapter {
     const data = await this.fetchPlantData(plantId);
     if (!data || typeof data !== "object") return [];
 
-    const timestamps = Object.keys(data).sort();
+    const timestamps = Object.keys(data).sort((a, b) => Number(a) - Number(b));
     if (timestamps.length === 0) return [];
     const latestTs = timestamps[timestamps.length - 1];
     const entry = data[latestTs];

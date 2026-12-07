@@ -1,5 +1,6 @@
 import time
 import json
+import threading
 import requests
 from datetime import datetime, timezone
 from typing import List, Tuple, Optional, Dict, Any
@@ -47,17 +48,25 @@ class SuryalogixAdapter(OemAdapter):
             self.plant_tokens = list(KNOWN_SURYALOGIX_PLANTS.keys())
         self._cache: Dict[str, Tuple[float, Any]] = {}
         self._last_call_time = 0.0
+        self._lock = threading.Lock()
 
     def _rate_paced_fetch(self, payload: dict) -> dict:
-        min_interval = 2.5
-        elapsed = time.time() - self._last_call_time
-        if elapsed < min_interval:
-            time.sleep(min_interval - elapsed)
-        self._last_call_time = time.time()
+        with self._lock:
+            min_interval = 3.5
+            for attempt in range(3):
+                elapsed = time.time() - self._last_call_time
+                if elapsed < min_interval:
+                    time.sleep(min_interval - elapsed)
+                self._last_call_time = time.time()
 
-        resp = requests.post(self.api_url, json=payload, headers={"Content-Type": "application/json"}, timeout=30)
-        resp.raise_for_status()
-        return resp.json()
+                resp = requests.post(self.api_url, json=payload, headers={"Content-Type": "application/json"}, timeout=30)
+                resp.raise_for_status()
+                res = resp.json()
+                if res.get("result") == 8 and attempt < 2:
+                    time.sleep(3.5)
+                    continue
+                return res
+            return {"result": 8, "cmsg": "Max retries exceeded"}
 
     def _fetch_plant_data(self, plant_token: str) -> Optional[dict]:
         cached = self._cache.get(plant_token)
@@ -66,27 +75,41 @@ class SuryalogixAdapter(OemAdapter):
 
         now = int(time.time())
         # Suryalogix get_datalog_v7 caps responses at 12 records (~1 hour) ascending from stime.
-        # Query the most recent 35-minute window first so the latest live readings are never truncated;
-        # fall back to wider windows only if no recent readings exist (e.g. nighttime / brief gap).
+        # Query recent windows first and page forward if the 12-record cap is hit while > 15m behind now.
         data = None
-        for lookback_secs in (2100, 3600, 7200):
-            payload = {
-                "secret": self.secret,
-                "plant": plant_token,
-                "format": "std",
-                "for": "data",
-                "stime": str(now - lookback_secs),
-                "etime": str(now),
-            }
+        for lookback_secs in (2100, 3600, 7200, 14400):
+            stime = now - lookback_secs
+            merged: Dict[str, Any] = {}
+            for _ in range(4):
+                payload = {
+                    "secret": self.secret,
+                    "plant": plant_token,
+                    "format": "std",
+                    "for": "data",
+                    "stime": str(stime),
+                    "etime": str(now),
+                }
 
-            res = self._rate_paced_fetch(payload)
-            if res.get("result") != 0:
-                print(f"[Suryalogix] Warning for plant {plant_token}: {res.get('cmsg')} (code: {res.get('result')})")
-                continue
+                res = self._rate_paced_fetch(payload)
+                if res.get("result") != 0:
+                    print(f"[Suryalogix] Warning for plant {plant_token}: {res.get('cmsg')} (code: {res.get('result')})")
+                    break
 
-            candidate = res.get("data")
-            if isinstance(candidate, dict) and len(candidate) > 0:
-                data = candidate
+                candidate = res.get("data")
+                if not isinstance(candidate, dict) or not candidate:
+                    break
+
+                keys = sorted(candidate.keys(), key=lambda x: int(x))
+                for k in keys:
+                    merged[k] = candidate[k]
+
+                newest_ts = int(keys[-1])
+                if len(keys) < 12 or (now - newest_ts) <= 900:
+                    break
+                stime = newest_ts + 1
+
+            if merged:
+                data = merged
                 break
 
         if data is not None:

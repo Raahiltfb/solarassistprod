@@ -3,30 +3,53 @@ import type { OemAdapter, NormalizedDevice, NormalizedTelemetry, NormalizedAlert
 const API_URL = process.env.SURYALOGIX_API_URL || "https://cloud.suryalog.ae/api/get_datalog_v7.php";
 const SECRET = process.env.SURYALOGIX_SECRET || "cd8ae85e44e2ca7d997904893f8fb7fe";
 
+async function fetchLatestPlantSnapshot(plantId: string): Promise<Record<string, any> | null> {
+  const now = Math.floor(Date.now() / 1000);
+  for (const lookbackSecs of [2100, 3600, 7200, 14400]) {
+    let stime = now - lookbackSecs;
+    const merged: Record<string, any> = {};
+
+    for (let page = 0; page < 4; page++) {
+      const res = await fetch(API_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          secret: SECRET,
+          plant: plantId,
+          format: "std",
+          for: "data",
+          stime: String(stime),
+          etime: String(now),
+        }),
+      });
+      if (!res.ok) break;
+      const json = await res.json();
+      if (json.result !== 0 || !json.data || typeof json.data !== "object") break;
+
+      const keys = Object.keys(json.data).sort((a, b) => Number(a) - Number(b));
+      if (keys.length === 0) break;
+
+      for (const k of keys) merged[k] = json.data[k];
+      const newestTs = Number(keys[keys.length - 1]);
+      if (keys.length < 12 || (now - newestTs) <= 900) break;
+      stime = newestTs + 1;
+    }
+
+    if (Object.keys(merged).length > 0) return merged;
+  }
+  return null;
+}
+
 export const suryalogixAdapter: OemAdapter = {
   provider: "suryalogix",
   async listDevices(plantId: string): Promise<NormalizedDevice[]> {
-    const now = Math.floor(Date.now() / 1000);
-    const res = await fetch(API_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        secret: SECRET,
-        plant: plantId,
-        format: "std",
-        for: "data",
-        stime: String(now - 7200),
-        etime: String(now),
-      }),
-    });
-    if (!res.ok) return [];
-    const json = await res.json();
-    if (json.result !== 0 || !json.data) return [];
+    const data = await fetchLatestPlantSnapshot(plantId);
+    if (!data) return [];
 
-    const timestamps = Object.keys(json.data).sort();
+    const timestamps = Object.keys(data).sort((a, b) => Number(a) - Number(b));
     if (timestamps.length === 0) return [];
     const latestTs = timestamps[timestamps.length - 1];
-    const inverters = json.data[latestTs]?.inverter || {};
+    const inverters = data[latestTs]?.inverter || {};
 
     return Object.entries<any>(inverters).map(([invId, inv]) => ({
       oem_device_id: `${plantId}#${invId}`,
@@ -41,28 +64,14 @@ export const suryalogixAdapter: OemAdapter = {
     const parts = deviceId.split("#");
     const plantId = parts[0];
     const invId = parts[1] || "I1";
-    const now = Math.floor(Date.now() / 1000);
 
-    const res = await fetch(API_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        secret: SECRET,
-        plant: plantId,
-        format: "std",
-        for: "data",
-        stime: String(now - 7200),
-        etime: String(now),
-      }),
-    });
-    if (!res.ok) return [];
-    const json = await res.json();
-    if (json.result !== 0 || !json.data) return [];
+    const data = await fetchLatestPlantSnapshot(plantId);
+    if (!data) return [];
 
-    const timestamps = Object.keys(json.data).sort();
+    const timestamps = Object.keys(data).sort((a, b) => Number(a) - Number(b));
     if (timestamps.length === 0) return [];
     const latestTs = timestamps[timestamps.length - 1];
-    const inv = json.data[latestTs]?.inverter?.[invId];
+    const inv = data[latestTs]?.inverter?.[invId];
     if (!inv) return [];
 
     const acPower = (Number(inv.WT) || 0) / 1000.0;
