@@ -78,6 +78,8 @@ export interface CleaningLocation {
   preferred_time_window?: string | null;
   water_source_notes?: string | null;
   equipment_requirements?: string | null;
+  governance_mode?: "consolidated_owner" | "society_multi_resident";
+  approver_client_id?: string | null;
   created_at: string;
   updated_at: string;
   sites?: Site[];

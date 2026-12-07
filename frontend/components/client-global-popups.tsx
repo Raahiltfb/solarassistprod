@@ -45,17 +45,29 @@ export function ClientGlobalPopups({ events }: { events: any[] }) {
 
   const currentEvent = pendingEvents[currentIndex];
   const isSchedule = currentEvent.actionable === "cleaning_schedule_ack";
+  const noticeMode: "society_approval" | "resident_info" | "owner_ack" =
+    currentEvent.actionableContext?.noticeMode || "owner_ack";
+  const societyName: string | undefined = currentEvent.actionableContext?.societyName;
   const schDateStr = currentEvent.actionableContext?.scheduled_date || currentEvent.timestamp;
   const todayStr = getTodayIST();
   const targetStr = (schDateStr || "").slice(0, 10);
   const diffDays = diffCalendarDays(targetStr, todayStr);
 
-  const noticeBadgeText = isSchedule
-    ? diffDays === 0
+  const dayTag =
+    diffDays === 0
       ? "Scheduled Today"
       : diffDays === 1
       ? "Scheduled Tomorrow"
-      : "Notice: 2 Days in Advance"
+      : "Notice: 2 Days in Advance";
+
+  const noticeBadgeText = isSchedule
+    ? noticeMode === "society_approval"
+      ? `Society Approval · ${dayTag}`
+      : noticeMode === "resident_info"
+      ? `Society Cleaning Notice · ${dayTag}`
+      : dayTag
+    : noticeMode === "resident_info"
+    ? "Cleaning Completed · Evidence Log"
     : "Service Completed";
 
   async function handleAcknowledge() {
@@ -68,6 +80,7 @@ export function ClientGlobalPopups({ events }: { events: any[] }) {
           actionId: currentEvent.actionableId,
           isSchedule,
           entityType: currentEvent.actionableContext?.entityType,
+          noticeMode,
         }),
       });
 
@@ -76,7 +89,15 @@ export function ClientGlobalPopups({ events }: { events: any[] }) {
         throw new Error(json.error || "Failed to acknowledge");
       }
 
-      toast.success(isSchedule ? "Cleaning schedule acknowledged" : "Completed cleaning visit acknowledged");
+      toast.success(
+        noticeMode === "society_approval"
+          ? "Society cleaning access approved"
+          : noticeMode === "resident_info"
+          ? "Notice dismissed"
+          : isSchedule
+          ? "Cleaning schedule acknowledged"
+          : "Completed cleaning visit acknowledged"
+      );
       
       // Remove current acknowledged event from pending list immediately so popup disappears
       const nextPending = pendingEvents.filter((_, idx) => idx !== currentIndex);
@@ -107,7 +128,13 @@ export function ClientGlobalPopups({ events }: { events: any[] }) {
           <DialogTitle className="flex items-center gap-2 text-xl font-display">
             {isSchedule ? <CalendarCheck className="h-6 w-6 text-blue-500" /> : <CheckCircle2 className="h-6 w-6 text-emerald-500" />}
             {isSchedule
-              ? diffDays === 0
+              ? noticeMode === "society_approval"
+                ? `Approve ${societyName || "Society"} Cleaning`
+                : noticeMode === "resident_info"
+                ? diffDays === 0
+                  ? "Society Cleaning Planned Today"
+                  : "Society Cleaning Planned"
+                : diffDays === 0
                 ? "Solar Panel Cleaning Scheduled Today"
                 : diffDays === 1
                 ? "Solar Panel Cleaning Scheduled Tomorrow"
@@ -116,9 +143,15 @@ export function ClientGlobalPopups({ events }: { events: any[] }) {
           </DialogTitle>
           <DialogDescription>
             {isSchedule
-              ? diffDays === 0
+              ? noticeMode === "society_approval"
+                ? "Please confirm rooftop & water access for the scheduled collective society panel cleaning. Individual residents will automatically receive informational notices."
+                : noticeMode === "resident_info"
+                ? `Informational notice for your installation: collective solar panel cleaning is planned for ${societyName || "your society"}. Society access is coordinated centrally — no approval is needed from you.`
+                : diffDays === 0
                 ? "We have scheduled solar panel cleaning at your site today. Power generation remains active during cleaning."
                 : "Routine preventive panel washing is scheduled for your site shortly. Power generation remains active during cleaning."
+              : noticeMode === "resident_info"
+              ? "Your solar panels were cleaned as part of the society cleaning cycle. Review the photographic service proof below."
               : "Your solar modules have been washed and inspected by our certified crew."}
           </DialogDescription>
         </DialogHeader>
@@ -180,7 +213,15 @@ export function ClientGlobalPopups({ events }: { events: any[] }) {
 
         <DialogFooter className="mt-6">
           <Button onClick={handleAcknowledge} disabled={submitting} className="w-full h-11 text-sm font-semibold shadow-md">
-            {submitting ? "Processing..." : (isSchedule ? "Acknowledge Cleaning Schedule" : "Acknowledge Cleaning Completed")}
+            {submitting
+              ? "Processing..."
+              : noticeMode === "society_approval"
+              ? "Approve Society Cleaning Access"
+              : noticeMode === "resident_info"
+              ? "Got It"
+              : isSchedule
+              ? "Acknowledge Cleaning Schedule"
+              : "Acknowledge Cleaning Completed"}
           </Button>
         </DialogFooter>
       </DialogContent>

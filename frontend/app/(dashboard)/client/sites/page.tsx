@@ -6,9 +6,9 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { MapPin, ArrowUpRight, Building2, Zap, ShieldCheck, Sun, Activity, Info, Coins, BarChart3, SprayCan } from "lucide-react";
 import { getSiteStatus } from "@/lib/status-utils";
-import { calculateFinancialSavings, sanitizeServiceEvents } from "@/lib/client-sanitizer";
+import { calculateFinancialSavings, sanitizeServiceEvents, type LocationGovernanceInfo } from "@/lib/client-sanitizer";
 import { formatDate } from "@/lib/utils";
-import { resolveSiteCleaning } from "@/lib/cleaning-schedule-sync";
+import { resolveSiteCleaning, getTodayIST } from "@/lib/cleaning-schedule-sync";
 import { ClientGlobalPopups } from "@/components/client-global-popups";
 
 export default async function ClientSitesListPage() {
@@ -33,42 +33,89 @@ export default async function ClientSitesListPage() {
     redirect("/login");
   }
 
+  const { data: approverLocs } = await serviceClient
+    .from("cleaning_locations")
+    .select("id")
+    .eq("approver_client_id", profile.id);
+  const approverLocIds = (approverLocs ?? []).map((l: any) => l.id);
+
   let sitesQuery = serviceClient.from("sites").select("*").order("name");
   if (profile.role === "client") {
+    const orClauses: string[] = [`client_id.eq.${profile.id}`];
     if (profile.org_id) {
-      sitesQuery = sitesQuery.or(`client_id.eq.${profile.id},client_org_id.eq.${profile.org_id},org_id.eq.${profile.org_id}`).limit(50);
-    } else {
-      sitesQuery = sitesQuery.eq("client_id", profile.id).limit(50);
+      orClauses.push(`client_org_id.eq.${profile.org_id}`, `org_id.eq.${profile.org_id}`);
     }
+    if (approverLocIds.length > 0) {
+      orClauses.push(`cleaning_location_id.in.(${approverLocIds.join(",")})`);
+    }
+    sitesQuery = sitesQuery.or(orClauses.join(",")).limit(100);
   }
   const { data: sitesRes } = await sitesQuery;
 
   const sites = sitesRes ?? [];
   const siteIds = sites.map((s) => s.id);
+  const locationIds = Array.from(new Set([
+    ...sites.map((s) => s.cleaning_location_id).filter(Boolean),
+    ...approverLocIds,
+  ])) as string[];
 
   let inverters: any[] = [];
   let upcomingVisits: any[] = [];
   let workOrders: any[] = [];
   let cleaningLogs: any[] = [];
   let alerts: any[] = [];
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = getTodayIST();
+
+  const locationGovernanceMap = new Map<string, LocationGovernanceInfo>();
+  const readReceiptKeys = new Set<string>();
 
   if (siteIds.length > 0) {
-    const [invsRes, visRes, woRes, clnRes, altRes] = await Promise.all([
+    let visitsQuery = serviceClient
+      .from("cleaning_visits")
+      .select("*, sites(name), cleaning_locations(id, name)")
+      .gte("scheduled_date", todayStr)
+      .in("status", ["published", "scheduled", "planned", "approved", "en_route", "in_progress"])
+      .order("scheduled_date", { ascending: true });
+    if (locationIds.length > 0) {
+      visitsQuery = visitsQuery.or(`site_id.in.(${siteIds.join(",")}),cleaning_location_id.in.(${locationIds.join(",")})`);
+    } else {
+      visitsQuery = visitsQuery.in("site_id", siteIds);
+    }
+
+    const [invsRes, visRes, woRes, clnRes, altRes, locGovRes, readsRes] = await Promise.all([
       serviceClient.from("inverters").select("*").in("site_id", siteIds),
-      serviceClient.from("cleaning_visits").select("*, sites(name)").in("site_id", siteIds).gte("scheduled_date", todayStr).in("status", ["published", "scheduled", "planned", "approved"]).order("scheduled_date", { ascending: true }),
-      serviceClient.from("work_orders").select("*").in("site_id", siteIds).order("created_at", { ascending: false }).limit(20),
-      serviceClient.from("cleaning_logs").select("*").in("site_id", siteIds).order("performed_at", { ascending: false }).limit(10),
+      visitsQuery,
+      serviceClient.from("work_orders").select("*, sites(name, cleaning_location_id)").in("site_id", siteIds).order("created_at", { ascending: false }).limit(50),
+      serviceClient.from("cleaning_logs").select("*, sites(name, cleaning_location_id)").in("site_id", siteIds).order("performed_at", { ascending: false }).limit(20),
       serviceClient.from("alerts").select("*").in("site_id", siteIds).in("status", ["open", "acknowledged"]),
+      locationIds.length > 0
+        ? serviceClient.from("cleaning_locations").select("id, name, governance_mode, approver_client_id").in("id", locationIds)
+        : Promise.resolve({ data: [] }),
+      serviceClient.from("client_notice_reads").select("entity_type, entity_id").eq("user_id", profile.id),
     ]);
     inverters = invsRes.data ?? [];
     upcomingVisits = visRes.data ?? [];
     workOrders = woRes.data ?? [];
     cleaningLogs = clnRes.data ?? [];
     alerts = altRes.data ?? [];
+    for (const loc of locGovRes.data ?? []) {
+      locationGovernanceMap.set(loc.id, {
+        id: loc.id,
+        name: loc.name,
+        governance_mode: loc.governance_mode || "consolidated_owner",
+        approver_client_id: loc.approver_client_id || null,
+      });
+    }
+    for (const rr of readsRes.data ?? []) {
+      readReceiptKeys.add(`${rr.entity_type}:${rr.entity_id}`);
+    }
   }
 
-  const serviceEvents = sanitizeServiceEvents(alerts, workOrders, cleaningLogs, [], upcomingVisits, sites);
+  const serviceEvents = sanitizeServiceEvents(alerts, workOrders, cleaningLogs, [], upcomingVisits, sites, {
+    currentUserId: profile.id,
+    readReceiptKeys,
+    locationGovernanceMap,
+  });
 
   const inverterIds = inverters.map((i) => i.id);
   let latestTelemetry: any[] = [];

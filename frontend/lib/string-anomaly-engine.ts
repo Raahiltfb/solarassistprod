@@ -324,8 +324,10 @@ export function analyzeStringAnomalies(
     const invObj = inverterMap.get(invId);
     const siteObj = invObj ? siteMap.get(invObj.site_id) : null;
 
-    // Check inverter status: if inverter is offline or standby, skip string anomaly detection
-    if (invObj && (invObj.status === "offline" || invObj.status === "standby")) {
+    // Check inverter status: if inverter is completely offline (already flagged as inverter_offline), skip string analysis.
+    // Do NOT skip "standby" inverters — when a main DC switch is turned OFF during peak daylight,
+    // the inverter stays communicating on AC power in "standby" with 0V / 0A on all DC strings!
+    if (invObj && invObj.status === "offline") {
       return;
     }
 
@@ -358,9 +360,6 @@ export function analyzeStringAnomalies(
       // Filter active non-zero voltage readings to compute peer median benchmark
       const activeReadings = readings.filter((r) => (r.point.voltage_v || 0) > 50);
 
-      // Insufficient peer data check (Need at least 2 active strings for meaningful peer benchmark)
-      if (activeReadings.length < 2) continue;
-
       // Compute peer currents & voltages
       const validCurrents = activeReadings
         .map((r) => Number(r.point.current_a || 0))
@@ -370,10 +369,76 @@ export function analyzeStringAnomalies(
         .map((r) => Number(r.point.voltage_v || 0))
         .filter((v) => v > 50);
 
-      if (validCurrents.length < 2) continue;
+      // ── ALL-STRINGS DC ISOLATION CHECK (Main DC Switch OFF during peak daylight 09:30–15:30 IST) ──
+      // Even under heavy monsoon clouds, connected solar panels maintain Voc > 150V.
+      // Seeing V <= 50V AND I <= 0.2A across ALL historically-active strings during midday means the DC switch is OFF!
+      if (validCurrents.length === 0) {
+        const tsDate = parseUtcDate(ts);
+        const istHour = tsDate ? (tsDate.getUTCHours() + tsDate.getUTCMinutes() / 60 + 5.5) % 24 : -1;
+        const isPeakDaylightIST = istHour >= 9.5 && istHour <= 15.5;
 
+        if (isPeakDaylightIST) {
+          const histActiveReadings = readings.filter((r) => stringHistoricalMap.get(r.string_id)?.hasActiveHistory);
+          const allDcIsolated =
+            histActiveReadings.length > 0 &&
+            histActiveReadings.every((r) => Number(r.point.voltage_v || 0) <= 50 && Number(r.point.current_a || 0) <= 0.2);
+
+          if (allDcIsolated) {
+            for (const r of histActiveReadings) {
+              const strObj = stringMap.get(r.string_id);
+              const histObj = stringHistoricalMap.get(r.string_id);
+              if (!strObj || !histObj) continue;
+
+              const histCurr = histObj.historicalCurrent;
+              const histVolt = histObj.historicalVoltage || 500;
+              const existingStreak = stringStreakMap.get(r.string_id);
+
+              if (existingStreak && existingStreak.type === "string_disconnected") {
+                const gapMins = (new Date(ts).getTime() - new Date(existingStreak.lastTs).getTime()) / 60000;
+                if (gapMins <= 45) {
+                  existingStreak.lastTs = ts;
+                  existingStreak.count += 1;
+                  existingStreak.sumPeerMedianCurrent += histCurr;
+                  existingStreak.sumHistCurrent += histCurr;
+                  existingStreak.sumExpCurrent += histCurr;
+                  existingStreak.sumPeerMedianVoltage += histVolt;
+                  existingStreak.sumHistVoltage += histVolt;
+                  existingStreak.sumExpVoltage += histVolt;
+                  continue;
+                }
+              }
+
+              stringStreakMap.set(r.string_id, {
+                firstTs: ts,
+                lastTs: ts,
+                count: 1,
+                type: "string_disconnected",
+                sumCurrent: 0,
+                sumPeerMedianCurrent: histCurr,
+                sumHistCurrent: histCurr,
+                sumExpCurrent: histCurr,
+                sumVoltage: Number(r.point.voltage_v || 0),
+                sumPeerMedianVoltage: histVolt,
+                sumHistVoltage: histVolt,
+                sumExpVoltage: histVolt,
+                includedPeers: [],
+                excludedPeers: histActiveReadings
+                  .map((hr) => stringMap.get(hr.string_id)?.string_index)
+                  .filter((idx): idx is number => idx !== undefined && idx !== strObj.string_index),
+                exclusionReason: "All DC strings at 0V / 0A during peak daylight (Main DC isolator switch likely OFF).",
+              });
+            }
+          }
+        }
+        continue;
+      }
+
+      // Single-string inverter with no sibling strings at all: cannot do peer comparison (preserves Test D)
+      if (readings.length < 2) continue;
+
+      const hasFullPeerGroup = validCurrents.length >= 2;
       const peerMedianCurrent = calculateMedian(validCurrents);
-      const peerMedianVoltage = calculateMedian(validVoltages);
+      const peerMedianVoltage = validVoltages.length > 0 ? calculateMedian(validVoltages) : 0;
 
       // Require active generation (peer median current >= 2.0A).
       // Early morning (< 8:30 AM), late evening (> 4:30 PM), or heavy overcast produces low currents (< 2.0A)
@@ -490,15 +555,15 @@ export function analyzeStringAnomalies(
         let detectedType: AnomalyType | null = null;
 
         // String disconnected: String historically had active generation (histCurrent >= 1.5),
-        // but now dropped to near zero (curr <= 0.2A) while peer strings are actively generating (peerMedianCurrent >= 2.0A).
-        // Note: Open circuit voltage (Voc > 50V) is often present even when disconnected due to blown fuse or open DC breaker.
-        const isDisconnected = curr <= 0.2 && peerMedianCurrent >= 2.0 && histCurrent >= 1.5;
+        // but now dropped to near zero (curr <= 0.2A or volt <= 50V) while >= 1 peer string is actively generating (peerMedianCurrent >= 2.0A).
+        // Works for BOTH partial DC switch OFF (e.g. 2 of 4 strings dead) AND 2-string inverters (1 of 2 strings dead)!
+        const isDisconnected = (curr <= 0.2 || volt <= 50) && peerMedianCurrent >= 2.0 && histCurrent >= 1.5;
 
         if (isDisconnected) {
           detectedType = "string_disconnected";
-        } else if (isPeerCurrDev && isHistCurrDev && isExpCurrDev) {
+        } else if (hasFullPeerGroup && isPeerCurrDev && isHistCurrDev && isExpCurrDev) {
           detectedType = "sustained_underperformance";
-        } else if (curr >= 1.5 && isHistVoltDev && (hasFewStrings ? true : isPeerVoltDev)) {
+        } else if (hasFullPeerGroup && curr >= 1.5 && isHistVoltDev && (hasFewStrings ? true : isPeerVoltDev)) {
           detectedType = "voltage_droop";
         }
 
@@ -646,8 +711,16 @@ export function analyzeStringAnomalies(
       let recommendedAction = "";
 
       if (finalType === "string_disconnected") {
-        explanationNotes = `String #${strObj.string_index} measured 0A current while sister strings averaged ${meanPeerCurr.toFixed(1)}A and historical average was ${meanHistCurr.toFixed(1)}A. Open circuit / blown fuse confirmed.`;
-        recommendedAction = `Dispatch technician to inspect DC fuse, isolator switch, and MC4 connectors on String #${strObj.string_index} at ${invObj?.serial_number ? `SN: ${invObj.serial_number}` : invObj?.oem_device_id || "Inverter"}.`;
+        const isZeroVoltage = meanVolt <= 50;
+        const isAllIsolated = streak.includedPeers.length === 0 && isZeroVoltage;
+        explanationNotes = isAllIsolated
+          ? `All DC strings isolated (0V / 0A) on String #${strObj.string_index} during peak daylight (historical average ${meanHistCurr.toFixed(1)}A / ${meanHistVolt.toFixed(0)}V). Main DC isolator switch is likely OFF or tripped.`
+          : isZeroVoltage
+          ? `String #${strObj.string_index} measured 0V / 0A while sister strings averaged ${meanPeerCurr.toFixed(1)}A (historical average ${meanHistCurr.toFixed(1)}A). DC isolator switch OFF or open DC home-run confirmed.`
+          : `String #${strObj.string_index} measured 0A current while sister strings averaged ${meanPeerCurr.toFixed(1)}A and historical average was ${meanHistCurr.toFixed(1)}A. Open circuit / blown fuse confirmed.`;
+        recommendedAction = isZeroVoltage
+          ? `Immediate site check: verify DC isolator switch position (ON/OFF), DCDB breaker, and DC connectors for String #${strObj.string_index} at ${invObj?.serial_number ? `SN: ${invObj.serial_number}` : invObj?.oem_device_id || "Inverter"}.`
+          : `Dispatch technician to inspect DC fuse, isolator switch, and MC4 connectors on String #${strObj.string_index} at ${invObj?.serial_number ? `SN: ${invObj.serial_number}` : invObj?.oem_device_id || "Inverter"}.`;
       } else if (finalType === "sustained_underperformance") {
         explanationNotes = `3-Way Validated: String #${strObj.string_index} current (${meanCurr.toFixed(1)}A) is ${Math.abs(devPct)}% below peer median (${meanPeerCurr.toFixed(1)}A), ${Math.abs(histDevPct)}% below its own historical average (${meanHistCurr.toFixed(1)}A), and below design target (${meanExpCurr.toFixed(1)}A) for ${diffMins} mins.`;
         recommendedAction = `Inspect String #${strObj.string_index} modules for localized soiling, module glass crack, or faulty bypass diode.`;

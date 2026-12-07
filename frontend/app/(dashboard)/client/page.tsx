@@ -31,7 +31,7 @@ import {
   ExternalLink
 } from "lucide-react";
 import { calculateClientHealthScore } from "@/lib/client-health-score";
-import { calculateFinancialSavings, sanitizeServiceEvents, formatClientServiceRequests } from "@/lib/client-sanitizer";
+import { calculateFinancialSavings, sanitizeServiceEvents, formatClientServiceRequests, type LocationGovernanceInfo } from "@/lib/client-sanitizer";
 import { ClientGlobalPopups } from "@/components/client-global-popups";
 import { ClientHealthBreakdownModal } from "@/components/client-health-breakdown-modal";
 import { ClientServiceRequestsSection } from "@/components/client-service-requests-section";
@@ -69,21 +69,61 @@ export default async function ClientPortfolioPage() {
     customerOrg = org;
   }
 
-  // Fetch client accessible sites (strictly scoped via tenant rules)
+  // Fetch any Location Groups where this client is the Society Approver (e.g. `majestica` login)
+  const { data: approverLocationsRes } = await serviceClient
+    .from("cleaning_locations")
+    .select("id, name, governance_mode, approver_client_id")
+    .eq("approver_client_id", profile.id);
+  const approverLocationIds = (approverLocationsRes ?? []).map((l: any) => l.id);
+
+  // Fetch client accessible sites (strictly scoped via tenant rules + society approver locations)
   let sitesQuery = serviceClient.from("sites").select("*").order("name");
   if (profile.role === "client") {
+    const orClauses: string[] = [`client_id.eq.${profile.id}`];
     if (profile.org_id) {
-      sitesQuery = sitesQuery.or(`client_id.eq.${profile.id},client_org_id.eq.${profile.org_id},org_id.eq.${profile.org_id}`).limit(100);
-    } else {
-      sitesQuery = sitesQuery.eq("client_id", profile.id).limit(100);
+      orClauses.push(`client_org_id.eq.${profile.org_id}`, `org_id.eq.${profile.org_id}`);
     }
+    if (approverLocationIds.length > 0) {
+      orClauses.push(`cleaning_location_id.in.(${approverLocationIds.join(",")})`);
+    }
+    sitesQuery = sitesQuery.or(orClauses.join(",")).limit(100);
   }
   const { data: sitesRes } = await sitesQuery;
 
   const sites = sitesRes ?? [];
   const siteIds = sites.map((s) => s.id);
-  const locationIds = Array.from(new Set(sites.map((s) => s.cleaning_location_id).filter(Boolean))) as string[];
+  const locationIds = Array.from(new Set([
+    ...sites.map((s) => s.cleaning_location_id).filter(Boolean),
+    ...approverLocationIds,
+  ])) as string[];
   const sitesMap = new Map(sites.map((s) => [s.id, s]));
+
+  // Load Location Group governance modes + this user's personal informational notice read receipts
+  const locationGovernanceMap = new Map<string, LocationGovernanceInfo>();
+  const readReceiptKeys = new Set<string>();
+  const [locGovRes, readsRes] = await Promise.all([
+    locationIds.length > 0
+      ? serviceClient
+          .from("cleaning_locations")
+          .select("id, name, governance_mode, approver_client_id")
+          .in("id", locationIds)
+      : Promise.resolve({ data: [] }),
+    serviceClient
+      .from("client_notice_reads")
+      .select("entity_type, entity_id")
+      .eq("user_id", profile.id),
+  ]);
+  for (const loc of locGovRes.data ?? []) {
+    locationGovernanceMap.set(loc.id, {
+      id: loc.id,
+      name: loc.name,
+      governance_mode: loc.governance_mode || "consolidated_owner",
+      approver_client_id: loc.approver_client_id || null,
+    });
+  }
+  for (const rr of readsRes.data ?? []) {
+    readReceiptKeys.add(`${rr.entity_type}:${rr.entity_id}`);
+  }
 
   let inverters: any[] = [];
   let alerts: any[] = [];
@@ -147,6 +187,7 @@ export default async function ClientPortfolioPage() {
     sites: v.sites || (v.cleaning_locations ? { name: v.cleaning_locations.name } : (sitesMap.get(v.site_id) ? { name: sitesMap.get(v.site_id)!.name } : { name: "Solar Site" })),
     source: "cleaning_visit",
     acknowledged_at: v.acknowledged_at,
+    society_approved_at: v.society_approved_at || null,
   }));
 
   // Also include fallback scheduled cleanings for sites without a published cleaning_visit
@@ -165,6 +206,7 @@ export default async function ClientPortfolioPage() {
         sites: { name: sc.site.name },
         source: sc.resolution.workOrderId ? "work_order" : "site",
         acknowledged_at: sc.resolution.isAcknowledged ? new Date().toISOString() : null,
+        society_approved_at: null,
       });
       visitSiteIds.add(sc.site.id);
     }
@@ -249,7 +291,11 @@ export default async function ClientPortfolioPage() {
   const todaySavingsResult = calculateFinancialSavings(todayGenerationKwh, avgTariff);
 
   // Sanitized Service Timeline Events & Popups
-  const serviceEvents = sanitizeServiceEvents(alerts, workOrders, cleaningLogs, tickets, upcomingVisits, sites);
+  const serviceEvents = sanitizeServiceEvents(alerts, workOrders, cleaningLogs, tickets, upcomingVisits, sites, {
+    currentUserId: profile.id,
+    readReceiptKeys,
+    locationGovernanceMap,
+  });
   // Structured Client Operational Log & Service Requests
   const clientServiceRequests = formatClientServiceRequests(tickets, workOrders, sitesMap, alerts);
   const activeRequestsCount = clientServiceRequests.filter(

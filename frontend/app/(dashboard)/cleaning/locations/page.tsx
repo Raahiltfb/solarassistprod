@@ -78,6 +78,7 @@ export default function CleaningLocationsPage() {
   const [locations, setLocations] = useState<any[]>([]);
   const [allSites, setAllSites] = useState<Site[]>([]);
   const [teams, setTeams] = useState<TechnicianTeam[]>([]);
+  const [clientProfiles, setClientProfiles] = useState<Array<{ id: string; username: string | null; full_name: string | null }>>([]);
   const [coordinatedVisits, setCoordinatedVisits] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -129,6 +130,8 @@ export default function CleaningLocationsPage() {
     water_source_notes: "",
     equipment_requirements: "",
     notes: "",
+    governance_mode: "consolidated_owner" as "consolidated_owner" | "society_multi_resident",
+    approver_client_id: "",
     syncToMemberSites: true,
   });
 
@@ -164,7 +167,7 @@ export default function CleaningLocationsPage() {
   async function loadData() {
     setLoading(true);
     try {
-      const [locRes, sitesRes, teamsRes, visitsRes] = await Promise.all([
+      const [locRes, sitesRes, teamsRes, visitsRes, clientsRes] = await Promise.all([
         sb.from("cleaning_locations").select("*, sites(*)").order("name"),
         sb.from("sites").select("*").order("name"),
         sb.from("technician_teams").select("*").eq("is_active", true).order("name"),
@@ -173,12 +176,14 @@ export default function CleaningLocationsPage() {
           .select("*, cleaning_locations(id, name, address), technician_teams(id, name, color_code), cleaning_visit_items(*, sites(id, name, capacity_kwp, service_tier))")
           .not("cleaning_location_id", "is", null)
           .order("target_due_date", { ascending: false }),
+        sb.from("profiles").select("id, username, full_name").eq("role", "client").order("username"),
       ]);
 
       setLocations(locRes.data ?? []);
       setAllSites((sitesRes.data as Site[]) ?? []);
       setTeams((teamsRes.data as TechnicianTeam[]) ?? []);
       setCoordinatedVisits(visitsRes.data ?? []);
+      setClientProfiles(clientsRes.data ?? []);
     } catch (e: any) {
       console.error("Failed to load cleaning locations:", e);
       toast.error("Failed to load cleaning locations");
@@ -272,6 +277,8 @@ export default function CleaningLocationsPage() {
       water_source_notes: loc.water_source_notes || "",
       equipment_requirements: loc.equipment_requirements || "",
       notes: loc.notes || "",
+      governance_mode: (loc.governance_mode === "society_multi_resident" ? "society_multi_resident" : "consolidated_owner"),
+      approver_client_id: loc.approver_client_id || "",
       syncToMemberSites: true,
     });
     setOpenConfigDialog(true);
@@ -319,6 +326,8 @@ export default function CleaningLocationsPage() {
           water_source_notes: configForm.water_source_notes.trim() || null,
           equipment_requirements: configForm.equipment_requirements.trim() || null,
           notes: configForm.notes.trim() || null,
+          governance_mode: configForm.governance_mode,
+          approver_client_id: configForm.approver_client_id && configForm.approver_client_id !== "none" ? configForm.approver_client_id : null,
           updated_at: new Date().toISOString(),
         })
         .eq("id", activeLocation.id);
@@ -852,6 +861,15 @@ export default function CleaningLocationsPage() {
                             <Badge variant="secondary" className="font-mono text-xs">
                               {locCapKwp.toFixed(1)} kWp Total
                             </Badge>
+                            {loc.governance_mode === "society_multi_resident" ? (
+                              <Badge variant="outline" className="text-[10px] bg-violet-500/10 text-violet-700 dark:text-violet-300 border-violet-500/30">
+                                Society + Multi-Resident
+                              </Badge>
+                            ) : (
+                              <Badge variant="outline" className="text-[10px] bg-sky-500/10 text-sky-700 dark:text-sky-300 border-sky-500/30">
+                                Consolidated Owner
+                              </Badge>
+                            )}
                           </div>
                           <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
                             <MapPin className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
@@ -1347,6 +1365,58 @@ export default function CleaningLocationsPage() {
                   value={configForm.equipment_requirements}
                   onChange={(e) => setConfigForm({ ...configForm, equipment_requirements: e.target.value })}
                 />
+              </div>
+            </div>
+
+            {/* Client Access & Approval Governance Mode */}
+            <div className="p-3 rounded-lg border bg-muted/20 space-y-3">
+              <div className="space-y-1.5">
+                <Label className="text-xs font-semibold">Client Login &amp; Cleaning Approval Mode</Label>
+                <Select
+                  value={configForm.governance_mode}
+                  onValueChange={(v) =>
+                    setConfigForm({
+                      ...configForm,
+                      governance_mode: v as "consolidated_owner" | "society_multi_resident",
+                    })
+                  }
+                >
+                  <SelectTrigger className="h-9 text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="consolidated_owner">
+                      Consolidated Owner (1 shared login approves &amp; gets all alerts — e.g. Omya)
+                    </SelectItem>
+                    <SelectItem value="society_multi_resident">
+                      Society + Multi-Resident (Society approves; each flat login gets info notices — e.g. Majestica)
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div className="space-y-1.5">
+                <Label className="text-xs font-semibold">
+                  {configForm.governance_mode === "society_multi_resident"
+                    ? "Society Approver Login (gives cleaning permission)"
+                    : "Primary Consolidated Client Login"}
+                </Label>
+                <Select
+                  value={configForm.approver_client_id || "none"}
+                  onValueChange={(v) => setConfigForm({ ...configForm, approver_client_id: v === "none" ? "" : v })}
+                >
+                  <SelectTrigger className="h-9 text-xs">
+                    <SelectValue placeholder="Select client login" />
+                  </SelectTrigger>
+                  <SelectContent className="max-h-60">
+                    <SelectItem value="none">None selected</SelectItem>
+                    {clientProfiles.map((cp) => (
+                      <SelectItem key={cp.id} value={cp.id}>
+                        {cp.username || cp.full_name || cp.id} {cp.full_name ? `— ${cp.full_name}` : ""}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </div>
             </div>
 

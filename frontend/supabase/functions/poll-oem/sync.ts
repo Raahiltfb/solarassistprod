@@ -49,6 +49,81 @@ async function runWithConcurrency<T, R>(
 const STRING_DEVIATION_THRESHOLD = 0.25;
 const MIN_STRING_POWER_KW = 0.5; // Require at least 500W per string before analyzing string deviations
 
+async function upsertSyntheticAlert(
+  supabase: any,
+  {
+    orgId,
+    siteId,
+    invId,
+    code,
+    title,
+    description,
+    severity,
+    oem,
+    timestamp,
+    metricsData,
+    recommendedAction,
+    distLock,
+  }: {
+    orgId: string;
+    siteId: string;
+    invId: string;
+    code: string;
+    title: string;
+    description: string;
+    severity: "high" | "critical";
+    oem: string;
+    timestamp: string;
+    metricsData: Record<string, any>;
+    recommendedAction: string;
+    distLock?: EdgeDistributedLock;
+  }
+) {
+  if (distLock) distLock.assertActiveOwner();
+
+  const { data: existing } = await supabase
+    .from("alerts")
+    .select("id")
+    .eq("code", code)
+    .eq("inverter_id", invId)
+    .eq("status", "open");
+
+  if (existing && existing.length > 0) {
+    await supabase
+      .from("alerts")
+      .update({
+        title,
+        description,
+        severity,
+        requires_technician: true,
+        metrics: metricsData,
+        recommended_action: recommendedAction,
+      })
+      .eq("id", existing[0].id);
+  } else {
+    await supabase.from("alerts").insert([
+      {
+        org_id: orgId,
+        site_id: siteId,
+        inverter_id: invId,
+        code,
+        title,
+        description,
+        severity,
+        status: "open",
+        triggered_at: timestamp || new Date().toISOString(),
+        oem,
+        alarm_code: code,
+        category: "pv",
+        metrics: metricsData,
+        is_auto_resolvable: true,
+        requires_technician: true,
+        recommended_action: recommendedAction,
+      },
+    ]);
+  }
+}
+
 async function analyzeStringsForAnomalies(
   supabase: any,
   invId: string,
@@ -57,14 +132,188 @@ async function analyzeStringsForAnomalies(
   stringTelemetries: NormalizedStringTelemetry[],
   telemetry: NormalizedTelemetry | null,
   oem: string,
-  distLock?: EdgeDistributedLock
+  distLock?: EdgeDistributedLock,
+  registeredStringMap: Record<number, string> = {}
 ): Promise<string[]> {
   const activeKeys: string[] = [];
-  if (!stringTelemetries || stringTelemetries.length < 2) return activeKeys;
-  if (!telemetry || (telemetry.dc_power_kw !== null && telemetry.dc_power_kw < 1.0)) return activeKeys;
+  if (!telemetry || !stringTelemetries || stringTelemetries.length === 0) return activeKeys;
 
-  // Only consider genuinely active, producing strings (V > 50V and I > 0.2A)
-  const activeStList = stringTelemetries.filter(
+  const registeredIndices = Object.keys(registeredStringMap).map(Number).sort((a, b) => a - b);
+  const stByIndex = new Map<number, NormalizedStringTelemetry>();
+  for (const st of stringTelemetries) {
+    stByIndex.set(st.string_index, st);
+  }
+
+  // Only inspect strings that belong to this inverter's registered string set (or all returned strings if map empty)
+  const scopedStrings: NormalizedStringTelemetry[] =
+    registeredIndices.length > 0
+      ? registeredIndices
+          .map((idx) => stByIndex.get(idx))
+          .filter((s): s is NormalizedStringTelemetry => Boolean(s))
+      : stringTelemetries;
+
+  // Producing strings: V > 50V and I >= 2.0A (confirmed active daylight production)
+  const producingStrings = scopedStrings.filter(
+    (st) => st.voltage_v > 50.0 && st.current_a >= 2.0
+  );
+
+  // ── CHECK 1: Partial String Disconnection / DC Switch OFF / Blown Fuse ──
+  // Triggers even if ONLY 1 sibling string is actively producing (catches 1-of-2 on 2-string inverters
+  // AND 2-of-4 when a dual-MPPT DC switch like Maitri Anand DC Switch #1 is turned OFF!).
+  if (producingStrings.length >= 1 && registeredIndices.length >= 2) {
+    const prodCurrents = producingStrings.map((s) => s.current_a).sort((a, b) => a - b);
+    const prodPowers = producingStrings.map((s) => s.power_kw).sort((a, b) => a - b);
+    const pMid = Math.floor(prodCurrents.length / 2);
+    const peerMedianCurrent =
+      prodCurrents.length % 2 === 0
+        ? (prodCurrents[pMid - 1] + prodCurrents[pMid]) / 2.0
+        : prodCurrents[pMid];
+    const peerMedianPower =
+      prodPowers.length % 2 === 0
+        ? (prodPowers[pMid - 1] + prodPowers[pMid]) / 2.0
+        : prodPowers[pMid];
+
+    const candidateDead = scopedStrings.filter(
+      (st) => st.current_a <= 0.2 || st.voltage_v <= 50.0
+    );
+
+    if (candidateDead.length > 0 && peerMedianCurrent >= 2.0) {
+      // Confirm each dead string actually had historical active production (>= 1.5A) so unpopulated slots never false-alarm
+      const candidateDeadIds = candidateDead
+        .map((st) => registeredStringMap[st.string_index])
+        .filter(Boolean);
+
+      const confirmedDeadSet = new Set<string>();
+      if (candidateDeadIds.length > 0) {
+        const { data: histActive } = await supabase
+          .from("string_telemetry")
+          .select("string_id")
+          .in("string_id", candidateDeadIds)
+          .gte("current_a", 1.5)
+          .limit(50);
+
+        for (const row of histActive || []) {
+          confirmedDeadSet.add(row.string_id);
+        }
+      }
+
+      const disconnectedStrings = candidateDead.filter((st) => {
+        const sid = registeredStringMap[st.string_index];
+        return sid && confirmedDeadSet.has(sid);
+      });
+
+      if (disconnectedStrings.length > 0) {
+        const code = "STRING_DISCONNECTED";
+        activeKeys.push(`${code}:${invId}`);
+
+        const affectedStr = disconnectedStrings.map((d) => `String #${d.string_index}`).join(", ");
+        const allZeroVoltage = disconnectedStrings.every((d) => d.voltage_v <= 50.0);
+        const primaryDead = disconnectedStrings[0];
+        const title = `STRING DISCONNECTED (${affectedStr})`;
+        const desc = allZeroVoltage
+          ? `${affectedStr} dropped to 0V / 0A while active sibling strings are generating ${peerMedianCurrent.toFixed(1)}A (${peerMedianPower.toFixed(2)} kW). DC isolator switch is likely OFF, tripped, or DC wiring disconnected.`
+          : `${affectedStr} dropped to ${primaryDead.current_a.toFixed(1)}A (Voc ${primaryDead.voltage_v.toFixed(0)}V) while active sibling strings are generating ${peerMedianCurrent.toFixed(1)}A. Likely blown DC fuse, open MC4, or string breaker trip.`;
+
+        try {
+          await upsertSyntheticAlert(supabase, {
+            orgId,
+            siteId,
+            invId,
+            code,
+            title,
+            description: desc,
+            severity: "critical",
+            oem,
+            timestamp: telemetry.timestamp || new Date().toISOString(),
+            metricsData: {
+              string_index: primaryDead.string_index,
+              affected_strings: disconnectedStrings.map((d) => d.string_index),
+              actual_current: primaryDead.current_a,
+              expected_current: peerMedianCurrent,
+              deviation_pct: -100,
+              deviation_abs: peerMedianCurrent,
+              voltage: primaryDead.voltage_v,
+              actual_power_kw: primaryDead.power_kw,
+              expected_power_kw: peerMedianPower,
+            },
+            recommendedAction:
+              allZeroVoltage
+                ? `Immediate site check: verify DC isolator switch position (ON/OFF), DC combiner breaker, and home-run cabling for ${affectedStr}.`
+                : `Dispatch technician to inspect DC string fuse, MC4 connectors, and isolator switch for ${affectedStr}.`,
+            distLock,
+          });
+        } catch (err: any) {
+          console.error(`Error raising STRING_DISCONNECTED alert for ${invId}: ${err.message}`);
+        }
+      }
+    }
+  }
+
+  // ── CHECK 2: ALL Strings Isolated (Main DC Switch OFF During Peak Daylight) ──
+  // Physics fact: even under heavy monsoon overcast during 09:30-15:30 IST, connected solar strings produce >150V Voc.
+  // Reading <= 50V & <= 0.2A across ALL registered strings while AC/Wi-Fi telemetry is fresh is only possible if the main DC switch is OFF!
+  const istHours = (new Date().getUTCHours() + 5.5) % 24;
+  const isPeakDaylightIST = istHours >= 9.5 && istHours <= 15.5;
+  const telAgeMins = telemetry.timestamp
+    ? (Date.now() - new Date(telemetry.timestamp).getTime()) / 60000
+    : 999;
+
+  if (
+    isPeakDaylightIST &&
+    telAgeMins <= 60 &&
+    registeredIndices.length >= 1 &&
+    producingStrings.length === 0 &&
+    (telemetry.ac_power_kw || 0) < 0.05 &&
+    scopedStrings.length > 0 &&
+    scopedStrings.every((st) => st.voltage_v <= 50.0 && st.current_a <= 0.2)
+  ) {
+    const regIds = registeredIndices.map((idx) => registeredStringMap[idx]).filter(Boolean);
+    const { data: recentActiveStr } = await supabase
+      .from("string_telemetry")
+      .select("string_id")
+      .in("string_id", regIds)
+      .gte("current_a", 1.5)
+      .gte("timestamp", new Date(Date.now() - 21 * 86400_000).toISOString())
+      .limit(10);
+
+    if (recentActiveStr && recentActiveStr.length > 0) {
+      const code = "STRING_ALL_DC_ISOLATED";
+      activeKeys.push(`${code}:${invId}`);
+      const affectedStr = registeredIndices.map((idx) => `String #${idx}`).join(", ");
+      try {
+        await upsertSyntheticAlert(supabase, {
+          orgId,
+          siteId,
+          invId,
+          code,
+          title: "ALL DC STRINGS DISCONNECTED — Check DC Switch",
+          description: `All registered strings (${affectedStr}) read 0V / 0A during peak daylight while inverter AC communication is online. Main DC isolator switch is likely OFF or tripped.`,
+          severity: "critical",
+          oem,
+          timestamp: telemetry.timestamp || new Date().toISOString(),
+          metricsData: {
+            string_index: registeredIndices[0],
+            affected_strings: registeredIndices,
+            actual_current: 0,
+            expected_current: 0,
+            deviation_pct: -100,
+            voltage: 0,
+            actual_power_kw: 0,
+          },
+          recommendedAction: `Immediate check: verify the main DC rotary isolator switch on the inverter / DCDB is switched ON and check DC surge protection & fuses.`,
+          distLock,
+        });
+      } catch (err: any) {
+        console.error(`Error raising STRING_ALL_DC_ISOLATED alert for ${invId}: ${err.message}`);
+      }
+    }
+  }
+
+  // ── CHECK 3: Sustained String Performance Deviation (Partial Degradation / Shading) ──
+  if (scopedStrings.length < 2) return activeKeys;
+  if (telemetry.dc_power_kw !== null && telemetry.dc_power_kw < 1.0) return activeKeys;
+
+  const activeStList = scopedStrings.filter(
     (st) => st.power_kw !== null && st.voltage_v > 50.0 && st.current_a > 0.2
   );
   if (activeStList.length < 2) return activeKeys;
@@ -87,7 +336,6 @@ async function analyzeStringsForAnomalies(
   }> = [];
 
   for (const st of activeStList) {
-    // Only flag if relative deviation exceeds threshold AND absolute power difference is >= 0.35 kW
     if (st.power_kw < medianPower * (1 - STRING_DEVIATION_THRESHOLD) && (medianPower - st.power_kw) >= 0.35) {
       const deviation = ((medianPower - st.power_kw) / medianPower) * 100;
       anomalousStrings.push({
@@ -95,7 +343,7 @@ async function analyzeStringsForAnomalies(
         power: st.power_kw,
         current: st.current_a,
         voltage: st.voltage_v,
-        deviation
+        deviation,
       });
     }
   }
@@ -107,65 +355,33 @@ async function analyzeStringsForAnomalies(
   activeKeys.push(`STRING_ANOMALY:${invId}`);
 
   try {
-    if (distLock) distLock.assertActiveOwner();
-
-    const { data: existing } = await supabase
-      .from("alerts")
-      .select("id")
-      .eq("code", code)
-      .eq("inverter_id", invId)
-      .eq("status", "open");
-
-    const title = "STRING PERFORMANCE DEVIATION";
     const affectedStr = anomalousStrings.map((a) => `String #${a.index}`).join(", ");
     const primaryAnom = anomalousStrings[0];
     const desc = `Persistent string underperformance: ${affectedStr} operating ${primaryAnom.deviation.toFixed(1)}% below peer median (${medianPower.toFixed(2)} kW).`;
 
-    const metricsData = {
-      string_index: primaryAnom.index,
-      actual_current: primaryAnom.current,
-      expected_current: medianCurrent,
-      deviation_pct: -Math.abs(primaryAnom.deviation),
-      deviation_abs: Math.abs(medianCurrent - primaryAnom.current),
-      voltage: primaryAnom.voltage,
-      actual_power_kw: primaryAnom.power,
-      expected_power_kw: medianPower,
-    };
-
-    if (existing && existing.length > 0) {
-      await supabase
-        .from("alerts")
-        .update({
-          title,
-          description: desc,
-          severity: "high",
-          requires_technician: true,
-          metrics: metricsData,
-          recommended_action: "Field investigation required: inspect string DC connections, module shading, or diode failures."
-        })
-        .eq("id", existing[0].id);
-    } else {
-      await supabase.from("alerts").insert([
-        {
-          org_id: orgId,
-          site_id: siteId,
-          inverter_id: invId,
-          code,
-          title,
-          description: desc,
-          severity: "high",
-          status: "open",
-          triggered_at: telemetry.timestamp || new Date().toISOString(),
-          oem,
-          alarm_code: code,
-          category: "pv",
-          metrics: metricsData,
-          is_auto_resolvable: true,
-          requires_technician: true,
-          recommended_action: "Field investigation required: inspect string DC connections, module shading, or diode failures."
-        }
-      ]);
-    }
+    await upsertSyntheticAlert(supabase, {
+      orgId,
+      siteId,
+      invId,
+      code,
+      title: "STRING PERFORMANCE DEVIATION",
+      description: desc,
+      severity: "high",
+      oem,
+      timestamp: telemetry.timestamp || new Date().toISOString(),
+      metricsData: {
+        string_index: primaryAnom.index,
+        actual_current: primaryAnom.current,
+        expected_current: medianCurrent,
+        deviation_pct: -Math.abs(primaryAnom.deviation),
+        deviation_abs: Math.abs(medianCurrent - primaryAnom.current),
+        voltage: primaryAnom.voltage,
+        actual_power_kw: primaryAnom.power,
+        expected_power_kw: medianPower,
+      },
+      recommendedAction: "Field investigation required: inspect string DC connections, module shading, or diode failures.",
+      distLock,
+    });
   } catch (err: any) {
     console.error(`Error analyzing string anomalies for inverter ${invId}: ${err.message}`);
   }
@@ -728,14 +944,13 @@ export async function pollAndSyncAll(
                 const stringTelemetryBatch: any[] = [];
                 for (const st of stringTelemetries) {
                   let stringId = stringMap[st.string_index];
-                  const isActive = (st.voltage_v > 0.0 || st.current_a > 0.0);
+                  const isActive = (st.voltage_v > 10.0 || st.current_a > 0.1);
 
                   if (provider === "solis") {
-                    if (!isActive && stringId && telemetry && telemetry.ac_power_kw > 1.0) {
-                      await supabase.from("strings").delete().eq("id", stringId);
-                      delete stringMap[st.string_index];
-                      continue;
-                    }
+                    // CRITICAL: NEVER delete an already-registered Solis string when it drops to 0V/0A!
+                    // A DC isolator switch OFF or blown fuse drops a real string to 0V/0A while sibling strings
+                    // still generate power; deleting it would erase its history and blind string fault detection.
+                    // Only skip auto-creating brand-new rows for unpopulated Solis channels (1..32) never seen active.
                     if (!isActive && !stringId) {
                       continue;
                     }
@@ -830,7 +1045,7 @@ export async function pollAndSyncAll(
 
                 await supabase.from("inverters").update(updatePayload).eq("id", invId);
 
-                // Synthetic String Deviation Analysis
+                // Synthetic String Deviation & Disconnection Analysis
                 const synthAlerts = await analyzeStringsForAnomalies(
                   supabase,
                   invId,
@@ -839,7 +1054,8 @@ export async function pollAndSyncAll(
                   stringTelemetries,
                   telemetry,
                   provider,
-                  distLock
+                  distLock,
+                  stringMap
                 );
                 for (const sa of synthAlerts) {
                   allSyntheticAlerts.add(sa);

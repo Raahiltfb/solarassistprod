@@ -266,15 +266,54 @@ export function getMacroTechnicalDescription(
   };
 }
 
+export interface LocationGovernanceInfo {
+  id: string;
+  name: string;
+  governance_mode: "consolidated_owner" | "society_multi_resident";
+  approver_client_id: string | null;
+}
+
+export interface SanitizeServiceOptions {
+  currentUserId?: string;
+  readReceiptKeys?: Set<string>;
+  locationGovernanceMap?: Map<string, LocationGovernanceInfo>;
+}
+
 export function sanitizeServiceEvents(
   alerts: any[] = [],
   workOrders: any[] = [],
   cleaningLogs: any[] = [],
   tickets: any[] = [],
   cleaningVisits: any[] = [],
-  sites: any[] = []
+  sites: any[] = [],
+  options?: SanitizeServiceOptions
 ): ClientServiceEvent[] {
   const events: ClientServiceEvent[] = [];
+  const currentUserId = options?.currentUserId || "";
+  const readReceiptKeys = options?.readReceiptKeys || new Set<string>();
+  const locationGovernanceMap = options?.locationGovernanceMap || new Map<string, LocationGovernanceInfo>();
+
+  function resolveNoticeMode(
+    locId: string | null | undefined,
+    isSchedule: boolean
+  ): { noticeMode: "society_approval" | "resident_info" | "owner_ack"; societyName?: string } {
+    if (!locId) return { noticeMode: "owner_ack" };
+    const gov = locationGovernanceMap.get(locId);
+    if (!gov || gov.governance_mode !== "society_multi_resident") {
+      return { noticeMode: "owner_ack" };
+    }
+    const isApprover = Boolean(currentUserId && gov.approver_client_id && gov.approver_client_id === currentUserId);
+    if (isSchedule && isApprover) {
+      return { noticeMode: "society_approval", societyName: gov.name };
+    }
+    // Individual resident (scheduled OR completed) OR society approver viewing completed cleaning evidence:
+    // Informational notice / evidence log dismissed independently per user via client_notice_reads.
+    return { noticeMode: "resident_info", societyName: gov.name };
+  }
+
+  function hasReadReceipt(entityType: string, entityId: string): boolean {
+    return readReceiptKeys.has(`${entityType}:${entityId}`);
+  }
 
   // Index tickets by alert_id or id for verification data lookup
   const ticketMap = new Map<string, any>();
@@ -441,6 +480,13 @@ export function sanitizeServiceEvents(
         markSiteOrGroupCovered(wo.site_id, locId, schDate);
       }
 
+      const woLocId = wo.sites?.cleaning_location_id || siteById.get(wo.site_id)?.cleaning_location_id || null;
+      const { noticeMode, societyName } = resolveNoticeMode(woLocId, true);
+      const isDismissed =
+        noticeMode === "resident_info"
+          ? hasReadReceipt("work_order", wo.id)
+          : Boolean(wo.client_acknowledged_at || hasReadReceipt("work_order", wo.id));
+
       events.push({
         id: `wo-active-${wo.id}`,
         type: "technician_visit",
@@ -451,8 +497,8 @@ export function sanitizeServiceEvents(
         timestamp: schDate || wo.created_at,
         actionable: isEligibleForPrompt ? "cleaning_schedule_ack" : undefined,
         actionableId: isEligibleForPrompt ? wo.id : undefined,
-        actionableStatus: isEligibleForPrompt ? (wo.client_acknowledged_at ? "completed" : "pending") : undefined,
-        actionableContext: isCleaning ? { scheduled_date: schDate || wo.scheduled_date, site_name: siteName, entityType: "work_order", isWithin2Days } : undefined,
+        actionableStatus: isEligibleForPrompt ? (isDismissed ? "completed" : "pending") : undefined,
+        actionableContext: isCleaning ? { scheduled_date: schDate || wo.scheduled_date, site_name: siteName, entityType: "work_order", isWithin2Days, noticeMode, societyName } : undefined,
       });
     }
   }
@@ -483,6 +529,14 @@ export function sanitizeServiceEvents(
       const isEligibleForPrompt = isWithin2Days;
       markSiteOrGroupCovered(v.site_id, locId, schDate);
 
+      const { noticeMode, societyName } = resolveNoticeMode(locId, true);
+      const isVisitDismissed =
+        noticeMode === "resident_info"
+          ? hasReadReceipt("cleaning_visit", v.id)
+          : noticeMode === "society_approval"
+          ? Boolean(v.society_approved_at || v.acknowledged_at || hasReadReceipt("cleaning_visit", v.id))
+          : Boolean(v.acknowledged_at || hasReadReceipt("cleaning_visit", v.id));
+
       events.push({
         id: `visit-active-${v.id}`,
         type: "technician_visit",
@@ -491,8 +545,8 @@ export function sanitizeServiceEvents(
         timestamp: schDate,
         actionable: isEligibleForPrompt ? "cleaning_schedule_ack" : undefined,
         actionableId: isEligibleForPrompt ? v.id : undefined,
-        actionableStatus: isEligibleForPrompt ? (v.acknowledged_at ? "completed" : "pending") : undefined,
-        actionableContext: { scheduled_date: schDate, site_name: siteName, entityType: "cleaning_visit", isWithin2Days },
+        actionableStatus: isEligibleForPrompt ? (isVisitDismissed ? "completed" : "pending") : undefined,
+        actionableContext: { scheduled_date: schDate, site_name: siteName, entityType: "cleaning_visit", isWithin2Days, noticeMode, societyName },
       });
     }
   }
@@ -500,12 +554,17 @@ export function sanitizeServiceEvents(
   // 4. Cleaning Logs (Historical & Completed Cleanings)
   for (const cl of cleaningLogs) {
     const siteName = cl.sites?.name || "your site";
+    const clLocId = cl.sites?.cleaning_location_id || siteById.get(cl.site_id)?.cleaning_location_id || null;
+    const { noticeMode, societyName } = resolveNoticeMode(clLocId, false);
     const photos = [cl.safety_photo_url, cl.before_photo_url, cl.after_photo_url, cl.damage_photo_url].filter(Boolean) as string[];
     let desc = `Comprehensive solar panel cleaning completed at ${siteName} to maximize output.`;
     if (cl.damage_observed) {
       desc += ` Roof & panel condition note: ${cl.damage_type || 'minor surface observation recorded'}.`;
     }
-    const isCompletedAck = Boolean(cl.client_acknowledged_at || cl.client_acknowledged);
+    const isCompletedAck =
+      noticeMode === "resident_info"
+        ? hasReadReceipt("cleaning_log", cl.id)
+        : Boolean(cl.client_acknowledged_at || cl.client_acknowledged || hasReadReceipt("cleaning_log", cl.id));
 
     events.push({
       id: `cln-${cl.id}`,
@@ -527,6 +586,8 @@ export function sanitizeServiceEvents(
         remarks: cl.remarks,
         site_name: siteName,
         entityType: "cleaning_log",
+        noticeMode,
+        societyName,
       },
     });
   }
@@ -543,10 +604,15 @@ export function sanitizeServiceEvents(
     const isEligibleForPrompt = isWithin2Days;
     markSiteOrGroupCovered(s.id, locId, schDate);
 
-    const isAcknowledged = Boolean(
-      s.cleaning_schedule_acknowledged_at ||
-      (s.cleaning_schedule_notes && s.cleaning_schedule_notes.includes("[ACKNOWLEDGED]"))
-    );
+    const { noticeMode, societyName } = resolveNoticeMode(locId, true);
+    const isAcknowledged =
+      noticeMode === "resident_info"
+        ? hasReadReceipt("site_schedule", s.id)
+        : Boolean(
+            s.cleaning_schedule_acknowledged_at ||
+            hasReadReceipt("site_schedule", s.id) ||
+            (s.cleaning_schedule_notes && s.cleaning_schedule_notes.includes("[ACKNOWLEDGED]"))
+          );
 
     events.push({
       id: `site-clean-${s.id}`,
@@ -562,6 +628,8 @@ export function sanitizeServiceEvents(
         site_name: siteName,
         entityType: "site",
         isWithin2Days,
+        noticeMode,
+        societyName,
       },
     });
   }

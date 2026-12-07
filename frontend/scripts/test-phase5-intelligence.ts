@@ -202,6 +202,142 @@ async function runPhase5Tests() {
     );
   }
 
+  // --- Test T: Maitri Anand Scenario (DC Switch #1 OFF kills Strings #1 & #2 to 0V/0A while #3 & #4 produce) ---
+  {
+    const normalTimestamps = ["2026-12-06T05:00:00Z", "2026-12-06T06:00:00Z", "2026-12-06T07:00:00Z"];
+    const faultTimestamps = ["2026-12-07T05:30:00Z", "2026-12-07T05:45:00Z", "2026-12-07T06:00:00Z"];
+    const telemetry: any[] = [];
+    for (const ts of normalTimestamps) {
+      telemetry.push(
+        { string_id: "str-1", timestamp: ts, voltage_v: 525, current_a: 5.5, power_kw: 2.89 },
+        { string_id: "str-2", timestamp: ts, voltage_v: 660, current_a: 5.4, power_kw: 3.56 },
+        { string_id: "str-3", timestamp: ts, voltage_v: 405, current_a: 5.2, power_kw: 2.11 },
+        { string_id: "str-4", timestamp: ts, voltage_v: 408, current_a: 5.3, power_kw: 2.16 }
+      );
+    }
+    for (const ts of faultTimestamps) {
+      telemetry.push(
+        { string_id: "str-1", timestamp: ts, voltage_v: 0, current_a: 0, power_kw: 0 },
+        { string_id: "str-2", timestamp: ts, voltage_v: 0, current_a: 0, power_kw: 0 },
+        { string_id: "str-3", timestamp: ts, voltage_v: 405, current_a: 5.2, power_kw: 2.11 },
+        { string_id: "str-4", timestamp: ts, voltage_v: 408, current_a: 5.3, power_kw: 2.16 }
+      );
+    }
+    const strings = [
+      { id: "str-1", inverter_id: "inv-maitri", string_index: 1 },
+      { id: "str-2", inverter_id: "inv-maitri", string_index: 2 },
+      { id: "str-3", inverter_id: "inv-maitri", string_index: 3 },
+      { id: "str-4", inverter_id: "inv-maitri", string_index: 4 },
+    ];
+    const inverters = [{ id: "inv-maitri", site_id: "site-maitri", serial_number: "110460185160036", status: "online" }];
+    const sites = [{ id: "site-maitri", name: "Maitri Anand" }];
+
+    const result = analyzeStringAnomalies(telemetry, strings, inverters, sites);
+    const dead1 = result.find((a) => a.string_index === 1 && a.type === "string_disconnected");
+    const dead2 = result.find((a) => a.string_index === 2 && a.type === "string_disconnected");
+    assert(
+      Boolean(dead1 && dead2 && result.length === 2),
+      "Test T: Maitri Anand DC Switch #1 OFF (Strings #1 & #2 at 0V/0A while #3 & #4 produce) catches BOTH dead strings",
+      `Got ${result.length} anomalies: ${result.map((a) => `S${a.string_index}:${a.type}`).join(", ")}`
+    );
+  }
+
+  // --- Test U: 2-String Inverter where 1 of 2 strings disconnects (0V/0A while only 1 peer is active) ---
+  {
+    const normalTimestamps = ["2026-12-06T05:00:00Z", "2026-12-06T06:00:00Z"];
+    const faultTimestamps = ["2026-12-07T05:45:00Z", "2026-12-07T06:00:00Z"];
+    const telemetry: any[] = [];
+    for (const ts of normalTimestamps) {
+      telemetry.push(
+        { string_id: "str-1", timestamp: ts, voltage_v: 500, current_a: 5.5, power_kw: 2.75 },
+        { string_id: "str-2", timestamp: ts, voltage_v: 500, current_a: 5.4, power_kw: 2.70 }
+      );
+    }
+    for (const ts of faultTimestamps) {
+      telemetry.push(
+        { string_id: "str-1", timestamp: ts, voltage_v: 500, current_a: 5.5, power_kw: 2.75 },
+        { string_id: "str-2", timestamp: ts, voltage_v: 0, current_a: 0, power_kw: 0 }
+      );
+    }
+    const strings = [
+      { id: "str-1", inverter_id: "inv-2str", string_index: 1 },
+      { id: "str-2", inverter_id: "inv-2str", string_index: 2 },
+    ];
+    const inverters = [{ id: "inv-2str", site_id: "site-2", serial_number: "SOLIS-2STR", status: "online" }];
+    const sites = [{ id: "site-2", name: "Two String Site" }];
+
+    const result = analyzeStringAnomalies(telemetry, strings, inverters, sites);
+    assert(
+      result.length === 1 && result[0].string_index === 2 && result[0].type === "string_disconnected",
+      "Test U: 2-string inverter catches 1-of-2 string disconnect (0V/0A) even with only 1 producing peer",
+      `Got ${result.length} anomalies`
+    );
+  }
+
+  // --- Test V: Main DC Switch OFF kills ALL strings to 0V/0A during midday (inverter in standby) ---
+  {
+    const normalTimestamps = ["2026-12-06T05:00:00Z", "2026-12-06T06:00:00Z"];
+    const faultTimestamps = ["2026-12-07T05:30:00Z", "2026-12-07T05:45:00Z", "2026-12-07T06:00:00Z"]; // 11:00-11:30 IST
+    const telemetry: any[] = [];
+    for (const ts of normalTimestamps) {
+      telemetry.push(
+        { string_id: "str-1", timestamp: ts, voltage_v: 510, current_a: 5.5, power_kw: 2.8 },
+        { string_id: "str-2", timestamp: ts, voltage_v: 515, current_a: 5.6, power_kw: 2.9 }
+      );
+    }
+    for (const ts of faultTimestamps) {
+      telemetry.push(
+        { string_id: "str-1", timestamp: ts, voltage_v: 0, current_a: 0, power_kw: 0 },
+        { string_id: "str-2", timestamp: ts, voltage_v: 0, current_a: 0, power_kw: 0 }
+      );
+    }
+    const strings = [
+      { id: "str-1", inverter_id: "inv-dcoff", string_index: 1 },
+      { id: "str-2", inverter_id: "inv-dcoff", string_index: 2 },
+    ];
+    const inverters = [{ id: "inv-dcoff", site_id: "site-dc", serial_number: "SOLIS-DCOFF", status: "standby", last_seen_at: new Date().toISOString() }];
+    const sites = [{ id: "site-dc", name: "DC Switch Off Site" }];
+
+    const result = analyzeStringAnomalies(telemetry, strings, inverters, sites);
+    assert(
+      result.length === 2 && result.every((a) => a.type === "string_disconnected" && a.severity === "critical"),
+      "Test V: Main DC Switch OFF (ALL strings 0V/0A during midday while inverter in standby) catches BOTH strings",
+      `Got ${result.length} anomalies`
+    );
+  }
+
+  // --- Test W: Heavy overcast midday (0.1A but 420V Voc present) does NOT falsely trigger DC Switch OFF ---
+  {
+    const normalTimestamps = ["2026-12-06T05:00:00Z", "2026-12-06T06:00:00Z"];
+    const overcastTimestamps = ["2026-12-07T05:45:00Z", "2026-12-07T06:00:00Z"];
+    const telemetry: any[] = [];
+    for (const ts of normalTimestamps) {
+      telemetry.push(
+        { string_id: "str-1", timestamp: ts, voltage_v: 510, current_a: 5.5, power_kw: 2.8 },
+        { string_id: "str-2", timestamp: ts, voltage_v: 515, current_a: 5.6, power_kw: 2.9 }
+      );
+    }
+    for (const ts of overcastTimestamps) {
+      telemetry.push(
+        { string_id: "str-1", timestamp: ts, voltage_v: 420, current_a: 0.1, power_kw: 0.04 },
+        { string_id: "str-2", timestamp: ts, voltage_v: 425, current_a: 0.1, power_kw: 0.04 }
+      );
+    }
+    const strings = [
+      { id: "str-1", inverter_id: "inv-cloud", string_index: 1 },
+      { id: "str-2", inverter_id: "inv-cloud", string_index: 2 },
+    ];
+    const inverters = [{ id: "inv-cloud", site_id: "site-cloud", serial_number: "SOLIS-CLOUD", status: "standby", last_seen_at: new Date().toISOString() }];
+    const sites = [{ id: "site-cloud", name: "Overcast Site" }];
+
+    const result = analyzeStringAnomalies(telemetry, strings, inverters, sites);
+    assert(
+      result.length === 0,
+      "Test W: Heavy overcast midday (0.1A with 420V Voc still present) does NOT falsely flag DC Switch OFF",
+      `Expected 0, got ${result.length}`
+    );
+  }
+
   // --- Test F & G: High-confidence sustained anomaly action recommendation & deduplication ---
   {
     const normalTimestamps = ["2026-10-06T10:00:00Z", "2026-10-06T11:00:00Z"];

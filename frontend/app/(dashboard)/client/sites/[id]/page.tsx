@@ -31,7 +31,7 @@ import {
   ExternalLink,
   ChevronRight
 } from "lucide-react";
-import { getSanitizedInverterStatus, calculateFinancialSavings, sanitizeServiceEvents, formatClientServiceRequests } from "@/lib/client-sanitizer";
+import { getSanitizedInverterStatus, calculateFinancialSavings, sanitizeServiceEvents, formatClientServiceRequests, type LocationGovernanceInfo } from "@/lib/client-sanitizer";
 import { ClientGlobalPopups } from "@/components/client-global-popups";
 import { calculateClientHealthScore } from "@/lib/client-health-score";
 import { ClientHealthBreakdownModal } from "@/components/client-health-breakdown-modal";
@@ -64,13 +64,23 @@ export default async function ClientSiteDetailPage({ params }: { params: Promise
     redirect("/login");
   }
 
+  // Allow Society Approvers (e.g. `majestica`) to also access member sites in their society
+  const { data: approverLocs } = await serviceClient
+    .from("cleaning_locations")
+    .select("id")
+    .eq("approver_client_id", profile.id);
+  const approverLocIds = (approverLocs ?? []).map((l: any) => l.id);
+
   let siteQuery = serviceClient.from("sites").select("*").eq("id", id);
   if (profile.role === "client") {
+    const orClauses: string[] = [`client_id.eq.${profile.id}`];
     if (profile.org_id) {
-      siteQuery = siteQuery.or(`client_id.eq.${profile.id},client_org_id.eq.${profile.org_id}`);
-    } else {
-      siteQuery = siteQuery.eq("client_id", profile.id);
+      orClauses.push(`client_org_id.eq.${profile.org_id}`);
     }
+    if (approverLocIds.length > 0) {
+      orClauses.push(`cleaning_location_id.in.(${approverLocIds.join(",")})`);
+    }
+    siteQuery = siteQuery.or(orClauses.join(","));
   }
   const { data: site } = await siteQuery.maybeSingle();
 
@@ -176,8 +186,39 @@ export default async function ClientSiteDetailPage({ params }: { params: Promise
     revalidatePath(`/client/sites/${id}`);
   }
 
+  // Load Location Group governance + user notice read receipts
+  const locationGovernanceMap = new Map<string, LocationGovernanceInfo>();
+  const readReceiptKeys = new Set<string>();
+  const [locGovRes, readsRes] = await Promise.all([
+    site.cleaning_location_id
+      ? serviceClient
+          .from("cleaning_locations")
+          .select("id, name, governance_mode, approver_client_id")
+          .eq("id", site.cleaning_location_id)
+      : Promise.resolve({ data: [] }),
+    serviceClient
+      .from("client_notice_reads")
+      .select("entity_type, entity_id")
+      .eq("user_id", profile.id),
+  ]);
+  for (const loc of locGovRes.data ?? []) {
+    locationGovernanceMap.set(loc.id, {
+      id: loc.id,
+      name: loc.name,
+      governance_mode: loc.governance_mode || "consolidated_owner",
+      approver_client_id: loc.approver_client_id || null,
+    });
+  }
+  for (const rr of readsRes.data ?? []) {
+    readReceiptKeys.add(`${rr.entity_type}:${rr.entity_id}`);
+  }
+
   // Sanitized Service Timeline Events & Structured Requests
-  const serviceEvents = sanitizeServiceEvents(alerts, workOrders, cleaningLogs, tickets, upcomingVisits, [site]);
+  const serviceEvents = sanitizeServiceEvents(alerts, workOrders, cleaningLogs, tickets, upcomingVisits, [site], {
+    currentUserId: profile.id,
+    readReceiptKeys,
+    locationGovernanceMap,
+  });
   const clientServiceRequests = formatClientServiceRequests(tickets, workOrders, new Map([[site.id, site]]), alerts);
   const activeRequestsCount = clientServiceRequests.filter(
     (r) => r.status !== "auto_resolved" && r.status !== "physically_resolved"

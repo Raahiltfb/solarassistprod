@@ -15,7 +15,7 @@ export async function POST(req: Request) {
     }
 
     const body = await req.json();
-    const { actionId, isSchedule, entityType } = body;
+    const { actionId, isSchedule, entityType, noticeMode = "owner_ack" } = body;
 
     if (!actionId) {
       return NextResponse.json({ error: "Missing actionId" }, { status: 400 });
@@ -35,19 +35,49 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Profile not found" }, { status: 404 });
     }
 
+    const receiptEntityType =
+      entityType === "cleaning_visit" || entityType === "cleaning_log" || entityType === "work_order"
+        ? entityType
+        : isSchedule
+        ? "site_schedule"
+        : "cleaning_log";
+
+    // Always record per-user read receipt (used by society_multi_resident individual flats & deduplication)
+    await serviceClient
+      .from("client_notice_reads")
+      .upsert(
+        {
+          user_id: user.id,
+          entity_type: receiptEntityType,
+          entity_id: String(actionId),
+          read_at: nowIso,
+        },
+        { onConflict: "user_id,entity_type,entity_id" }
+      );
+
+    // Individual resident dismissing an informational notice or cleaning proof in a society_multi_resident group:
+    // ONLY record their personal read receipt — NEVER mutate society_approved_at or dismiss for other residents!
+    if (noticeMode === "resident_info") {
+      return NextResponse.json({ success: true, mode: "resident_info" });
+    }
+
     if (isSchedule) {
       const cleanSiteId = typeof actionId === "string" ? actionId.replace(/^site-clean-/, "") : actionId;
 
-      // 1. Try updating sites table
-      const { data: siteData } = await serviceClient
-        .from("sites")
-        .update({
-          cleaning_schedule_acknowledged_at: nowIso,
-          cleaning_schedule_notes: "Schedule acknowledged by Client on " + nowIso.slice(0, 10),
-        })
-        .eq("id", cleanSiteId)
-        .select("id, next_cleaning_date, cleaning_location_id")
-        .maybeSingle();
+      // 1. Try updating sites table (skip overwriting individual resident sites when society approver approves)
+      let siteData: any = null;
+      if (noticeMode !== "society_approval") {
+        const { data } = await serviceClient
+          .from("sites")
+          .update({
+            cleaning_schedule_acknowledged_at: nowIso,
+            cleaning_schedule_notes: "Schedule acknowledged by Client on " + nowIso.slice(0, 10),
+          })
+          .eq("id", cleanSiteId)
+          .select("id, next_cleaning_date, cleaning_location_id")
+          .maybeSingle();
+        siteData = data;
+      }
 
       // 2. Try updating work_orders
       const { data: woData } = await serviceClient
@@ -58,9 +88,18 @@ export async function POST(req: Request) {
         .maybeSingle();
 
       // 3. Try updating cleaning_visits (both site-level and coordinated location-level!)
+      const visitUpdatePayload: Record<string, any> = {
+        acknowledged_at: nowIso,
+        acknowledged_by: user.id,
+      };
+      if (noticeMode === "society_approval") {
+        visitUpdatePayload.society_approved_at = nowIso;
+        visitUpdatePayload.society_approved_by = user.id;
+      }
+
       const { data: cvData } = await serviceClient
         .from("cleaning_visits")
-        .update({ acknowledged_at: nowIso, acknowledged_by: user.id })
+        .update(visitUpdatePayload)
         .eq("id", actionId)
         .select("site_id, cleaning_location_id, scheduled_date")
         .maybeSingle();
@@ -79,7 +118,7 @@ export async function POST(req: Request) {
         locationId = sLookup?.cleaning_location_id || null;
       }
 
-      // Collect all site IDs owned by this client that are covered by this schedule (handles consolidated groups like Omya cleanly!)
+      // Collect all site IDs owned by this client (for consolidated_owner) or covered by this society approval
       const affectedSiteIds = new Set<string>();
       if (siteId) affectedSiteIds.add(siteId);
       if (locationId) {
@@ -87,7 +126,7 @@ export async function POST(req: Request) {
           .from("sites")
           .select("id")
           .eq("cleaning_location_id", locationId);
-        if (profile.role === "client") {
+        if (profile.role === "client" && noticeMode !== "society_approval") {
           locSitesQuery = locSitesQuery.eq("client_id", profile.id);
         }
         const { data: locSites } = await locSitesQuery;
@@ -98,12 +137,16 @@ export async function POST(req: Request) {
 
       const siteIdList = Array.from(affectedSiteIds);
       if (siteIdList.length > 0) {
-        await serviceClient
-          .from("sites")
-          .update({
-            cleaning_schedule_acknowledged_at: nowIso,
-          })
-          .in("id", siteIdList);
+        // For owner_ack (consolidated_owner / standalone), mark sites acknowledged too.
+        // For society_approval, residents read independently from client_notice_reads, so don't suppress resident notices!
+        if (noticeMode !== "society_approval") {
+          await serviceClient
+            .from("sites")
+            .update({
+              cleaning_schedule_acknowledged_at: nowIso,
+            })
+            .in("id", siteIdList);
+        }
 
         if (scheduledDate) {
           await Promise.all([
@@ -115,7 +158,7 @@ export async function POST(req: Request) {
               .eq("type", "cleaning"),
             serviceClient
               .from("cleaning_visits")
-              .update({ acknowledged_at: nowIso, acknowledged_by: user.id })
+              .update(visitUpdatePayload)
               .in("site_id", siteIdList)
               .eq("scheduled_date", scheduledDate),
           ]);
@@ -125,7 +168,7 @@ export async function POST(req: Request) {
       if (locationId && scheduledDate) {
         await serviceClient
           .from("cleaning_visits")
-          .update({ acknowledged_at: nowIso, acknowledged_by: user.id })
+          .update(visitUpdatePayload)
           .eq("cleaning_location_id", locationId)
           .eq("scheduled_date", scheduledDate);
       }
