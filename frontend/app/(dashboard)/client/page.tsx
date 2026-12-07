@@ -31,12 +31,12 @@ import {
   ExternalLink
 } from "lucide-react";
 import { calculateClientHealthScore } from "@/lib/client-health-score";
-import { calculateFinancialSavings, sanitizeServiceEvents, formatClientServiceRequests, type LocationGovernanceInfo } from "@/lib/client-sanitizer";
+import { calculateFinancialSavings, sanitizeServiceEvents, formatClientServiceRequests, type LocationGovernanceInfo, type ClientInverterIssue } from "@/lib/client-sanitizer";
 import { ClientGlobalPopups } from "@/components/client-global-popups";
 import { ClientHealthBreakdownModal } from "@/components/client-health-breakdown-modal";
 import { ClientServiceRequestsSection } from "@/components/client-service-requests-section";
 import { ClientEvidenceViewer } from "@/components/client-evidence-viewer";
-import { getSiteStatus } from "@/lib/status-utils";
+import { getSiteStatus, getInverterStatus } from "@/lib/status-utils";
 import { kWh, formatDateTime, formatDate } from "@/lib/utils";
 import { resolveSiteCleaning, getTodayIST } from "@/lib/cleaning-schedule-sync";
 
@@ -256,19 +256,37 @@ export default async function ClientPortfolioPage() {
     siteInverters.set(inv.site_id, list);
   }
 
-  // Site Status Counts
+  // Site Status Counts & Live Inverter Issues (keeps Question 1 and Question 2 100% consistent)
   let onlineSitesCount = 0;
   let attentionSitesCount = 0;
   const sitesNeedingAttention: string[] = [];
+  const liveInverterIssues: ClientInverterIssue[] = [];
 
   for (const site of sites) {
     const siteInvs = siteInverters.get(site.id) ?? [];
-    const siteStatus = getSiteStatus(siteInvs, latestInvTelemetryMap);
+    const siteStatus = getSiteStatus(siteInvs, latestInvTelemetryMap, undefined, site.service_tier);
     if (siteStatus === "ONLINE") {
       onlineSitesCount++;
     } else {
       attentionSitesCount++;
       sitesNeedingAttention.push(site.name);
+      const badInvs = siteInvs
+        .map((inv) => ({ inv, disp: getInverterStatus(inv, latestInvTelemetryMap.get(inv.id)) }))
+        .filter((x) => x.disp === "OFFLINE" || x.disp === "FAULT" || x.disp === "NO GRID");
+
+      for (const { inv, disp } of badInvs) {
+        liveInverterIssues.push({
+          siteId: site.id,
+          siteName: site.name,
+          inverterId: inv.id,
+          serialNumber: inv.serial_number,
+          model: inv.model,
+          status: disp as "OFFLINE" | "FAULT" | "NO GRID",
+          lastSeenAt: inv.last_seen_at || latestInvTelemetryMap.get(inv.id)?.timestamp || null,
+          totalInvertersAtSite: siteInvs.length,
+          affectedCountAtSite: badInvs.length,
+        });
+      }
     }
   }
 
@@ -296,8 +314,8 @@ export default async function ClientPortfolioPage() {
     readReceiptKeys,
     locationGovernanceMap,
   });
-  // Structured Client Operational Log & Service Requests
-  const clientServiceRequests = formatClientServiceRequests(tickets, workOrders, sitesMap, alerts);
+  // Structured Client Operational Log & Service Requests (including live offline/faulted inverters)
+  const clientServiceRequests = formatClientServiceRequests(tickets, workOrders, sitesMap, alerts, liveInverterIssues);
   const activeRequestsCount = clientServiceRequests.filter(
     (r) => r.status !== "auto_resolved" && r.status !== "physically_resolved"
   ).length;
@@ -562,7 +580,7 @@ export default async function ClientPortfolioPage() {
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {sites.map((s) => {
               const siteInvs = siteInverters.get(s.id) ?? [];
-              const siteStatus = getSiteStatus(siteInvs, latestInvTelemetryMap);
+              const siteStatus = getSiteStatus(siteInvs, latestInvTelemetryMap, undefined, s.service_tier);
 
               let sitePower = 0;
               let siteTodayYield = 0;

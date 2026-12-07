@@ -31,13 +31,13 @@ import {
   ExternalLink,
   ChevronRight
 } from "lucide-react";
-import { getSanitizedInverterStatus, calculateFinancialSavings, sanitizeServiceEvents, formatClientServiceRequests, type LocationGovernanceInfo } from "@/lib/client-sanitizer";
+import { getSanitizedInverterStatus, calculateFinancialSavings, sanitizeServiceEvents, formatClientServiceRequests, type LocationGovernanceInfo, type ClientInverterIssue } from "@/lib/client-sanitizer";
 import { ClientGlobalPopups } from "@/components/client-global-popups";
 import { calculateClientHealthScore } from "@/lib/client-health-score";
 import { ClientHealthBreakdownModal } from "@/components/client-health-breakdown-modal";
 import { ClientServiceRequestsSection } from "@/components/client-service-requests-section";
 import { ClientEvidenceViewer } from "@/components/client-evidence-viewer";
-import { getSiteStatus } from "@/lib/status-utils";
+import { getSiteStatus, getInverterStatus } from "@/lib/status-utils";
 import { kWh, formatDateTime, formatDate } from "@/lib/utils";
 import { resolveSiteCleaning, getTodayIST } from "@/lib/cleaning-schedule-sync";
 
@@ -213,13 +213,31 @@ export default async function ClientSiteDetailPage({ params }: { params: Promise
     readReceiptKeys.add(`${rr.entity_type}:${rr.entity_id}`);
   }
 
+  // Collect live offline/faulted/no-grid inverters on this site so Question 1 and Question 2 stay consistent
+  const siteInverterIssues: ClientInverterIssue[] = isCleaningOnly
+    ? []
+    : inverters
+        .map((inv) => ({ inv, disp: getInverterStatus(inv, latestInvTelemetryMap.get(inv.id)) }))
+        .filter((x) => x.disp === "OFFLINE" || x.disp === "FAULT" || x.disp === "NO GRID")
+        .map(({ inv, disp }, _, arr) => ({
+          siteId: site.id,
+          siteName: site.name,
+          inverterId: inv.id,
+          serialNumber: inv.serial_number,
+          model: inv.model,
+          status: disp as "OFFLINE" | "FAULT" | "NO GRID",
+          lastSeenAt: inv.last_seen_at || latestInvTelemetryMap.get(inv.id)?.timestamp || null,
+          totalInvertersAtSite: inverters.length,
+          affectedCountAtSite: arr.length,
+        }));
+
   // Sanitized Service Timeline Events & Structured Requests
   const serviceEvents = sanitizeServiceEvents(alerts, workOrders, cleaningLogs, tickets, upcomingVisits, [site], {
     currentUserId: profile.id,
     readReceiptKeys,
     locationGovernanceMap,
   });
-  const clientServiceRequests = formatClientServiceRequests(tickets, workOrders, new Map([[site.id, site]]), alerts);
+  const clientServiceRequests = formatClientServiceRequests(tickets, workOrders, new Map([[site.id, site]]), alerts, siteInverterIssues);
   const activeRequestsCount = clientServiceRequests.filter(
     (r) => r.status !== "auto_resolved" && r.status !== "physically_resolved"
   ).length;

@@ -727,14 +727,28 @@ function generateWorkflowSteps(
   ];
 }
 
+export interface ClientInverterIssue {
+  siteId: string;
+  siteName: string;
+  inverterId: string;
+  serialNumber?: string | null;
+  model?: string | null;
+  status: "OFFLINE" | "FAULT" | "NO GRID";
+  lastSeenAt?: string | null;
+  totalInvertersAtSite: number;
+  affectedCountAtSite: number;
+}
+
 /**
- * Transforms tickets, alerts, and work orders into structured, transparent client service requests and operational error logs.
+ * Transforms tickets, alerts, work orders, and live inverter health issues into structured,
+ * transparent client service requests and operational error logs so Question 1 and Question 2 never contradict.
  */
 export function formatClientServiceRequests(
   tickets: any[] = [],
   workOrders: any[] = [],
   sitesMap: Map<string, any> = new Map(),
-  alerts: any[] = []
+  alerts: any[] = [],
+  inverterIssues: ClientInverterIssue[] = []
 ): ClientServiceRequest[] {
   const requests: ClientServiceRequest[] = [];
 
@@ -948,6 +962,96 @@ export function formatClientServiceRequests(
       createdAt: alert.triggered_at,
       updatedAt: alert.resolved_at || alert.triggered_at,
       resolvedAt: alert.resolved_at,
+      workflowSteps,
+    });
+  }
+
+  // 3. Surface live offline / faulted / no-grid inverters that don't yet have an open ticket or alert
+  //    so "1 Site Needs Attention" in Question 1 ALWAYS has a clear matching explanation in Question 2!
+  const sitesWithOpenRequest = new Set(
+    requests
+      .filter((r) => r.status !== "auto_resolved" && r.status !== "physically_resolved")
+      .map((r) => r.siteName)
+  );
+  const groupedIssuesBySite = new Map<string, ClientInverterIssue[]>();
+  for (const iss of inverterIssues) {
+    const list = groupedIssuesBySite.get(iss.siteId) || [];
+    list.push(iss);
+    groupedIssuesBySite.set(iss.siteId, list);
+  }
+
+  for (const [siteId, siteIssues] of groupedIssuesBySite.entries()) {
+    const primary = siteIssues[0];
+    if (!primary || sitesWithOpenRequest.has(primary.siteName)) continue;
+
+    const offlineCount = siteIssues.filter((i) => i.status === "OFFLINE").length;
+    const faultCount = siteIssues.filter((i) => i.status === "FAULT").length;
+    const noGridCount = siteIssues.filter((i) => i.status === "NO GRID").length;
+    const totalInvs = Math.max(primary.totalInvertersAtSite, siteIssues.length);
+    const affectedCount = siteIssues.length;
+    const healthyCount = Math.max(0, totalInvs - affectedCount);
+    const lastSeenIso = primary.lastSeenAt || new Date().toISOString();
+
+    let title = "";
+    let macroCategory: ClientServiceRequest["macroCategory"] = "Connectivity & Gateway";
+    let whatIsGoingOn = "";
+    let whatSaIsDoing = "";
+
+    if (faultCount > 0) {
+      title =
+        totalInvs > 1
+          ? `Inverter Protection Fault (${faultCount} of ${totalInvs} Units)`
+          : "Inverter Protection Fault Detected";
+      macroCategory = "Inverter Service";
+      whatIsGoingOn = `${faultCount} of ${totalInvs} solar inverter(s) at ${primary.siteName} reported an active protection fault.${
+        healthyCount > 0 ? ` The remaining ${healthyCount} inverter(s) continue generating normally.` : ""
+      }`;
+      whatSaIsDoing =
+        "Solar Assist engineering is reviewing the fault condition and coordinating diagnostic recovery to restore full generation.";
+    } else if (noGridCount > 0) {
+      title =
+        totalInvs > 1
+          ? `Grid Supply Interruption (${noGridCount} of ${totalInvs} Units)`
+          : "Utility Grid Supply Interruption";
+      macroCategory = "Grid Outage";
+      whatIsGoingOn = `${noGridCount} of ${totalInvs} inverter(s) at ${primary.siteName} detected a utility grid outage and entered safe standby per anti-islanding standards.`;
+      whatSaIsDoing =
+        "Solar Assist is monitoring grid restoration — the inverter will automatically resume solar export once stable utility power returns.";
+    } else {
+      title =
+        totalInvs > 1
+          ? `Inverter Communication Offline (${offlineCount} of ${totalInvs} Units)`
+          : "Monitoring Communication Offline";
+      macroCategory = "Connectivity & Gateway";
+      whatIsGoingOn =
+        totalInvs > 1 && healthyCount > 0
+          ? `${offlineCount} of ${totalInvs} solar inverter(s) at ${primary.siteName} are currently not reporting live telemetry. The remaining ${healthyCount} inverter(s) continue to generate solar power normally.`
+          : `Live telemetry communication from ${primary.siteName} is currently interrupted. This typically points to a Wi-Fi/datalogger disconnection or an offline inverter unit.`;
+      whatSaIsDoing =
+        "Solar Assist 24/7 operations is tracking the communication interruption and coordinating an on-site check of the datalogger, internet connectivity, and AC/DC isolator switches.";
+    }
+
+    const workflowSteps = generateWorkflowSteps("reported", {
+      created: lastSeenIso,
+      updated: new Date().toISOString(),
+    });
+
+    requests.push({
+      id: `inv-health-${siteId}`,
+      ticketNumber: `MON-${siteId.slice(0, 6).toUpperCase()}`,
+      siteName: primary.siteName,
+      title,
+      macroCategory,
+      status: "reported",
+      statusLabel: "Under Supervision",
+      statusBadgeVariant: "warning",
+      resolutionType: "none",
+      actionTakenLabel: "24/7 Telemetry Supervision",
+      explanation: whatIsGoingOn,
+      whatIsGoingOn,
+      whatSaIsDoing,
+      createdAt: lastSeenIso,
+      updatedAt: new Date().toISOString(),
       workflowSteps,
     });
   }
