@@ -35,7 +35,37 @@ import {
   Trash2,
   AlertTriangle,
   ArrowRight,
+  Settings,
+  Droplets,
 } from "lucide-react";
+
+const WEEKDAY_OPTIONS = [
+  { value: 1, label: "Mon" },
+  { value: 2, label: "Tue" },
+  { value: 3, label: "Wed" },
+  { value: 4, label: "Thu" },
+  { value: 5, label: "Fri" },
+  { value: 6, label: "Sat" },
+  { value: 7, label: "Sun" },
+];
+
+function formatDurationDays(days?: number | null): string {
+  const n = Number(days ?? 1);
+  if (!Number.isFinite(n) || n <= 0) return "1 Day";
+  const clean = Number.isInteger(n) ? String(n) : n.toFixed(1);
+  return `${clean} ${n === 1 ? "Day" : "Days"}`;
+}
+
+function formatWeekdaysSummary(days?: number[] | null): string {
+  const sorted = [...(days && days.length > 0 ? days : [1, 2, 3, 4, 5, 6])].sort((a, b) => a - b);
+  if (sorted.length === 7) return "All Days";
+  if (sorted.join(",") === "1,2,3,4,5,6") return "Mon–Sat";
+  if (sorted.join(",") === "1,2,3,4,5") return "Mon–Fri";
+  return sorted
+    .map((d) => WEEKDAY_OPTIONS.find((w) => w.value === d)?.label || "")
+    .filter(Boolean)
+    .join(", ");
+}
 import { SubNav } from "@/components/sub-nav";
 import { formatDate } from "@/lib/utils";
 import type { Site, TechnicianTeam, CleaningLocation, CleaningVisit, CleaningVisitItem } from "@/lib/types";
@@ -59,6 +89,8 @@ export default function CleaningLocationsPage() {
   const [openAddMemberDialog, setOpenAddMemberDialog] = useState(false);
   const [openScheduleDialog, setOpenScheduleDialog] = useState(false);
   const [openExecutionDialog, setOpenExecutionDialog] = useState(false);
+  const [openConfigDialog, setOpenConfigDialog] = useState(false);
+  const [savingConfig, setSavingConfig] = useState(false);
 
   // Active Context Targets
   const [activeLocation, setActiveLocation] = useState<any | null>(null);
@@ -70,6 +102,24 @@ export default function CleaningLocationsPage() {
     name: "",
     address: "",
     notes: "",
+    required_technicians: "2",
+    estimated_duration_days: "1",
+    cleaning_cycle_days: "15",
+  });
+
+  // Edit / Configure Location Group Form
+  const [configForm, setConfigForm] = useState({
+    name: "",
+    address: "",
+    required_technicians: "2",
+    estimated_duration_days: "1",
+    cleaning_cycle_days: "15",
+    allowed_weekdays: [1, 2, 3, 4, 5, 6] as number[],
+    preferred_time_window: "",
+    water_source_notes: "",
+    equipment_requirements: "",
+    notes: "",
+    syncToMemberSites: true,
   });
 
   // New Site / Installation Form
@@ -168,6 +218,10 @@ export default function CleaningLocationsPage() {
           name: locForm.name.trim(),
           address: locForm.address.trim(),
           notes: locForm.notes.trim() || null,
+          required_technicians: Math.max(1, Number(locForm.required_technicians) || 2),
+          estimated_duration_days: Math.max(0.5, Number(locForm.estimated_duration_days) || 1),
+          cleaning_cycle_days: Math.max(1, Number(locForm.cleaning_cycle_days) || 15),
+          allowed_weekdays: [1, 2, 3, 4, 5, 6],
         })
         .select()
         .single();
@@ -176,11 +230,124 @@ export default function CleaningLocationsPage() {
 
       toast.success(`Cleaning Location "${data.name}" created successfully.`);
       setOpenNewLocDialog(false);
-      setLocForm({ name: "", address: "", notes: "" });
+      setLocForm({
+        name: "",
+        address: "",
+        notes: "",
+        required_technicians: "2",
+        estimated_duration_days: "1",
+        cleaning_cycle_days: "15",
+      });
       loadData();
     } catch (e: any) {
       console.error(e);
       toast.error(e.message || "Failed to create cleaning location");
+    }
+  }
+
+  // Open Configure Dialog for Location Group
+  function handleOpenConfig(loc: any) {
+    setActiveLocation(loc);
+    setConfigForm({
+      name: loc.name || "",
+      address: loc.address || "",
+      required_technicians: String(loc.required_technicians ?? 2),
+      estimated_duration_days: String(loc.estimated_duration_days ?? 1),
+      cleaning_cycle_days: String(loc.cleaning_cycle_days ?? 15),
+      allowed_weekdays:
+        Array.isArray(loc.allowed_weekdays) && loc.allowed_weekdays.length > 0
+          ? loc.allowed_weekdays
+          : [1, 2, 3, 4, 5, 6],
+      preferred_time_window: loc.preferred_time_window || "",
+      water_source_notes: loc.water_source_notes || "",
+      equipment_requirements: loc.equipment_requirements || "",
+      notes: loc.notes || "",
+      syncToMemberSites: true,
+    });
+    setOpenConfigDialog(true);
+  }
+
+  function toggleConfigWeekday(day: number) {
+    setConfigForm((prev) => {
+      const exists = prev.allowed_weekdays.includes(day);
+      if (exists && prev.allowed_weekdays.length === 1) {
+        toast.warning("At least one allowed cleaning weekday is required.");
+        return prev;
+      }
+      return {
+        ...prev,
+        allowed_weekdays: exists
+          ? prev.allowed_weekdays.filter((d) => d !== day)
+          : [...prev.allowed_weekdays, day].sort((a, b) => a - b),
+      };
+    });
+  }
+
+  async function handleSaveConfig() {
+    if (!activeLocation) return;
+    if (!configForm.name.trim() || !configForm.address.trim()) {
+      return toast.error("Location name and address are required.");
+    }
+
+    const reqTechs = Math.max(1, Math.round(Number(configForm.required_technicians) || 2));
+    const durDays = Math.max(0.5, Math.round((Number(configForm.estimated_duration_days) || 1) * 2) / 2);
+    const cycleDays = Math.max(1, Math.round(Number(configForm.cleaning_cycle_days) || 15));
+    const weekdays = configForm.allowed_weekdays.length > 0 ? configForm.allowed_weekdays : [1, 2, 3, 4, 5, 6];
+
+    setSavingConfig(true);
+    try {
+      const { error } = await sb
+        .from("cleaning_locations")
+        .update({
+          name: configForm.name.trim(),
+          address: configForm.address.trim(),
+          required_technicians: reqTechs,
+          estimated_duration_days: durDays,
+          cleaning_cycle_days: cycleDays,
+          allowed_weekdays: weekdays,
+          preferred_time_window: configForm.preferred_time_window.trim() || null,
+          water_source_notes: configForm.water_source_notes.trim() || null,
+          equipment_requirements: configForm.equipment_requirements.trim() || null,
+          notes: configForm.notes.trim() || null,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", activeLocation.id);
+
+      if (error) throw error;
+
+      // Optionally sync cycle interval & allowed weekdays to all member sites & their cleaning rules
+      const memberSiteIds = (activeLocation.sites || []).map((s: any) => s.id);
+      if (configForm.syncToMemberSites && memberSiteIds.length > 0) {
+        const perSiteEstMins = Math.max(
+          30,
+          Math.round((durDays * 480) / memberSiteIds.length)
+        );
+        await sb
+          .from("sites")
+          .update({ cleaning_cycle_days: cycleDays })
+          .in("id", memberSiteIds);
+
+        await sb
+          .from("site_cleaning_rules")
+          .update({
+            normal_interval_days: cycleDays,
+            allowed_weekdays: weekdays,
+            estimated_cleaning_mins: perSiteEstMins,
+            required_teams: Math.max(1, Math.ceil(reqTechs / 2)),
+          })
+          .in("site_id", memberSiteIds);
+      }
+
+      toast.success(
+        `Saved configuration for ${configForm.name.trim()} (${reqTechs} ${reqTechs === 1 ? "person" : "people"} · ${formatDurationDays(durDays)} · every ${cycleDays}d).`
+      );
+      setOpenConfigDialog(false);
+      loadData();
+    } catch (e: any) {
+      console.error(e);
+      toast.error(e.message || "Failed to save location group configuration");
+    } finally {
+      setSavingConfig(false);
     }
   }
 
@@ -298,10 +465,12 @@ export default function CleaningLocationsPage() {
     setActiveLocation(loc);
     const memberSiteIds = (loc.sites || []).map((s: any) => s.id);
     const today = new Date().toISOString().split("T")[0];
+    const reqTechs = Number(loc.required_technicians ?? 2);
+    const durDays = Number(loc.estimated_duration_days ?? 1);
     setScheduleForm({
       team_id: teams[0]?.id || "",
       scheduled_date: today,
-      notes: `Coordinated module cleaning for ${loc.name} (${memberSiteIds.length} installations)`,
+      notes: `Coordinated cleaning for ${loc.name} (${memberSiteIds.length} installations · ${reqTechs} ${reqTechs === 1 ? "person" : "people"} · ${formatDurationDays(durDays)})`,
       selectedSiteIds: memberSiteIds,
     });
     setOpenScheduleDialog(true);
@@ -325,6 +494,9 @@ export default function CleaningLocationsPage() {
       const orgId = userProfile?.org_id || "ac763745-aed5-469d-9956-459fb00a337e";
       const cyclePeriod = scheduleForm.scheduled_date.slice(0, 7);
 
+      const durDays = Number(activeLocation.estimated_duration_days ?? 1);
+      const estimatedMins = Math.max(60, Math.round(durDays * 480));
+
       // 1. Insert 1 row in cleaning_visits for the entire location
       const { data: visit, error: visitErr } = await sb
         .from("cleaning_visits")
@@ -339,7 +511,7 @@ export default function CleaningLocationsPage() {
           assigned_team_id: scheduleForm.team_id,
           status: "published",
           planner_rationale: scheduleForm.notes || `Coordinated visit for ${activeLocation.name}`,
-          estimated_cleaning_mins: scheduleForm.selectedSiteIds.length * 20, // 20m per installation on shared roof
+          estimated_cleaning_mins: estimatedMins,
         })
         .select()
         .single();
@@ -631,7 +803,15 @@ export default function CleaningLocationsPage() {
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Button
+                            onClick={() => handleOpenConfig(loc)}
+                            variant="outline"
+                            size="sm"
+                            className="gap-1.5 text-xs"
+                          >
+                            <Settings className="h-3.5 w-3.5" /> Configure
+                          </Button>
                           <Button
                             onClick={() => handleOpenSchedule(loc)}
                             size="sm"
@@ -661,21 +841,55 @@ export default function CleaningLocationsPage() {
                         </div>
                       </div>
 
-                      {/* Breakdown badges */}
-                      <div className="flex flex-wrap items-center gap-2 pt-2 text-xs">
-                        <span className="text-muted-foreground">Contract Mix:</span>
+                      {/* Operational Configuration & Contract Mix Badges */}
+                      <div className="flex flex-wrap items-center gap-2 pt-2.5 text-xs">
+                        <Badge variant="outline" className="text-[11px] font-semibold gap-1 bg-primary/5 text-primary border-primary/25">
+                          <Users className="h-3 w-3" />
+                          {Number(loc.required_technicians ?? 2)} {Number(loc.required_technicians ?? 2) === 1 ? "Person" : "People"}
+                        </Badge>
+                        <Badge variant="outline" className="text-[11px] font-semibold gap-1 bg-orange-500/5 text-orange-700 dark:text-orange-300 border-orange-500/25">
+                          <Clock className="h-3 w-3" />
+                          {formatDurationDays(loc.estimated_duration_days)}
+                        </Badge>
+                        <Badge variant="outline" className="text-[11px] gap-1">
+                          <Calendar className="h-3 w-3" />
+                          Every {loc.cleaning_cycle_days ?? 15}d · {formatWeekdaysSummary(loc.allowed_weekdays)}
+                        </Badge>
+                        {loc.preferred_time_window && (
+                          <Badge variant="secondary" className="text-[11px]">
+                            Window: {loc.preferred_time_window}
+                          </Badge>
+                        )}
+                        <span className="text-muted-foreground ml-1">·</span>
                         <Badge variant="outline" className="text-[11px] bg-blue-500/5 text-blue-700 dark:text-blue-400 border-blue-500/20">
-                          {fullOmCount} Full O&amp;M / Monitored
+                          {fullOmCount} Full O&amp;M
                         </Badge>
                         <Badge variant="outline" className="text-[11px] bg-amber-500/5 text-amber-700 dark:text-amber-400 border-amber-500/20">
                           {cleaningOnlyCount} Cleaning Only
                         </Badge>
-                        {loc.notes && (
-                          <span className="text-muted-foreground ml-auto italic text-[11px]">
-                            Note: {loc.notes}
-                          </span>
-                        )}
                       </div>
+
+                      {(loc.water_source_notes || loc.equipment_requirements || loc.notes) && (
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-2 text-[11px] text-muted-foreground">
+                          {loc.water_source_notes && (
+                            <span className="flex items-center gap-1">
+                              <Droplets className="h-3 w-3 text-sky-600 shrink-0" />
+                              <strong className="text-foreground/80">Water:</strong> {loc.water_source_notes}
+                            </span>
+                          )}
+                          {loc.equipment_requirements && (
+                            <span className="flex items-center gap-1">
+                              <Wrench className="h-3 w-3 text-amber-600 shrink-0" />
+                              <strong className="text-foreground/80">Equipment:</strong> {loc.equipment_requirements}
+                            </span>
+                          )}
+                          {loc.notes && (
+                            <span className="italic">
+                              <strong className="not-italic text-foreground/80">Notes:</strong> {loc.notes}
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </CardHeader>
 
                     {/* Member Installations Table (always visible or expandable) */}
@@ -815,7 +1029,12 @@ export default function CleaningLocationsPage() {
                             <Users className="h-3.5 w-3.5" /> Assigned: {v.technician_teams?.name || "Cleaning Team"}
                           </span>
                           <span>•</span>
-                          <span>Est. {v.estimated_cleaning_mins || 90} mins</span>
+                          <span>
+                            Est.{" "}
+                            {(v.estimated_cleaning_mins || 90) >= 480
+                              ? formatDurationDays((v.estimated_cleaning_mins || 480) / 480)
+                              : `${v.estimated_cleaning_mins || 90} mins`}
+                          </span>
                         </div>
                         {v.planner_rationale && (
                           <div className="text-xs text-muted-foreground italic">
@@ -875,6 +1094,40 @@ export default function CleaningLocationsPage() {
               />
             </div>
 
+            <div className="grid grid-cols-3 gap-3">
+              <div className="space-y-1.5">
+                <Label className="text-xs">People Required</Label>
+                <Input
+                  type="number"
+                  min={1}
+                  max={50}
+                  value={locForm.required_technicians}
+                  onChange={(e) => setLocForm({ ...locForm, required_technicians: e.target.value })}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label className="text-xs">Duration (Days)</Label>
+                <Input
+                  type="number"
+                  min={0.5}
+                  max={30}
+                  step={0.5}
+                  value={locForm.estimated_duration_days}
+                  onChange={(e) => setLocForm({ ...locForm, estimated_duration_days: e.target.value })}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label className="text-xs">Cycle (Days)</Label>
+                <Input
+                  type="number"
+                  min={1}
+                  max={90}
+                  value={locForm.cleaning_cycle_days}
+                  onChange={(e) => setLocForm({ ...locForm, cleaning_cycle_days: e.target.value })}
+                />
+              </div>
+            </div>
+
             <div className="space-y-1.5">
               <Label>Access / Gate Notes (Optional)</Label>
               <Input
@@ -888,6 +1141,172 @@ export default function CleaningLocationsPage() {
           <DialogFooter>
             <Button variant="outline" onClick={() => setOpenNewLocDialog(false)}>Cancel</Button>
             <Button onClick={handleCreateLocation}>Create Location</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* ───────────────────────────────────────────────────────── */}
+      {/* DIALOG 1B: Configure Location Group (Crew, Days, Cycle, Logistics) */}
+      {/* ───────────────────────────────────────────────────────── */}
+      <Dialog open={openConfigDialog} onOpenChange={setOpenConfigDialog}>
+        <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Settings className="h-4 w-4 text-primary" />
+              Configure Location Group — {activeLocation?.name}
+            </DialogTitle>
+            <DialogDescription>
+              Set custom manpower, multi-day duration, cleaning cycle, allowed days, and site logistics for this group.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-4 py-2 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label className="text-xs">Location Group Name *</Label>
+                <Input
+                  value={configForm.name}
+                  onChange={(e) => setConfigForm({ ...configForm, name: e.target.value })}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label className="text-xs">Preferred Time Window</Label>
+                <Input
+                  placeholder="e.g. 07:00 – 13:00 or Morning only"
+                  value={configForm.preferred_time_window}
+                  onChange={(e) => setConfigForm({ ...configForm, preferred_time_window: e.target.value })}
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label className="text-xs">Physical Address *</Label>
+              <Input
+                value={configForm.address}
+                onChange={(e) => setConfigForm({ ...configForm, address: e.target.value })}
+              />
+            </div>
+
+            {/* Crew Size, Duration, Cleaning Cycle */}
+            <div className="grid grid-cols-3 gap-3 p-3 rounded-lg border bg-muted/20">
+              <div className="space-y-1.5">
+                <Label className="text-xs font-semibold flex items-center gap-1">
+                  <Users className="h-3.5 w-3.5 text-primary" /> People Required
+                </Label>
+                <Input
+                  type="number"
+                  min={1}
+                  max={50}
+                  value={configForm.required_technicians}
+                  onChange={(e) => setConfigForm({ ...configForm, required_technicians: e.target.value })}
+                />
+                <p className="text-[10px] text-muted-foreground">Crew headcount</p>
+              </div>
+              <div className="space-y-1.5">
+                <Label className="text-xs font-semibold flex items-center gap-1">
+                  <Clock className="h-3.5 w-3.5 text-orange-600" /> Duration (Days)
+                </Label>
+                <Input
+                  type="number"
+                  min={0.5}
+                  max={30}
+                  step={0.5}
+                  value={configForm.estimated_duration_days}
+                  onChange={(e) => setConfigForm({ ...configForm, estimated_duration_days: e.target.value })}
+                />
+                <p className="text-[10px] text-muted-foreground">e.g. 0.5, 1, 2, 6</p>
+              </div>
+              <div className="space-y-1.5">
+                <Label className="text-xs font-semibold flex items-center gap-1">
+                  <Calendar className="h-3.5 w-3.5 text-emerald-600" /> Cycle (Days)
+                </Label>
+                <Input
+                  type="number"
+                  min={1}
+                  max={90}
+                  value={configForm.cleaning_cycle_days}
+                  onChange={(e) => setConfigForm({ ...configForm, cleaning_cycle_days: e.target.value })}
+                />
+                <p className="text-[10px] text-muted-foreground">Repeat interval</p>
+              </div>
+            </div>
+
+            {/* Allowed Weekdays */}
+            <div className="space-y-1.5">
+              <Label className="text-xs font-semibold">Allowed Cleaning Days</Label>
+              <div className="flex flex-wrap gap-1.5">
+                {WEEKDAY_OPTIONS.map((w) => {
+                  const active = configForm.allowed_weekdays.includes(w.value);
+                  return (
+                    <button
+                      key={w.value}
+                      type="button"
+                      onClick={() => toggleConfigWeekday(w.value)}
+                      className={`px-3 py-1.5 rounded-md text-xs font-semibold border transition-colors ${
+                        active
+                          ? "bg-primary text-primary-foreground border-primary"
+                          : "bg-background text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      {w.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label className="text-xs">Water Supply Notes</Label>
+                <Input
+                  placeholder="e.g. Booster pump / tanker needed"
+                  value={configForm.water_source_notes}
+                  onChange={(e) => setConfigForm({ ...configForm, water_source_notes: e.target.value })}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label className="text-xs">Equipment Requirements</Label>
+                <Input
+                  placeholder="e.g. 50m pipe, ladder, safety harnesses"
+                  value={configForm.equipment_requirements}
+                  onChange={(e) => setConfigForm({ ...configForm, equipment_requirements: e.target.value })}
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label className="text-xs">Gate / Access &amp; Operational Notes</Label>
+              <Textarea
+                rows={2}
+                placeholder="e.g. Security gate pass needed, coordinate with plant manager"
+                value={configForm.notes}
+                onChange={(e) => setConfigForm({ ...configForm, notes: e.target.value })}
+              />
+            </div>
+
+            {(activeLocation?.sites?.length || 0) > 0 && (
+              <label className="flex items-start gap-2.5 p-2.5 rounded-lg border bg-muted/30 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={configForm.syncToMemberSites}
+                  onChange={(e) =>
+                    setConfigForm({ ...configForm, syncToMemberSites: e.target.checked })
+                  }
+                  className="mt-0.5 rounded"
+                />
+                <span className="text-[11px] text-foreground/90 leading-snug">
+                  Apply cleaning cycle ({configForm.cleaning_cycle_days}d), allowed weekdays, and crew sizing across all{" "}
+                  <strong>{activeLocation.sites.length}</strong> member sites in this group.
+                </span>
+              </label>
+            )}
+          </div>
+
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setOpenConfigDialog(false)}>Cancel</Button>
+            <Button onClick={handleSaveConfig} disabled={savingConfig}>
+              {savingConfig ? "Saving..." : "Save Configuration"}
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -1053,6 +1472,26 @@ export default function CleaningLocationsPage() {
           </DialogHeader>
 
           <div className="space-y-4 py-2">
+            {activeLocation && (
+              <div className="flex flex-wrap items-center gap-2 p-2.5 rounded-lg border bg-muted/30 text-xs">
+                <span className="font-semibold text-foreground">Group Requirements:</span>
+                <Badge variant="outline" className="text-[11px] gap-1">
+                  <Users className="h-3 w-3 text-primary" />
+                  {Number(activeLocation.required_technicians ?? 2)}{" "}
+                  {Number(activeLocation.required_technicians ?? 2) === 1 ? "Person" : "People"}
+                </Badge>
+                <Badge variant="outline" className="text-[11px] gap-1">
+                  <Clock className="h-3 w-3 text-orange-600" />
+                  {formatDurationDays(activeLocation.estimated_duration_days)}
+                </Badge>
+                {activeLocation.preferred_time_window && (
+                  <Badge variant="secondary" className="text-[11px]">
+                    {activeLocation.preferred_time_window}
+                  </Badge>
+                )}
+              </div>
+            )}
+
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <Label>Target Date *</Label>

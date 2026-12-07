@@ -71,6 +71,13 @@ export interface CleaningLocation {
   latitude?: number | null;
   longitude?: number | null;
   notes?: string | null;
+  required_technicians?: number | null;
+  estimated_duration_days?: number | null;
+  cleaning_cycle_days?: number | null;
+  allowed_weekdays?: number[] | null;
+  preferred_time_window?: string | null;
+  water_source_notes?: string | null;
+  equipment_requirements?: string | null;
   created_at: string;
   updated_at: string;
   sites?: Site[];

@@ -860,11 +860,39 @@ function CleaningFormContent() {
               {selectedGroupOption && (
                 <div className="p-2.5 rounded-lg bg-blue-500/10 border border-blue-500/25 text-xs text-blue-900 dark:text-blue-200 flex items-start gap-2">
                   <Layers className="h-4 w-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
-                  <div>
+                  <div className="space-y-1">
                     <p className="font-semibold">
                       Group Cleaning: {selectedGroupOption.location.name} ({selectedGroupOption.memberSites.length} sites)
                     </p>
-                    <p className="text-[11px] text-muted-foreground mt-0.5">
+                    <p className="text-[11px] font-medium text-blue-800 dark:text-blue-300">
+                      Crew: {Number(selectedGroupOption.location.required_technicians ?? 2)}{" "}
+                      {Number(selectedGroupOption.location.required_technicians ?? 2) === 1 ? "person" : "people"} · Est.{" "}
+                      {Number(selectedGroupOption.location.estimated_duration_days ?? 1)}{" "}
+                      {Number(selectedGroupOption.location.estimated_duration_days ?? 1) === 1 ? "day" : "days"}
+                      {selectedGroupOption.location.preferred_time_window
+                        ? ` · ${selectedGroupOption.location.preferred_time_window}`
+                        : ""}
+                    </p>
+                    {(selectedGroupOption.location.equipment_requirements ||
+                      selectedGroupOption.location.water_source_notes ||
+                      selectedGroupOption.location.notes) && (
+                      <p className="text-[11px] text-muted-foreground">
+                        {[
+                          selectedGroupOption.location.water_source_notes
+                            ? `Water: ${selectedGroupOption.location.water_source_notes}`
+                            : null,
+                          selectedGroupOption.location.equipment_requirements
+                            ? `Equipment: ${selectedGroupOption.location.equipment_requirements}`
+                            : null,
+                          selectedGroupOption.location.notes
+                            ? `Notes: ${selectedGroupOption.location.notes}`
+                            : null,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </p>
+                    )}
+                    <p className="text-[11px] text-muted-foreground">
                       Submitting this form will log cleaning across all {selectedGroupOption.memberSites.length} sites in this group.
                     </p>
                   </div>
