@@ -185,12 +185,14 @@ async function analyzeStringsForAnomalies(
 
       const confirmedDeadSet = new Set<string>();
       if (candidateDeadIds.length > 0) {
+        const fourteenDaysAgo = new Date(Date.now() - 14 * 86400_000).toISOString();
         const { data: histActive } = await supabase
           .from("string_telemetry")
           .select("string_id")
           .in("string_id", candidateDeadIds)
+          .gte("timestamp", fourteenDaysAgo)
           .gte("current_a", 1.5)
-          .limit(50);
+          .limit(20);
 
         for (const row of histActive || []) {
           confirmedDeadSet.add(row.string_id);
@@ -703,8 +705,10 @@ export async function pollAndSyncAll(
 
         const updatedPlantsMapping: Array<{ plant_id: string; site_id: string }> = [];
 
-        // Fan out stations with provider-aware concurrency limit to prevent OEM rate limits
-        const concurrencyLimit = (provider === "suryalogix" || provider === "suryalog") ? 1 : (provider === "solis" ? 3 : 6);
+        // Fan out stations with provider-aware concurrency limit
+        // Solis now uses bulk inverterList + alarmList caching (1 call each), so 6 concurrent workers
+        // finishes all 35+ Solis stations well within Edge Function wall-clock limits.
+        const concurrencyLimit = (provider === "suryalogix" || provider === "suryalog") ? 1 : 6;
         await runWithConcurrency(stations, concurrencyLimit, async (station) => {
           const plantId = String(station.plant_id);
           try {

@@ -21,6 +21,8 @@ export class SolisAdapter implements OemAdapter {
   private keyId: string;
   private keySecret: string;
   private apiUrl: string;
+  private bulkDevicesPromise: Promise<Map<string, NormalizedDevice[]> | null> | null = null;
+  private bulkAlertsPromise: Promise<Map<string, NormalizedAlert[]> | null> | null = null;
 
   constructor(keyId: string, keySecret: string, apiUrl?: string) {
     this.keyId = keyId;
@@ -45,7 +47,7 @@ export class SolisAdapter implements OemAdapter {
       "Authorization": `API ${this.keyId}:${sign}`
     };
 
-    const maxRetries = 3;
+    const maxRetries = 2;
     for (let attempt = 0; attempt < maxRetries; attempt++) {
       try {
         const url = `${this.apiUrl}${endpoint}`;
@@ -55,7 +57,7 @@ export class SolisAdapter implements OemAdapter {
           method: "POST",
           headers,
           body,
-          signal: AbortSignal.timeout(25000)
+          signal: AbortSignal.timeout(10000)
         });
 
         if (!response.ok) {
@@ -77,8 +79,8 @@ export class SolisAdapter implements OemAdapter {
           return { code: "-1", msg: err.message };
         }
       }
-      // Simple wait between retries
-      await new Promise(resolve => setTimeout(resolve, 1000));
+      // Short backoff between retries to stay well within Edge Function wall-clock limits
+      await new Promise(resolve => setTimeout(resolve, 400));
     }
     return { code: "-1", msg: "Failed after max retries" };
   }
@@ -117,62 +119,115 @@ export class SolisAdapter implements OemAdapter {
     return stations;
   }
 
+  private _normalizeDeviceRecord(d: any): NormalizedDevice | null {
+    const invOemId = String(d.id || "");
+    const serialNumber = d.sn;
+    if (!invOemId || !serialNumber) return null;
+
+    const ts = d.dataTimestamp || d.updateTime;
+    let lastSeenAt: string | undefined = undefined;
+    let diffMinutes = 9999;
+    if (ts) {
+      const parsedMs = parseInt(ts);
+      if (!isNaN(parsedMs) && parsedMs > 0) {
+        lastSeenAt = new Date(parsedMs).toISOString();
+        diffMinutes = (Date.now() - parsedMs) / (1000 * 60);
+      }
+    }
+
+    const stateVal = d.state;
+    const pacVal = parseFloat(d.pac || "0.0");
+    let status = "offline";
+
+    const istHours = (new Date().getUTCHours() + 5.5) % 24;
+    const isNighttime = istHours >= 18.5 || istHours < 6.0;
+
+    if (stateVal === 4 || stateVal === "4" || stateVal === 5 || stateVal === "5") {
+      status = "offline";
+    } else if (diffMinutes > 120) {
+      status = (isNighttime && diffMinutes < 14 * 60) ? "standby" : "offline";
+    } else if (stateVal === 3 || stateVal === "3") {
+      status = "fault";
+    } else if (stateVal === 1 || stateVal === "1" || pacVal > 0.05) {
+      status = "online";
+    } else {
+      status = "standby";
+    }
+
+    const model = d.machine || d.model || "Solis Inverter";
+    const capacityKw = parseFloat(d.power || "0.0");
+
+    const dcInputType = d.dcInputType || d.dcInputtype;
+    const stringCount = (dcInputType !== undefined && dcInputType !== null) ? (parseInt(dcInputType) + 1) : 8;
+
+    return {
+      oem_device_id: invOemId,
+      model,
+      serial_number: serialNumber,
+      capacity_kw: capacityKw,
+      string_count: stringCount,
+      status,
+      last_seen_at: lastSeenAt
+    };
+  }
+
+  // Fetch ALL Solis inverters across all stations in 1-2 bulk calls instead of 35+ per-station calls
+  private async _loadBulkDevices(): Promise<Map<string, NormalizedDevice[]> | null> {
+    const map = new Map<string, NormalizedDevice[]>();
+    let pageNo = 1;
+    const pageSize = 100;
+    let totalLoaded = 0;
+
+    while (pageNo <= 5) {
+      const res = await this._callSolis("/v1/api/inverterList", { pageNo, pageSize });
+      if (!res || res.code !== "0") {
+        return pageNo === 1 ? null : map;
+      }
+      const records = res.data?.page?.records || [];
+      if (records.length === 0) break;
+
+      let hasStationId = false;
+      for (const d of records) {
+        if (d.stationId !== undefined && d.stationId !== null) {
+          hasStationId = true;
+          const sid = String(d.stationId);
+          const norm = this._normalizeDeviceRecord(d);
+          if (norm) {
+            const list = map.get(sid) || [];
+            list.push(norm);
+            map.set(sid, list);
+            totalLoaded++;
+          }
+        }
+      }
+      if (!hasStationId) return null;
+      if (records.length < pageSize) break;
+      pageNo++;
+    }
+
+    console.log(`[Solis Bulk] Loaded ${totalLoaded} inverters across ${map.size} stations in ${pageNo} API call(s)`);
+    return map;
+  }
+
   async listDevices(plantId: string): Promise<NormalizedDevice[]> {
     const stationIdParam = String(plantId);
+
+    if (!this.bulkDevicesPromise) {
+      this.bulkDevicesPromise = this._loadBulkDevices().catch(() => null);
+    }
+    const bulkMap = await this.bulkDevicesPromise;
+    if (bulkMap && bulkMap.size > 0) {
+      return bulkMap.get(stationIdParam) || [];
+    }
+
+    // Fallback to per-station query if bulk call unavailable
     const res = await this._callSolis("/v1/api/inverterList", { stationId: stationIdParam, pageNo: 1, pageSize: 100 });
     const devices: NormalizedDevice[] = [];
     if (res && res.code === "0") {
       const records = res.data?.page?.records || [];
       for (const d of records) {
-        const invOemId = String(d.id);
-        const serialNumber = d.sn;
-        if (!invOemId || !serialNumber) continue;
-
-        const ts = d.dataTimestamp || d.updateTime;
-        let lastSeenAt: string | undefined = undefined;
-        let diffMinutes = 9999;
-        if (ts) {
-          const parsedMs = parseInt(ts);
-          if (!isNaN(parsedMs) && parsedMs > 0) {
-            lastSeenAt = new Date(parsedMs).toISOString();
-            diffMinutes = (Date.now() - parsedMs) / (1000 * 60);
-          }
-        }
-
-        const stateVal = d.state;
-        const pacVal = parseFloat(d.pac || "0.0");
-        let status = "offline";
-
-        const istHours = (new Date().getUTCHours() + 5.5) % 24;
-        const isNighttime = istHours >= 18.5 || istHours < 6.0;
-
-        if (stateVal === 4 || stateVal === "4" || stateVal === 5 || stateVal === "5") {
-          status = "offline";
-        } else if (diffMinutes > 120) {
-          status = (isNighttime && diffMinutes < 14 * 60) ? "standby" : "offline";
-        } else if (stateVal === 3 || stateVal === "3") {
-          status = "fault";
-        } else if (stateVal === 1 || stateVal === "1" || pacVal > 0.05) {
-          status = "online";
-        } else {
-          status = "standby";
-        }
-
-        const model = d.machine || d.model || "Solis Inverter";
-        const capacityKw = parseFloat(d.power || "0.0");
-        
-        let dcInputType = d.dcInputType || d.dcInputtype;
-        const stringCount = (dcInputType !== undefined && dcInputType !== null) ? (parseInt(dcInputType) + 1) : 8;
-
-        devices.push({
-          oem_device_id: invOemId,
-          model,
-          serial_number: serialNumber,
-          capacity_kw: capacityKw,
-          string_count: stringCount,
-          status,
-          last_seen_at: lastSeenAt
-        });
+        const norm = this._normalizeDeviceRecord(d);
+        if (norm) devices.push(norm);
       }
     }
     return devices;
@@ -332,68 +387,126 @@ export class SolisAdapter implements OemAdapter {
     return [telemetry, stringTelemetries];
   }
 
+  private _normalizeAlarmRecord(alarm: any): NormalizedAlert | null {
+    const stateStr = String(alarm.state);
+    if (stateStr !== "0" && stateStr !== "1") {
+      return null; // Skip resolved/restored alarms
+    }
+
+    const code = alarm.alarmCode || "UNKNOWN";
+    const title = alarm.alarmMsg || "Fault Detected";
+    let description = alarm.alarmMsg || "";
+
+    const alarmTs = alarm.alarmBeginTime;
+    const triggeredAt = alarmTs ? new Date(parseInt(alarmTs)).toISOString() : new Date().toISOString();
+
+    let severity = "low";
+    const lvl = String(alarm.alarmLevel);
+    if (lvl === "3") {
+      severity = "critical";
+    } else if (lvl === "2") {
+      severity = "high";
+    } else if (lvl === "1") {
+      severity = "medium";
+    }
+
+    const sn = alarm.alarmDeviceSn;
+    if (sn) {
+      description = `${description} (Device SN: ${sn})`;
+    }
+
+    return {
+      code,
+      title,
+      description,
+      severity,
+      triggered_at: triggeredAt,
+      alarm_code: code,
+      oem: "solis",
+      category: "inverter",
+      is_auto_resolvable: false,
+      requires_technician: true,
+      recommended_action: ""
+    };
+  }
+
+  // Fetch ALL active Solis alarms across all stations in 1 bulk call instead of 35+ per-station calls
+  private async _loadBulkAlerts(): Promise<Map<string, NormalizedAlert[]> | null> {
+    const map = new Map<string, NormalizedAlert[]>();
+    let pageNo = 1;
+    const pageSize = 100;
+    let sawRecord = false;
+    let sawStationId = false;
+
+    while (pageNo <= 3) {
+      const res = await this._callSolis("/v1/api/alarmList", {
+        pageNo: String(pageNo),
+        pageSize: String(pageSize),
+        state: 0,
+      });
+      if (!res || res.code !== "0") {
+        return pageNo === 1 ? null : map;
+      }
+      const records = res.data?.records || [];
+      if (records.length === 0) break;
+
+      for (const alarm of records) {
+        sawRecord = true;
+        if (alarm.stationId !== undefined && alarm.stationId !== null) {
+          sawStationId = true;
+          const sid = String(alarm.stationId);
+          const norm = this._normalizeAlarmRecord(alarm);
+          if (norm) {
+            const list = map.get(sid) || [];
+            list.push(norm);
+            map.set(sid, list);
+          }
+        }
+      }
+      if (records.length < pageSize) break;
+      pageNo++;
+    }
+
+    // If alarms existed but lacked stationId, fall back to per-station calls
+    if (sawRecord && !sawStationId) return null;
+    console.log(`[Solis Bulk] Loaded active alarms across ${map.size} station(s) in ${pageNo} API call(s)`);
+    return map;
+  }
+
   async fetchAlerts(plantId: string): Promise<NormalizedAlert[] | null> {
+    const stationIdParam = String(plantId);
+
+    if (!this.bulkAlertsPromise) {
+      this.bulkAlertsPromise = this._loadBulkAlerts().catch(() => null);
+    }
+    const bulkMap = await this.bulkAlertsPromise;
+    if (bulkMap !== null) {
+      return bulkMap.get(stationIdParam) || [];
+    }
+
     const alerts: NormalizedAlert[] = [];
     let pageNo = 1;
     const pageSize = 100;
     let hasMore = true;
 
-    while (hasMore) {
+    while (hasMore && pageNo <= 3) {
       const alarmPayload = {
         pageNo: String(pageNo),
         pageSize: String(pageSize),
-        stationId: plantId,
-        state: 0 // Fetch active alarms specifically so they aren't buried under resolved historical alarms
+        stationId: stationIdParam,
+        state: 0
       };
 
       const res = await this._callSolis("/v1/api/alarmList", alarmPayload);
       if (!res || res.code !== "0") {
-        if (pageNo === 1) return null; // Report API failure on first page
+        if (pageNo === 1) return null;
         break;
       }
 
       const records = res.data?.records || [];
       for (const alarm of records) {
-        const stateStr = String(alarm.state);
-        if (stateStr !== "0" && stateStr !== "1") {
-          continue; // Skip resolved/restored alarms
-        }
-
-        const code = alarm.alarmCode || "UNKNOWN";
-        const title = alarm.alarmMsg || "Fault Detected";
-        let description = alarm.alarmMsg || "";
-
-        const alarmTs = alarm.alarmBeginTime;
-        const triggeredAt = alarmTs ? new Date(parseInt(alarmTs)).toISOString() : new Date().toISOString();
-
-        let severity = "low";
-        const lvl = String(alarm.alarmLevel);
-        if (lvl === "3") {
-          severity = "critical";
-        } else if (lvl === "2") {
-          severity = "high";
-        } else if (lvl === "1") {
-          severity = "medium";
-        }
-
-        const sn = alarm.alarmDeviceSn;
-        if (sn) {
-          description = `${description} (Device SN: ${sn})`;
-        }
-
-        alerts.push({
-          code,
-          title,
-          description,
-          severity,
-          triggered_at: triggeredAt,
-          alarm_code: code,
-          oem: "solis",
-          category: "inverter",
-          is_auto_resolvable: false,
-          requires_technician: true,
-          recommended_action: ""
-        });
+        const norm = this._normalizeAlarmRecord(alarm);
+        if (norm) alerts.push(norm);
       }
 
       if (records.length < pageSize) {
