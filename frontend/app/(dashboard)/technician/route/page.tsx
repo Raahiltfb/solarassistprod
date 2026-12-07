@@ -26,8 +26,10 @@ import {
   Play,
   UserCheck,
   Users,
+  Building2,
 } from "lucide-react";
 import { formatDateTime } from "@/lib/utils";
+import { getTodayIST, diffCalendarDays } from "@/lib/cleaning-schedule-sync";
 import type {
   DailyRoute,
   RouteStop,
@@ -71,11 +73,12 @@ const statusBadges: Record<WorkOrderStatus, string> = {
 
 function TechnicianRouteContent() {
   const sb = createClient();
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = getTodayIST();
 
   const [profile, setProfile] = useState<Profile | null>(null);
   const [dailyRoute, setDailyRoute] = useState<DailyRoute | null>(null);
   const [stops, setStops] = useState<any[]>([]);
+  const [upcomingStops, setUpcomingStops] = useState<any[]>([]);
   const [teamsMap, setTeamsMap] = useState<Map<string, { id: string; name: string; color: string; members: Array<{ id: string; name: string }> }>>(new Map());
   const [loading, setLoading] = useState(true);
 
@@ -173,76 +176,177 @@ function TechnicianRouteContent() {
       });
       setTeamsMap(tMap);
 
-      // Fetch published route for today
-      const { data: routeData } = await sb
-        .from("daily_routes")
-        .select("*")
-        .eq("technician_id", user.id)
-        .eq("date", todayStr)
-        .eq("status", "published")
-        .maybeSingle();
+      // Fetch published route for today AND technician's teams in parallel
+      const [{ data: routeData }, { data: techTeams }] = await Promise.all([
+        sb
+          .from("daily_routes")
+          .select("*")
+          .eq("technician_id", user.id)
+          .eq("date", todayStr)
+          .eq("status", "published")
+          .maybeSingle(),
+        sb
+          .from("technician_team_members")
+          .select("team_id")
+          .eq("technician_id", user.id),
+      ]);
 
       setDailyRoute(routeData as DailyRoute | null);
 
-      let routeStops: any[] = [];
-      if (routeData) {
-        const { data: stopData } = await sb
-          .from("route_stops")
-          .select(`*, work_orders(*, sites(*))`)
-          .eq("route_id", routeData.id)
-          .order("sequence_order", { ascending: true });
+      const teamIds = (techTeams || []).map((t: any) => t.team_id).filter(Boolean);
+      const woOrFilter =
+        teamIds.length > 0
+          ? `technician_id.eq.${user.id},team_id.in.(${teamIds.join(",")})`
+          : `technician_id.eq.${user.id}`;
+      const visitOrFilter =
+        teamIds.length > 0
+          ? `assigned_technician_id.eq.${user.id},assigned_team_id.in.(${teamIds.join(",")})`
+          : `assigned_technician_id.eq.${user.id}`;
 
-        routeStops = stopData ?? [];
-      }
-
-      // Dynamic Fallback Route Generation
-      if (routeStops.length === 0) {
-        const { data: techTeams } = await sb
-          .from("technician_team_members")
-          .select("team_id")
-          .eq("technician_id", user.id);
-
-        const teamIds = techTeams?.map((t) => t.team_id) || [];
-        const orFilter =
-          teamIds.length > 0
-            ? `technician_id.eq.${user.id},team_id.in.(${teamIds.join(",")})`
-            : `technician_id.eq.${user.id}`;
-
-        const { data: assignedWOs } = await sb
+      const [stopRes, assignedWoRes, assignedVisitsRes] = await Promise.all([
+        routeData
+          ? sb
+              .from("route_stops")
+              .select(`*, work_orders(*, sites(*))`)
+              .eq("route_id", routeData.id)
+              .order("sequence_order", { ascending: true })
+          : Promise.resolve({ data: [] }),
+        sb
           .from("work_orders")
           .select(`*, sites(*)`)
-          .or(orFilter)
+          .or(woOrFilter)
           .in("status", ["scheduled", "en_route", "in_progress", "completed"])
-          .order("created_at", { ascending: false });
+          .order("scheduled_date", { ascending: true }),
+        sb
+          .from("cleaning_visits")
+          .select(`*, sites(*), cleaning_locations(id, name, address, required_technicians, estimated_duration_days), cleaning_visit_items(site_id, sites(*))`)
+          .or(visitOrFilter)
+          .gte("scheduled_date", todayStr)
+          .in("status", ["published", "planned", "approved", "en_route", "in_progress"])
+          .order("scheduled_date", { ascending: true }),
+      ]);
 
-        if (assignedWOs && assignedWOs.length > 0) {
-          const statusWeight: Record<string, number> = {
-            in_progress: 1,
-            en_route: 2,
-            scheduled: 3,
-            completed: 4,
-            draft: 5,
-            cancelled: 6,
-          };
+      // Merge today's published route stops + any manually scheduled work_orders/visits for today (deduplicated)
+      const todayList: any[] = [];
+      const upcomingList: any[] = [];
+      const seenWoIds = new Set<string>();
+      const seenSiteDateKeys = new Set<string>();
 
-          const sortedWOs = [...assignedWOs].sort((a, b) => {
-            const wA = statusWeight[a.status] || 99;
-            const wB = statusWeight[b.status] || 99;
-            if (wA !== wB) return wA - wB;
-            return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
-          });
+      for (const stop of stopRes.data || []) {
+        const wo = stop.work_orders;
+        if (!wo) continue;
+        seenWoIds.add(wo.id);
+        if (wo.site_id && wo.scheduled_date) {
+          seenSiteDateKeys.add(`${wo.site_id}:${wo.scheduled_date.slice(0, 10)}`);
+        }
+        todayList.push(stop);
+      }
 
-          routeStops = sortedWOs.map((wo, idx) => ({
+      const statusWeight: Record<string, number> = {
+        in_progress: 1,
+        en_route: 2,
+        scheduled: 3,
+        completed: 4,
+        draft: 5,
+        cancelled: 6,
+      };
+
+      for (const wo of assignedWoRes.data || []) {
+        if (seenWoIds.has(wo.id)) continue;
+        const schDate = (wo.scheduled_date || "").slice(0, 10);
+        const diff = schDate ? diffCalendarDays(schDate, todayStr) : 0;
+
+        // Today's Tasks: scheduled today (diff === 0), OR actively in_progress / en_route, OR uncompleted past-due
+        const isTodayOrActive =
+          diff === 0 ||
+          wo.status === "in_progress" ||
+          wo.status === "en_route" ||
+          (diff < 0 && wo.status !== "completed" && diff >= -7);
+
+        // Upcoming window: strictly 1..2 days in advance (never cluttering with 7+ days out)
+        const isUpcoming2Days = diff >= 1 && diff <= 2 && wo.status !== "completed";
+
+        if (isTodayOrActive) {
+          seenWoIds.add(wo.id);
+          if (wo.site_id && schDate) seenSiteDateKeys.add(`${wo.site_id}:${schDate}`);
+          todayList.push({
             id: `dynamic-${wo.id}`,
-            sequence_order: idx + 1,
+            sequence_order: todayList.length + 1,
             estimated_arrival: null,
             work_orders: wo,
-          }));
+          });
+        } else if (isUpcoming2Days) {
+          seenWoIds.add(wo.id);
+          if (wo.site_id && schDate) seenSiteDateKeys.add(`${wo.site_id}:${schDate}`);
+          upcomingList.push({
+            id: `upcoming-${wo.id}`,
+            daysUntil: diff,
+            scheduled_date: schDate,
+            work_orders: wo,
+          });
         }
       }
 
-      setStops(routeStops);
-      cacheTodayRoute(routeStops);
+      // Fallback merge for any canonical cleaning_visits that don't yet have a work_order (e.g. legacy coordinated visits)
+      for (const v of assignedVisitsRes.data || []) {
+        const schDate = (v.scheduled_date || "").slice(0, 10);
+        if (!schDate) continue;
+        const diff = diffCalendarDays(schDate, todayStr);
+        if (diff < 0 || diff > 2) continue;
+
+        const firstItemSite = v.cleaning_visit_items?.[0]?.sites || null;
+        const refSite = v.sites || firstItemSite;
+        const refSiteId = v.site_id || firstItemSite?.id || null;
+        const siteKey = refSiteId ? `${refSiteId}:${schDate}` : `visit:${v.id}`;
+        if (seenSiteDateKeys.has(siteKey)) continue;
+        seenSiteDateKeys.add(siteKey);
+
+        const syntheticWo = {
+          id: v.id,
+          isSyntheticVisit: true,
+          site_id: refSiteId,
+          cleaning_location_id: v.cleaning_location_id || null,
+          team_id: v.assigned_team_id,
+          type: "cleaning" as WorkOrderType,
+          status: v.status === "in_progress" ? "in_progress" : v.status === "en_route" ? "en_route" : "scheduled",
+          scheduled_date: schDate,
+          title: v.cleaning_locations
+            ? `Coordinated Cleaning: ${v.cleaning_locations.name} (${v.cleaning_visit_items?.length || 0} sites)`
+            : `Module Cleaning: ${refSite?.name || "Solar Site"}`,
+          estimated_duration_mins: v.estimated_cleaning_mins || 90,
+          sites: refSite || { name: v.cleaning_locations?.name || "Location Group", location: v.cleaning_locations?.address || "Site" },
+        };
+
+        if (diff === 0) {
+          todayList.push({
+            id: `visit-${v.id}`,
+            sequence_order: todayList.length + 1,
+            estimated_arrival: null,
+            work_orders: syntheticWo,
+          });
+        } else {
+          upcomingList.push({
+            id: `upcoming-visit-${v.id}`,
+            daysUntil: diff,
+            scheduled_date: schDate,
+            work_orders: syntheticWo,
+          });
+        }
+      }
+
+      // Sort today's list keeping active work first, then published sequence
+      todayList.sort((a, b) => {
+        const wA = statusWeight[a.work_orders?.status] || 99;
+        const wB = statusWeight[b.work_orders?.status] || 99;
+        if (wA !== wB) return wA - wB;
+        return (a.sequence_order || 99) - (b.sequence_order || 99);
+      });
+
+      upcomingList.sort((a, b) => a.daysUntil - b.daysUntil);
+
+      setStops(todayList);
+      setUpcomingStops(upcomingList);
+      cacheTodayRoute(todayList);
     } catch (err) {
       console.error("Fetch route error, falling back to local cache:", err);
       const cached = getCachedTodayRoute();
@@ -276,9 +380,15 @@ function TechnicianRouteContent() {
     }
 
     try {
-      await sb.from("work_orders").update({ status: newStatus, updated_at: new Date().toISOString() }).eq("id", wo.id);
+      if (!wo.isSyntheticVisit) {
+        await sb.from("work_orders").update({ status: newStatus, updated_at: new Date().toISOString() }).eq("id", wo.id);
+      }
       if (wo.site_id) {
         await sb.from("cleaning_visits").update({ status: "en_route", updated_at: new Date().toISOString() }).eq("site_id", wo.site_id).in("status", ["published", "planned", "approved"]);
+      }
+      const locId = wo.cleaning_location_id || wo.sites?.cleaning_location_id;
+      if (locId) {
+        await sb.from("cleaning_visits").update({ status: "en_route", updated_at: new Date().toISOString() }).eq("cleaning_location_id", locId).in("status", ["published", "planned", "approved"]);
       }
       toast.success(`En Route to ${wo.sites?.name || "site"}! Travel started.`);
     } catch (err: any) {
@@ -323,14 +433,16 @@ function TechnicianRouteContent() {
     }
 
     try {
-      await sb
-        .from("work_orders")
-        .update({
-          status: "in_progress",
-          check_in_at: checkInIso,
-          updated_at: checkInIso,
-        })
-        .eq("id", wo.id);
+      if (!wo.isSyntheticVisit) {
+        await sb
+          .from("work_orders")
+          .update({
+            status: "in_progress",
+            check_in_at: checkInIso,
+            updated_at: checkInIso,
+          })
+          .eq("id", wo.id);
+      }
 
       if (wo.site_id) {
         await sb
@@ -341,6 +453,18 @@ function TechnicianRouteContent() {
             updated_at: checkInIso,
           })
           .eq("site_id", wo.site_id)
+          .in("status", ["published", "en_route", "planned", "approved"]);
+      }
+      const locId = wo.cleaning_location_id || wo.sites?.cleaning_location_id;
+      if (locId) {
+        await sb
+          .from("cleaning_visits")
+          .update({
+            status: "in_progress",
+            started_at: checkInIso,
+            updated_at: checkInIso,
+          })
+          .eq("cleaning_location_id", locId)
           .in("status", ["published", "en_route", "planned", "approved"]);
       }
 
@@ -587,7 +711,13 @@ function TechnicianRouteContent() {
                     {/* State 3: In Progress -> Log Execution & Complete */}
                     {isInProgress && (
                       <Link
-                        href={wo?.type === "cleaning" ? `/technician/cleaning?work_order_id=${wo?.id}&site_id=${wo?.site_id}` : `/service-requests/${wo?.id}`}
+                        href={
+                          wo?.type === "cleaning"
+                            ? wo?.isSyntheticVisit
+                              ? `/technician/cleaning?site_id=${wo?.site_id || ""}`
+                              : `/technician/cleaning?work_order_id=${wo?.id}&site_id=${wo?.site_id}`
+                            : `/service-requests/${wo?.id}`
+                        }
                         className="w-full"
                       >
                         <Button className="w-full gap-2 font-semibold h-10 bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm">
@@ -617,6 +747,71 @@ function TechnicianRouteContent() {
               </Card>
             );
           })}
+        </div>
+      )}
+
+      {/* Upcoming Scheduled Tasks (Next 2 Days Advance Notice) */}
+      {upcomingStops.length > 0 && (
+        <div className="space-y-3 pt-2">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+              <Calendar className="h-4 w-4 text-blue-600" />
+              Upcoming Scheduled (Next 2 Days)
+            </h2>
+            <Badge variant="outline" className="text-[11px] font-mono">
+              {upcomingStops.length} upcoming
+            </Badge>
+          </div>
+          <div className="space-y-3">
+            {upcomingStops.map((item) => {
+              const wo = item.work_orders;
+              const teamId = wo?.team_id || wo?.assigned_team_id;
+              const team = teamId ? teamsMap.get(teamId) : null;
+              const partners = team
+                ? team.members.filter((m) => m.id !== profile?.id).map((m) => m.name)
+                : [];
+              const dayLabel = item.daysUntil === 1 ? "Tomorrow" : `In ${item.daysUntil} Days`;
+
+              return (
+                <Card key={item.id} className="border-blue-500/30 bg-blue-50/30 dark:bg-blue-950/15 shadow-sm">
+                  <CardContent className="p-4 space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <Badge className="bg-blue-600 hover:bg-blue-600 text-white text-[10px]">
+                            {dayLabel} · {item.scheduled_date}
+                          </Badge>
+                          <span className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded border ${typeBadges[wo?.type as WorkOrderType] || "bg-muted text-foreground"}`}>
+                            {typeLabels[wo?.type as WorkOrderType] || wo?.type}
+                          </span>
+                        </div>
+                        <h3 className="font-bold text-sm text-foreground leading-snug">
+                          {wo?.title}
+                        </h3>
+                      </div>
+                    </div>
+
+                    <div className="text-xs text-muted-foreground space-y-1">
+                      <div className="flex items-center gap-1.5 text-foreground font-medium">
+                        <MapPin className="h-3.5 w-3.5 text-primary shrink-0" />
+                        <span>{wo?.sites?.name}</span>
+                        {wo?.sites?.location && <span className="text-muted-foreground">({wo.sites.location})</span>}
+                      </div>
+                      {team && (
+                        <div className="flex items-center gap-1.5 text-xs text-emerald-700 dark:text-emerald-400">
+                          <Users className="h-3.5 w-3.5 shrink-0" />
+                          <span>
+                            Team: <strong>{team.name}</strong>
+                            {partners.length > 0 && <> · With: <strong>{partners.join(", ")}</strong></>}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  </CardContent>
+                </Card>
+              );
+            })}
+          </div>
         </div>
       )}
     </div>

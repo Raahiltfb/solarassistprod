@@ -5,7 +5,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
-import { Select, SelectTrigger, SelectContent, SelectItem, SelectValue } from "@/components/ui/select";
+import { Select, SelectTrigger, SelectContent, SelectItem, SelectValue, SelectGroup, SelectLabel } from "@/components/ui/select";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { toast } from "sonner";
@@ -25,7 +25,17 @@ import {
   Trash2,
   GripVertical,
   Ban,
+  Building2,
 } from "lucide-react";
+
+const GROUP_TAG_RE = /^\[GROUP:([^:\]]+):([^:\]]+):(\d+)\]\s*/;
+
+function parseGroupInfo(rationale: string | null | undefined) {
+  if (!rationale) return null;
+  const m = rationale.match(GROUP_TAG_RE);
+  if (!m) return null;
+  return { locationId: m[1], locationName: m[2], count: Number(m[3]) || 1, cleanText: rationale.replace(GROUP_TAG_RE, "").trim() };
+}
 import { Site, TechnicianTeam, CleaningPlanAssignment, SiteCleaningRule } from "@/lib/types";
 import { validateAssignmentConstraint, getIsoWeekday, validateDragDropCellPlacement, buildGeographicClusters } from "@/lib/cleaning-scheduler";
 
@@ -34,6 +44,7 @@ interface PlannerMatrixProps {
   month: number;
   teams: TechnicianTeam[];
   sites: Site[];
+  locations?: any[];
   assignments: CleaningPlanAssignment[];
   serviceRequests?: any[];
   rules?: SiteCleaningRule[];
@@ -49,6 +60,7 @@ export function PlannerMatrix({
   month,
   teams,
   sites,
+  locations = [],
   assignments,
   serviceRequests = [],
   rules = [],
@@ -443,10 +455,17 @@ export function PlannerMatrix({
                             )}
 
                             {cellAssigns.length > 0 &&
-                              cellAssigns.map((assign) => (
+                              cellAssigns.map((assign) => {
+                                const groupInfo = parseGroupInfo(assign.scheduler_rationale);
+                                const cardTitle = groupInfo ? groupInfo.locationName : (assign.sites?.name || "Solar Site");
+                                return (
                                 <div
                                   key={assign.id}
                                   draggable={true}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleOpenEdit(assign);
+                                  }}
                                   onDragStart={(e) => handleDragStart(e, assign)}
                                   className={`w-full p-2.5 rounded-lg text-xs text-left shadow-sm border transition-all transform hover:-translate-y-0.5 cursor-grab active:cursor-grabbing ${
                                     hasBlocking
@@ -457,13 +476,25 @@ export function PlannerMatrix({
                                   }`}
                                 >
                                   <div className="flex items-center justify-between gap-1">
-                                    <span className="font-bold text-sm text-foreground break-words leading-tight" title={assign.sites?.name}>
-                                      {assign.sites?.name}
+                                    <span className="font-bold text-sm text-foreground break-words leading-tight flex items-center gap-1" title={cardTitle}>
+                                      {groupInfo && <Building2 className="h-3.5 w-3.5 text-primary shrink-0" />}
+                                      <span>{cardTitle}</span>
                                     </span>
                                     <GripVertical className="h-3.5 w-3.5 text-muted-foreground/60 shrink-0" />
                                   </div>
+                                  {groupInfo && (
+                                    <div className="mt-1">
+                                      <span className="inline-block px-1.5 py-0.5 rounded text-[9px] font-semibold bg-primary/10 text-primary border border-primary/20">
+                                        Location Group · {groupInfo.count} sites
+                                      </span>
+                                    </div>
+                                  )}
                                   <div className="flex items-center justify-between text-[11px] mt-1 text-muted-foreground font-mono">
-                                    <span>{assign.estimated_cleaning_mins || 90}m cleaning</span>
+                                    <span>
+                                      {(assign.estimated_cleaning_mins || 90) >= 480
+                                        ? `${Math.round(((assign.estimated_cleaning_mins || 480) / 480) * 10) / 10}d cleaning`
+                                        : `${assign.estimated_cleaning_mins || 90}m cleaning`}
+                                    </span>
                                     <span>{assign.estimated_distance_km || 0} km</span>
                                   </div>
                                   {assign.scheduler_rationale?.includes("Multi-team") && (
@@ -474,7 +505,8 @@ export function PlannerMatrix({
                                     </div>
                                   )}
                                 </div>
-                              ))}
+                              );
+                              })}
 
                             {cellSr.length > 0 &&
                               cellSr.map((sr, idx) => (
@@ -518,8 +550,13 @@ export function PlannerMatrix({
             <div className="space-y-4 text-xs">
               <div className="p-3 bg-muted/40 rounded-lg border space-y-1">
                 <div className="font-bold text-sm text-foreground">
-                  {selectedAssignment.sites?.name || "Site Visit"}
+                  {parseGroupInfo(selectedAssignment.scheduler_rationale)?.locationName || selectedAssignment.sites?.name || "Site Visit"}
                 </div>
+                {parseGroupInfo(selectedAssignment.scheduler_rationale) && (
+                  <div className="text-[11px] text-primary font-medium">
+                    Coordinated Location Group ({parseGroupInfo(selectedAssignment.scheduler_rationale)!.count} sites)
+                  </div>
+                )}
                 <div className="text-muted-foreground">
                   Ideal Target Date: <strong className="font-mono text-foreground">{selectedAssignment.target_date}</strong>
                 </div>
@@ -530,7 +567,9 @@ export function PlannerMatrix({
                   <div className="font-semibold text-primary flex items-center gap-1.5">
                     <Info className="h-3.5 w-3.5" /> Placement Rationale
                   </div>
-                  <p className="text-muted-foreground leading-relaxed">{selectedAssignment.scheduler_rationale}</p>
+                  <p className="text-muted-foreground leading-relaxed">
+                    {parseGroupInfo(selectedAssignment.scheduler_rationale)?.cleanText || selectedAssignment.scheduler_rationale}
+                  </p>
                 </div>
               )}
 
@@ -608,17 +647,32 @@ export function PlannerMatrix({
 
           <div className="space-y-4 text-xs">
             <div className="space-y-2">
-              <Label>Select Solar Site</Label>
+              <Label>Select Location Group or Solar Site</Label>
               <Select value={manualSiteId} onValueChange={setManualSiteId}>
                 <SelectTrigger className="text-xs h-9">
-                  <SelectValue placeholder="Select Site" />
+                  <SelectValue placeholder="Select Location Group or Site" />
                 </SelectTrigger>
-                <SelectContent>
-                  {sites.map((s) => (
-                    <SelectItem key={s.id} value={s.id} className="text-xs">
-                      {s.name} ({s.location})
-                    </SelectItem>
-                  ))}
+                <SelectContent className="max-h-72">
+                  {locations.filter((l) => (l.sites?.length || 0) > 0).length > 0 && (
+                    <SelectGroup>
+                      <SelectLabel>Location Groups (Coordinated)</SelectLabel>
+                      {locations
+                        .filter((l) => (l.sites?.length || 0) > 0)
+                        .map((l) => (
+                          <SelectItem key={`group:${l.id}`} value={`group:${l.id}`} className="text-xs font-medium">
+                            {l.name} ({l.sites.length} sites)
+                          </SelectItem>
+                        ))}
+                    </SelectGroup>
+                  )}
+                  <SelectGroup>
+                    <SelectLabel>Individual Solar Sites</SelectLabel>
+                    {sites.map((s) => (
+                      <SelectItem key={s.id} value={s.id} className="text-xs">
+                        {s.name} ({s.location})
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
                 </SelectContent>
               </Select>
             </div>

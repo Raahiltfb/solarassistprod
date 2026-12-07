@@ -4,6 +4,7 @@
  * Completely strips out raw OEM error codes, string/MPPT metadata, internal SLAs, and technician phone numbers.
  * Reflects Phase 6 Telemetry Verification lifecycle transparently.
  */
+import { getTodayIST, isWithinAdvanceWindow, diffCalendarDays } from "./cleaning-schedule-sync";
 
 export interface ClientInverterStatus {
   badgeText: string;
@@ -287,18 +288,24 @@ export function sanitizeServiceEvents(
   todayDateOnly.setHours(0, 0, 0, 0);
 
   // Helper to test if a scheduled date is within 2 days in advance (diff <= 2 calendar days, or up to 54 hours ahead)
+  const todayDateStr = getTodayIST();
+
   function checkIsWithin2Days(scheduledDateStr: string | null | undefined): boolean {
-    if (!scheduledDateStr) return false;
-    const schTime = new Date(scheduledDateStr).getTime();
-    const hoursUntilScheduled = (schTime - nowTime) / (1000 * 60 * 60);
+    return isWithinAdvanceWindow(scheduledDateStr, 2, todayDateStr);
+  }
 
-    const todayStr = new Date().toISOString().slice(0, 10);
-    const targetStr = scheduledDateStr.slice(0, 10);
-    const diffDays = Math.round((new Date(targetStr + "T00:00:00").getTime() - new Date(todayStr + "T00:00:00").getTime()) / 86400000);
-
-    // 2 days in advance: scheduled today (0), tomorrow (1), or in 2 days (2).
-    // In hours: allows up to 54 hours ahead, down to -24 hours (day of visit)
-    return (diffDays >= 0 && diffDays <= 2) || (hoursUntilScheduled <= 54 && hoursUntilScheduled >= -24);
+  function formatScheduleMessage(siteName: string, scheduledDate: string): string {
+    const diff = diffCalendarDays(scheduledDate, todayDateStr);
+    if (diff === 0) {
+      return `We have scheduled solar panel cleaning at ${siteName} today (${scheduledDate}).`;
+    }
+    if (diff === 1) {
+      return `We have scheduled solar panel cleaning at ${siteName} tomorrow (${scheduledDate}).`;
+    }
+    if (diff === 2) {
+      return `Solar Assist has scheduled routine solar panel cleaning for ${siteName} on ${scheduledDate} (2 days advance notice).`;
+    }
+    return `Solar Assist has scheduled routine solar panel cleaning for ${siteName} on ${scheduledDate}.`;
   }
 
   // 1. Sanitized Alerts & Incidents
@@ -356,8 +363,23 @@ export function sanitizeServiceEvents(
     }
   }
 
-  // Track scheduled cleaning sites to prevent duplicate prompts
+  // Track scheduled cleaning sites & location groups to prevent duplicate prompts
   const scheduledCleaningCovered = new Set<string>();
+  const siteById = new Map<string, any>();
+  for (const s of sites) siteById.set(s.id, s);
+
+  function markSiteOrGroupCovered(siteId: string | null | undefined, locationId: string | null | undefined, dateStr: string) {
+    if (siteId) scheduledCleaningCovered.add(`${siteId}-${dateStr}`);
+    const resolvedLocId = locationId || (siteId ? siteById.get(siteId)?.cleaning_location_id : null);
+    if (resolvedLocId) {
+      scheduledCleaningCovered.add(`loc:${resolvedLocId}-${dateStr}`);
+      for (const s of sites) {
+        if (s.cleaning_location_id === resolvedLocId) {
+          scheduledCleaningCovered.add(`${s.id}-${dateStr}`);
+        }
+      }
+    }
+  }
 
   // 2. Sanitized Work Orders / Dispatches
   for (const wo of workOrders) {
@@ -406,13 +428,17 @@ export function sanitizeServiceEvents(
         actionableContext: isCleaning ? { site_name: siteName, entityType: "work_order" } : undefined,
       });
     } else if (wo.status !== "cancelled") {
-      const todayDateStr = new Date().toISOString().slice(0, 10);
-      const isUpcoming = Boolean(wo.scheduled_date && wo.scheduled_date >= todayDateStr);
-      const isWithin2Days = isCleaning && checkIsWithin2Days(wo.scheduled_date);
-      const isEligibleForPrompt = isCleaning && isUpcoming;
+      const schDate = (wo.scheduled_date || "").slice(0, 10);
+      const isUpcoming = Boolean(schDate && schDate >= todayDateStr);
+      const isWithin2Days = isCleaning && checkIsWithin2Days(schDate);
+      const isEligibleForPrompt = isCleaning && isWithin2Days;
 
-      if (isCleaning && wo.site_id) {
-        scheduledCleaningCovered.add(`${wo.site_id}-${wo.scheduled_date}`);
+      if (isCleaning && schDate) {
+        const locId = wo.sites?.cleaning_location_id || siteById.get(wo.site_id)?.cleaning_location_id || null;
+        if (scheduledCleaningCovered.has(`${wo.site_id}-${schDate}`) || (locId && scheduledCleaningCovered.has(`loc:${locId}-${schDate}`))) {
+          continue;
+        }
+        markSiteOrGroupCovered(wo.site_id, locId, schDate);
       }
 
       events.push({
@@ -420,24 +446,24 @@ export function sanitizeServiceEvents(
         type: "technician_visit",
         title: isCleaning ? "Solar Panel Cleaning Scheduled" : "Technician Visit Dispatched",
         description: isCleaning
-          ? (isWithin2Days 
-              ? `Solar Assist has scheduled routine solar panel cleaning for ${siteName} on ${wo.scheduled_date} (2 days advance notice).`
-              : `Solar Assist has scheduled routine solar panel cleaning for ${siteName} on ${wo.scheduled_date}.`)
+          ? formatScheduleMessage(siteName, schDate || wo.scheduled_date)
           : `Solar Assist certified field engineer dispatched to ${siteName} for equipment inspection.`,
-        timestamp: wo.scheduled_date || wo.created_at,
+        timestamp: schDate || wo.created_at,
         actionable: isEligibleForPrompt ? "cleaning_schedule_ack" : undefined,
         actionableId: isEligibleForPrompt ? wo.id : undefined,
         actionableStatus: isEligibleForPrompt ? (wo.client_acknowledged_at ? "completed" : "pending") : undefined,
-        actionableContext: isCleaning ? { scheduled_date: wo.scheduled_date, site_name: siteName, entityType: "work_order", isWithin2Days } : undefined,
+        actionableContext: isCleaning ? { scheduled_date: schDate || wo.scheduled_date, site_name: siteName, entityType: "work_order", isWithin2Days } : undefined,
       });
     }
   }
 
-  // 3. Canonical Cleaning Visits (Scheduled in advance or Completed)
+  // 3. Canonical Cleaning Visits (Scheduled in advance or Completed — supports both standalone and Location Group visits)
   for (const v of cleaningVisits) {
-    const siteName = v.sites?.name || "your site";
-    const key = `${v.site_id}-${v.scheduled_date}`;
-    if (scheduledCleaningCovered.has(key)) continue;
+    const schDate = (v.scheduled_date || "").slice(0, 10);
+    const locId = v.cleaning_location_id || (v.site_id ? siteById.get(v.site_id)?.cleaning_location_id : null) || null;
+    const siteName = v.cleaning_locations?.name || v.sites?.name || "your site";
+    const key = v.site_id ? `${v.site_id}-${schDate}` : `loc:${locId}-${schDate}`;
+    if (scheduledCleaningCovered.has(key) || (locId && scheduledCleaningCovered.has(`loc:${locId}-${schDate}`))) continue;
 
     if (v.status === "completed") {
       const isPendingAck = !v.acknowledged_at;
@@ -445,32 +471,28 @@ export function sanitizeServiceEvents(
         id: `visit-cmp-${v.id}`,
         type: "technician_visit",
         title: "Solar Panel Cleaning Completed",
-        description: `Solar Assist certified cleaning crew completed module washing at ${siteName} on ${v.scheduled_date || "schedule"}.`,
-        timestamp: v.completed_at || v.scheduled_date || new Date().toISOString(),
+        description: `Solar Assist certified cleaning crew completed module washing at ${siteName} on ${schDate || "schedule"}.`,
+        timestamp: v.completed_at || schDate || new Date().toISOString(),
         actionable: isPendingAck ? "cleaning_ack" : undefined,
         actionableId: isPendingAck ? v.id : undefined,
         actionableStatus: isPendingAck ? "pending" : undefined,
         actionableContext: { site_name: siteName, entityType: "cleaning_visit" },
       });
-    } else if (v.status !== "cancelled" && v.scheduled_date) {
-      const todayDateStr = new Date().toISOString().slice(0, 10);
-      const isUpcoming = v.scheduled_date >= todayDateStr;
-      const isWithin2Days = checkIsWithin2Days(v.scheduled_date);
-      const isEligibleForPrompt = isUpcoming;
-      scheduledCleaningCovered.add(key);
+    } else if (v.status !== "cancelled" && schDate) {
+      const isWithin2Days = checkIsWithin2Days(schDate);
+      const isEligibleForPrompt = isWithin2Days;
+      markSiteOrGroupCovered(v.site_id, locId, schDate);
 
       events.push({
         id: `visit-active-${v.id}`,
         type: "technician_visit",
         title: "Solar Panel Cleaning Scheduled",
-        description: isWithin2Days
-          ? `Solar Assist has scheduled routine solar panel cleaning for ${siteName} on ${v.scheduled_date} (2 days advance notice).`
-          : `Solar Assist has scheduled routine solar panel cleaning for ${siteName} on ${v.scheduled_date}.`,
-        timestamp: v.scheduled_date,
+        description: formatScheduleMessage(siteName, schDate),
+        timestamp: schDate,
         actionable: isEligibleForPrompt ? "cleaning_schedule_ack" : undefined,
         actionableId: isEligibleForPrompt ? v.id : undefined,
         actionableStatus: isEligibleForPrompt ? (v.acknowledged_at ? "completed" : "pending") : undefined,
-        actionableContext: { scheduled_date: v.scheduled_date, site_name: siteName, entityType: "cleaning_visit", isWithin2Days },
+        actionableContext: { scheduled_date: schDate, site_name: siteName, entityType: "cleaning_visit", isWithin2Days },
       });
     }
   }
@@ -512,15 +534,14 @@ export function sanitizeServiceEvents(
   // 5. Scheduled Cleanings directly on sites table (e.g. manual / approved schedule dates)
   for (const s of sites) {
     if (!s.next_cleaning_date) continue;
+    const schDate = (s.next_cleaning_date || "").slice(0, 10);
     const siteName = s.name || "your site";
-    const key = `${s.id}-${s.next_cleaning_date}`;
-    if (scheduledCleaningCovered.has(key)) continue;
+    const locId = s.cleaning_location_id || null;
+    if (scheduledCleaningCovered.has(`${s.id}-${schDate}`) || (locId && scheduledCleaningCovered.has(`loc:${locId}-${schDate}`))) continue;
 
-    const todayDateStr = new Date().toISOString().slice(0, 10);
-    const isUpcoming = s.next_cleaning_date >= todayDateStr;
-    const isWithin2Days = checkIsWithin2Days(s.next_cleaning_date);
-    const isEligibleForPrompt = isUpcoming;
-    scheduledCleaningCovered.add(key);
+    const isWithin2Days = checkIsWithin2Days(schDate);
+    const isEligibleForPrompt = isWithin2Days;
+    markSiteOrGroupCovered(s.id, locId, schDate);
 
     const isAcknowledged = Boolean(
       s.cleaning_schedule_acknowledged_at ||
@@ -531,15 +552,13 @@ export function sanitizeServiceEvents(
       id: `site-clean-${s.id}`,
       type: "technician_visit",
       title: "Solar Panel Cleaning Scheduled",
-      description: isWithin2Days
-        ? `Solar Assist has scheduled routine solar panel cleaning for ${siteName} on ${s.next_cleaning_date} (2 days advance notice).`
-        : `Solar Assist has scheduled routine solar panel cleaning for ${siteName} on ${s.next_cleaning_date}.`,
-      timestamp: s.next_cleaning_date,
+      description: formatScheduleMessage(siteName, schDate),
+      timestamp: schDate,
       actionable: isEligibleForPrompt ? "cleaning_schedule_ack" : undefined,
       actionableId: s.id,
       actionableStatus: isEligibleForPrompt ? (isAcknowledged ? "completed" : "pending") : undefined,
       actionableContext: {
-        scheduled_date: s.next_cleaning_date,
+        scheduled_date: schDate,
         site_name: siteName,
         entityType: "site",
         isWithin2Days,

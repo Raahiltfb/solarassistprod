@@ -38,7 +38,7 @@ import { ClientServiceRequestsSection } from "@/components/client-service-reques
 import { ClientEvidenceViewer } from "@/components/client-evidence-viewer";
 import { getSiteStatus } from "@/lib/status-utils";
 import { kWh, formatDateTime, formatDate } from "@/lib/utils";
-import { resolveSiteCleaning } from "@/lib/cleaning-schedule-sync";
+import { resolveSiteCleaning, getTodayIST } from "@/lib/cleaning-schedule-sync";
 
 export default async function ClientPortfolioPage() {
   const sb = await createClient();
@@ -73,15 +73,16 @@ export default async function ClientPortfolioPage() {
   let sitesQuery = serviceClient.from("sites").select("*").order("name");
   if (profile.role === "client") {
     if (profile.org_id) {
-      sitesQuery = sitesQuery.or(`client_id.eq.${profile.id},client_org_id.eq.${profile.org_id},org_id.eq.${profile.org_id}`).limit(25);
+      sitesQuery = sitesQuery.or(`client_id.eq.${profile.id},client_org_id.eq.${profile.org_id},org_id.eq.${profile.org_id}`).limit(100);
     } else {
-      sitesQuery = sitesQuery.eq("client_id", profile.id).limit(25);
+      sitesQuery = sitesQuery.eq("client_id", profile.id).limit(100);
     }
   }
   const { data: sitesRes } = await sitesQuery;
 
   const sites = sitesRes ?? [];
   const siteIds = sites.map((s) => s.id);
+  const locationIds = Array.from(new Set(sites.map((s) => s.cleaning_location_id).filter(Boolean))) as string[];
   const sitesMap = new Map(sites.map((s) => [s.id, s]));
 
   let inverters: any[] = [];
@@ -91,16 +92,29 @@ export default async function ClientPortfolioPage() {
   let tickets: any[] = [];
   let rawVisits: any[] = [];
 
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = getTodayIST();
 
   if (siteIds.length > 0) {
+    let visitsQuery = serviceClient
+      .from("cleaning_visits")
+      .select("*, sites(name), cleaning_locations(id, name)")
+      .gte("scheduled_date", todayStr)
+      .in("status", ["published", "scheduled", "planned", "approved", "en_route", "in_progress"])
+      .order("scheduled_date", { ascending: true });
+
+    if (locationIds.length > 0) {
+      visitsQuery = visitsQuery.or(`site_id.in.(${siteIds.join(",")}),cleaning_location_id.in.(${locationIds.join(",")})`);
+    } else {
+      visitsQuery = visitsQuery.in("site_id", siteIds);
+    }
+
     const [invRes, altRes, clnRes, woRes, tktRes, visRes] = await Promise.all([
       serviceClient.from("inverters").select("*").in("site_id", siteIds),
       serviceClient.from("alerts").select("*").in("site_id", siteIds).order("triggered_at", { ascending: false }).limit(100),
       serviceClient.from("cleaning_logs").select("*, sites(name)").in("site_id", siteIds).order("performed_at", { ascending: false }).limit(25),
-      serviceClient.from("work_orders").select("*, tickets(id, status, title)").in("site_id", siteIds).order("created_at", { ascending: false }).limit(25),
+      serviceClient.from("work_orders").select("*, sites(name, cleaning_location_id), tickets(id, status, title)").in("site_id", siteIds).order("created_at", { ascending: false }).limit(50),
       serviceClient.from("tickets").select("*").in("site_id", siteIds).order("created_at", { ascending: false }).limit(25),
-      serviceClient.from("cleaning_visits").select("*, sites(name)").in("site_id", siteIds).gte("scheduled_date", todayStr).in("status", ["published", "scheduled", "planned", "approved"]).order("scheduled_date", { ascending: true }),
+      visitsQuery,
     ]);
 
     inverters = invRes.data ?? [];
@@ -126,20 +140,26 @@ export default async function ClientPortfolioPage() {
   const upcomingVisits = rawVisits.map((v) => ({
     id: v.id,
     site_id: v.site_id,
+    cleaning_location_id: v.cleaning_location_id || null,
+    cleaning_locations: v.cleaning_locations || null,
     scheduled_date: v.scheduled_date,
     status: v.status || "scheduled",
-    sites: v.sites || (sitesMap.get(v.site_id) ? { name: sitesMap.get(v.site_id)!.name } : { name: "Solar Site" }),
+    sites: v.sites || (v.cleaning_locations ? { name: v.cleaning_locations.name } : (sitesMap.get(v.site_id) ? { name: sitesMap.get(v.site_id)!.name } : { name: "Solar Site" })),
     source: "cleaning_visit",
     acknowledged_at: v.acknowledged_at,
   }));
 
   // Also include fallback scheduled cleanings for sites without a published cleaning_visit
-  const visitSiteIds = new Set(upcomingVisits.map((v) => v.site_id));
+  const visitSiteIds = new Set(upcomingVisits.map((v) => v.site_id).filter(Boolean));
+  const visitLocationIds = new Set(upcomingVisits.map((v) => v.cleaning_location_id).filter(Boolean));
   for (const sc of siteCleanings) {
-    if (sc.resolution.isScheduled && !visitSiteIds.has(sc.site.id) && sc.resolution.scheduledDate) {
+    const alreadyCoveredByLocation = sc.site.cleaning_location_id && visitLocationIds.has(sc.site.cleaning_location_id);
+    if (sc.resolution.isScheduled && !visitSiteIds.has(sc.site.id) && !alreadyCoveredByLocation && sc.resolution.scheduledDate) {
       upcomingVisits.push({
         id: sc.resolution.workOrderId || `site-clean-${sc.site.id}`,
         site_id: sc.site.id,
+        cleaning_location_id: sc.site.cleaning_location_id || null,
+        cleaning_locations: null,
         scheduled_date: sc.resolution.scheduledDate,
         status: sc.resolution.status || "scheduled",
         sites: { name: sc.site.name },

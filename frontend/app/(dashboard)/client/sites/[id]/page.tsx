@@ -39,7 +39,7 @@ import { ClientServiceRequestsSection } from "@/components/client-service-reques
 import { ClientEvidenceViewer } from "@/components/client-evidence-viewer";
 import { getSiteStatus } from "@/lib/status-utils";
 import { kWh, formatDateTime, formatDate } from "@/lib/utils";
-import { resolveSiteCleaning } from "@/lib/cleaning-schedule-sync";
+import { resolveSiteCleaning, getTodayIST } from "@/lib/cleaning-schedule-sync";
 
 export default async function ClientSiteDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -78,16 +78,29 @@ export default async function ClientSiteDetailPage({ params }: { params: Promise
     notFound();
   }
 
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = getTodayIST();
 
-  // Fetch inverters, telemetry, alerts, cleaning logs, work orders, tickets for this site
+  // Fetch inverters, telemetry, alerts, cleaning logs, work orders, tickets for this site (including coordinated location group visits)
+  let visitsQuery = serviceClient
+    .from("cleaning_visits")
+    .select("*, sites(name), cleaning_locations(id, name)")
+    .gte("scheduled_date", todayStr)
+    .in("status", ["published", "scheduled", "planned", "approved", "en_route", "in_progress"])
+    .order("scheduled_date", { ascending: true });
+
+  if (site.cleaning_location_id) {
+    visitsQuery = visitsQuery.or(`site_id.eq.${site.id},cleaning_location_id.eq.${site.cleaning_location_id}`);
+  } else {
+    visitsQuery = visitsQuery.eq("site_id", site.id);
+  }
+
   const [invRes, altRes, clnRes, woRes, tktRes, visRes] = await Promise.all([
     serviceClient.from("inverters").select("*").eq("site_id", site.id),
     serviceClient.from("alerts").select("*").eq("site_id", site.id),
     serviceClient.from("cleaning_logs").select("*").eq("site_id", site.id).order("performed_at", { ascending: false }),
-    serviceClient.from("work_orders").select("*, tickets(id, status, title)").eq("site_id", site.id).order("created_at", { ascending: false }),
+    serviceClient.from("work_orders").select("*, sites(name, cleaning_location_id), tickets(id, status, title)").eq("site_id", site.id).order("created_at", { ascending: false }),
     serviceClient.from("tickets").select("*").eq("site_id", site.id).order("created_at", { ascending: false }),
-    serviceClient.from("cleaning_visits").select("*, sites(name)").eq("site_id", site.id).gte("scheduled_date", todayStr).in("status", ["published", "scheduled", "planned", "approved"]).order("scheduled_date", { ascending: true }),
+    visitsQuery,
   ]);
 
   const inverters = invRes.data ?? [];

@@ -37,7 +37,9 @@ import {
   ArrowRight,
   Settings,
   Droplets,
+  Pencil,
 } from "lucide-react";
+import { getTodayIST } from "@/lib/cleaning-schedule-sync";
 
 const WEEKDAY_OPTIONS = [
   { value: 1, label: "Mon" },
@@ -91,6 +93,14 @@ export default function CleaningLocationsPage() {
   const [openExecutionDialog, setOpenExecutionDialog] = useState(false);
   const [openConfigDialog, setOpenConfigDialog] = useState(false);
   const [savingConfig, setSavingConfig] = useState(false);
+  const [openEditVisitDialog, setOpenEditVisitDialog] = useState(false);
+  const [editingVisit, setEditingVisit] = useState<any | null>(null);
+  const [editVisitForm, setEditVisitForm] = useState({
+    scheduled_date: "",
+    team_id: "",
+    notes: "",
+  });
+  const [savingEditVisit, setSavingEditVisit] = useState(false);
 
   // Active Context Targets
   const [activeLocation, setActiveLocation] = useState<any | null>(null);
@@ -464,7 +474,7 @@ export default function CleaningLocationsPage() {
   function handleOpenSchedule(loc: any) {
     setActiveLocation(loc);
     const memberSiteIds = (loc.sites || []).map((s: any) => s.id);
-    const today = new Date().toISOString().split("T")[0];
+    const today = getTodayIST();
     const reqTechs = Number(loc.required_technicians ?? 2);
     const durDays = Number(loc.estimated_duration_days ?? 1);
     setScheduleForm({
@@ -476,7 +486,7 @@ export default function CleaningLocationsPage() {
     setOpenScheduleDialog(true);
   }
 
-  // Handle Schedule Coordinated Cleaning Visit
+  // Handle Schedule Coordinated Cleaning Visit — via unified /api/cleaning/schedule
   async function handleScheduleCoordinatedVisit() {
     if (!activeLocation) return;
     if (!scheduleForm.scheduled_date) {
@@ -490,52 +500,98 @@ export default function CleaningLocationsPage() {
     }
 
     try {
-      const { data: userProfile } = await sb.from("profiles").select("org_id").single();
-      const orgId = userProfile?.org_id || "ac763745-aed5-469d-9956-459fb00a337e";
-      const cyclePeriod = scheduleForm.scheduled_date.slice(0, 7);
-
       const durDays = Number(activeLocation.estimated_duration_days ?? 1);
       const estimatedMins = Math.max(60, Math.round(durDays * 480));
 
-      // 1. Insert 1 row in cleaning_visits for the entire location
-      const { data: visit, error: visitErr } = await sb
-        .from("cleaning_visits")
-        .insert({
-          org_id: orgId,
-          site_id: null,
-          cleaning_location_id: activeLocation.id,
-          cycle_period: cyclePeriod,
-          visit_sequence_in_month: 1,
-          target_due_date: scheduleForm.scheduled_date,
-          scheduled_date: scheduleForm.scheduled_date,
-          assigned_team_id: scheduleForm.team_id,
-          status: "published",
-          planner_rationale: scheduleForm.notes || `Coordinated visit for ${activeLocation.name}`,
-          estimated_cleaning_mins: estimatedMins,
-        })
-        .select()
-        .single();
-
-      if (visitErr) throw visitErr;
-
-      // 2. Insert items for each selected installation in cleaning_visit_items
-      const itemsToInsert = scheduleForm.selectedSiteIds.map((sId) => ({
-        cleaning_visit_id: visit.id,
-        site_id: sId,
-        status: "pending",
-      }));
-
-      const { error: itemsErr } = await sb.from("cleaning_visit_items").insert(itemsToInsert);
-      if (itemsErr) throw itemsErr;
+      const res = await fetch("/api/cleaning/schedule", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          cleaningLocationId: activeLocation.id,
+          siteIds: scheduleForm.selectedSiteIds,
+          scheduledDate: scheduleForm.scheduled_date,
+          teamId: scheduleForm.team_id,
+          notes: scheduleForm.notes || `Coordinated visit for ${activeLocation.name}`,
+          scheduleType: "manual",
+          estimatedCleaningMins: estimatedMins,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || data.error) {
+        throw new Error(data.error || "Failed to schedule coordinated visit");
+      }
 
       toast.success(
-        `Scheduled 1 coordinated visit for ${activeLocation.name} covering ${scheduleForm.selectedSiteIds.length} installations!`
+        `Scheduled ${activeLocation.name} (${scheduleForm.selectedSiteIds.length} installations) — synced to Monthly Planner, Technician Route & Client Portal!`
       );
       setOpenScheduleDialog(false);
       loadData();
     } catch (e: any) {
       console.error(e);
       toast.error(e.message || "Failed to schedule coordinated visit");
+    }
+  }
+
+  function handleOpenEditVisit(v: any) {
+    setEditingVisit(v);
+    setEditVisitForm({
+      scheduled_date: (v.scheduled_date || v.target_due_date || "").slice(0, 10),
+      team_id: v.assigned_team_id || teams[0]?.id || "",
+      notes: v.planner_rationale || "",
+    });
+    setOpenEditVisitDialog(true);
+  }
+
+  async function handleSaveEditVisit() {
+    if (!editingVisit || !editVisitForm.scheduled_date) {
+      return toast.error("Scheduled date is required.");
+    }
+    setSavingEditVisit(true);
+    try {
+      const res = await fetch("/api/cleaning/schedule", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          visitId: editingVisit.id,
+          scheduledDate: editVisitForm.scheduled_date,
+          teamId: editVisitForm.team_id || null,
+          notes: editVisitForm.notes,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || data.error) {
+        throw new Error(data.error || "Failed to update scheduled visit");
+      }
+      toast.success("Scheduled cleaning updated across Monthly Planner, Technician Route & Client Portal.");
+      setOpenEditVisitDialog(false);
+      setEditingVisit(null);
+      loadData();
+    } catch (e: any) {
+      toast.error(e.message || "Failed to update scheduled visit");
+    } finally {
+      setSavingEditVisit(false);
+    }
+  }
+
+  async function handleDeleteVisit(v: any) {
+    const label = v.cleaning_locations?.name || "this visit";
+    if (!confirm(`Delete scheduled cleaning for "${label}" on ${v.scheduled_date || v.target_due_date}? This removes it from the Monthly Planner, Technician Routes, and Client Portal.`)) {
+      return;
+    }
+    try {
+      const res = await fetch("/api/cleaning/schedule", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ visitId: v.id }),
+      });
+      const data = await res.json();
+      if (!res.ok || data.error) {
+        throw new Error(data.error || "Failed to delete scheduled visit");
+      }
+      toast.success(`Deleted scheduled cleaning for ${label}.`);
+      loadData();
+    } catch (e: any) {
+      toast.error(e.message || "Failed to delete scheduled visit");
     }
   }
 
@@ -1043,7 +1099,27 @@ export default function CleaningLocationsPage() {
                         )}
                       </div>
 
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {v.status !== "completed" && (
+                          <>
+                            <Button
+                              onClick={() => handleOpenEditVisit(v)}
+                              size="sm"
+                              variant="outline"
+                              className="gap-1.5 text-xs"
+                            >
+                              <Pencil className="h-3.5 w-3.5" /> Edit
+                            </Button>
+                            <Button
+                              onClick={() => handleDeleteVisit(v)}
+                              size="sm"
+                              variant="outline"
+                              className="gap-1.5 text-xs text-destructive hover:bg-destructive/10 border-destructive/30"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" /> Delete
+                            </Button>
+                          </>
+                        )}
                         <Button
                           onClick={() => handleOpenExecution(v)}
                           size="sm"
@@ -1704,6 +1780,62 @@ export default function CleaningLocationsPage() {
             <Button variant="outline" onClick={() => setOpenExecutionDialog(false)}>Cancel</Button>
             <Button onClick={handleSaveExecution} className="bg-primary text-primary-foreground">
               Save Execution Checklist
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Edit Coordinated Visit Dialog */}
+      <Dialog open={openEditVisitDialog} onOpenChange={setOpenEditVisitDialog}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Edit Scheduled Coordinated Visit</DialogTitle>
+            <DialogDescription>
+              Reschedule or reassign {editingVisit?.cleaning_locations?.name || "this group visit"}. Updates sync automatically to the Monthly Planner, Technician Route, and Client Portal.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 py-2 text-xs">
+            <div className="space-y-1.5">
+              <Label>Scheduled Date *</Label>
+              <Input
+                type="date"
+                value={editVisitForm.scheduled_date}
+                onChange={(e) => setEditVisitForm({ ...editVisitForm, scheduled_date: e.target.value })}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label>Assigned Team</Label>
+              <Select
+                value={editVisitForm.team_id}
+                onValueChange={(val) => setEditVisitForm({ ...editVisitForm, team_id: val })}
+              >
+                <SelectTrigger className="h-9 text-xs">
+                  <SelectValue placeholder="Select team" />
+                </SelectTrigger>
+                <SelectContent>
+                  {teams.map((tm) => (
+                    <SelectItem key={tm.id} value={tm.id}>
+                      {tm.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1.5">
+              <Label>Notes</Label>
+              <Textarea
+                value={editVisitForm.notes}
+                onChange={(e) => setEditVisitForm({ ...editVisitForm, notes: e.target.value })}
+                rows={3}
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setOpenEditVisitDialog(false)}>
+              Cancel
+            </Button>
+            <Button onClick={handleSaveEditVisit} disabled={savingEditVisit}>
+              {savingEditVisit ? "Saving..." : "Save Changes"}
             </Button>
           </DialogFooter>
         </DialogContent>

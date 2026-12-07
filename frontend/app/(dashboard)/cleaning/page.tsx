@@ -14,7 +14,7 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DialogT
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "sonner";
-import { Camera, Plus, Calendar, CheckCircle2, AlertCircle, Wrench, Clock, ShieldAlert, Settings } from "lucide-react";
+import { Camera, Plus, Calendar, CheckCircle2, AlertCircle, Wrench, Clock, ShieldAlert, Settings, Pencil, Trash2, Building2 } from "lucide-react";
 import { formatDate } from "@/lib/utils";
 import type { CleaningLog, Site, Profile, SiteCleaningRule } from "@/lib/types";
 import { SiteRuleDialog } from "@/components/cleaning/site-rule-dialog";
@@ -44,8 +44,18 @@ export default function CleaningPage() {
   // Manual Schedule Form
   const [scheduleForm, setScheduleForm] = useState({
     next_date: "",
+    team_id: "",
     schedule_notes: "",
   });
+
+  // Edit Existing Visit Modal
+  const [editVisit, setEditVisit] = useState<any | null>(null);
+  const [editVisitForm, setEditVisitForm] = useState({
+    scheduled_date: "",
+    team_id: "",
+    notes: "",
+  });
+  const [savingEditVisit, setSavingEditVisit] = useState(false);
 
   // Service Request Creation Form
   const [woForm, setWoForm] = useState({
@@ -71,7 +81,7 @@ export default function CleaningPage() {
       sb.from("profiles").select("*").eq("role", "technician").order("full_name"),
       sb.from("technician_teams").select("*").eq("is_active", true).order("name"),
       sb.from("site_cleaning_rules").select("*"),
-      sb.from("cleaning_visits").select("*, sites(name, last_cleaned_on, cleaning_cycle_days), technician_teams(name)").eq("cycle_period", cyclePeriod).order("target_due_date", { ascending: true }),
+      sb.from("cleaning_visits").select("*, sites(name, last_cleaned_on, cleaning_cycle_days), cleaning_locations(id, name), technician_teams(name)").eq("cycle_period", cyclePeriod).order("target_due_date", { ascending: true }),
     ]);
 
     setLogs((lRes.data as any) ?? []);
@@ -122,16 +132,78 @@ export default function CleaningPage() {
       await syncScheduledCleaning(sb, {
         siteId: selectedSite.id,
         scheduledDate: scheduleForm.next_date,
+        teamId: scheduleForm.team_id || teams[0]?.id || null,
         scheduleType: "manual",
         notes: scheduleForm.schedule_notes || "Manually scheduled by Admin",
       });
 
-      toast.success(`Cleaning date manually scheduled for ${selectedSite.name}`);
+      toast.success(`Scheduled ${selectedSite.name} on ${scheduleForm.next_date} (synced to Monthly Planner, Technician Route & Client Portal)`);
       setOpenScheduleDialog(false);
       setSelectedSite(null);
       load();
     } catch (err: any) {
       toast.error(err.message || "Failed to save cleaning schedule");
+    }
+  }
+
+  function openEditVisitDialog(cv: any) {
+    setEditVisit(cv);
+    setEditVisitForm({
+      scheduled_date: (cv.scheduled_date || cv.target_due_date || "").slice(0, 10),
+      team_id: cv.assigned_team_id || teams[0]?.id || "",
+      notes: cv.planner_rationale || "",
+    });
+  }
+
+  async function handleSaveEditVisit() {
+    if (!editVisit || !editVisitForm.scheduled_date) {
+      return toast.error("Scheduled date is required.");
+    }
+    setSavingEditVisit(true);
+    try {
+      const res = await fetch("/api/cleaning/schedule", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          visitId: editVisit.id,
+          scheduledDate: editVisitForm.scheduled_date,
+          teamId: editVisitForm.team_id || null,
+          notes: editVisitForm.notes,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || data.error) {
+        throw new Error(data.error || "Failed to update scheduled visit");
+      }
+      toast.success("Scheduled cleaning updated across Monthly Planner, Technician Route & Client Portal.");
+      setEditVisit(null);
+      load();
+    } catch (err: any) {
+      toast.error(err.message || "Failed to update scheduled visit");
+    } finally {
+      setSavingEditVisit(false);
+    }
+  }
+
+  async function handleDeleteCanonicalVisit(cv: any) {
+    const label = cv.cleaning_locations?.name || cv.sites?.name || "this visit";
+    if (!confirm(`Delete scheduled cleaning for "${label}" on ${cv.scheduled_date || cv.target_due_date}? This removes it from the Monthly Planner, Technician Routes, and Client Portal.`)) {
+      return;
+    }
+    try {
+      const res = await fetch("/api/cleaning/schedule", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ visitId: cv.id }),
+      });
+      const data = await res.json();
+      if (!res.ok || data.error) {
+        throw new Error(data.error || "Failed to delete scheduled visit");
+      }
+      toast.success(`Deleted scheduled cleaning for ${label}.`);
+      load();
+    } catch (err: any) {
+      toast.error(err.message || "Failed to delete scheduled visit");
     }
   }
 
@@ -424,13 +496,14 @@ export default function CleaningPage() {
                     <TableHead className="py-3 px-4">Scheduled Date</TableHead>
                     <TableHead className="py-3 px-4">Assigned Team</TableHead>
                     <TableHead className="py-3 px-4">Status</TableHead>
-                    <TableHead className="py-3 px-6">Planner Rationale</TableHead>
+                    <TableHead className="py-3 px-4">Planner Rationale</TableHead>
+                    <TableHead className="py-3 px-6 text-right">Actions</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {canonicalVisits.map((cv: any) => {
                     const lastCleanedStr = cv.sites?.last_cleaned_on;
-                    const cycleDays = cv.sites?.cleaning_cycle_days || 10;
+                    const cycleDays = cv.sites?.cleaning_cycle_days || 15;
                     let daysOverdue = 0;
                     const today = new Date();
                     today.setHours(0, 0, 0, 0);
@@ -444,7 +517,16 @@ export default function CleaningPage() {
 
                     return (
                       <TableRow key={cv.id} className="hover:bg-muted/30">
-                        <TableCell className="py-3.5 px-6 font-semibold">{cv.sites?.name || cv.site_id}</TableCell>
+                        <TableCell className="py-3.5 px-6 font-semibold">
+                          {cv.cleaning_locations ? (
+                            <span className="inline-flex items-center gap-1.5">
+                              <Building2 className="h-3.5 w-3.5 text-primary shrink-0" />
+                              {cv.cleaning_locations.name}
+                            </span>
+                          ) : (
+                            cv.sites?.name || cv.site_id || "Solar Site"
+                          )}
+                        </TableCell>
                         <TableCell className="py-3.5 px-4 font-mono">
                           {lastCleanedStr ? formatDate(lastCleanedStr) : <span className="text-muted-foreground italic">Never</span>}
                         </TableCell>
@@ -477,15 +559,40 @@ export default function CleaningPage() {
                             {cv.status.replace("_", " ")}
                           </Badge>
                         </TableCell>
-                        <TableCell className="py-3.5 px-6 text-muted-foreground max-w-sm break-words leading-tight" title={cv.planner_rationale || ""}>
+                        <TableCell className="py-3.5 px-4 text-muted-foreground max-w-xs break-words leading-tight" title={cv.planner_rationale || ""}>
                           {cv.planner_rationale || cv.constraint_notes || "—"}
+                        </TableCell>
+                        <TableCell className="py-3.5 px-6 text-right">
+                          {cv.status !== "completed" ? (
+                            <div className="flex items-center justify-end gap-1.5">
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="h-7 px-2 text-xs gap-1"
+                                onClick={() => openEditVisitDialog(cv)}
+                              >
+                                <Pencil className="h-3 w-3" /> Edit
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                className="h-7 px-2 text-xs text-destructive hover:bg-destructive/10"
+                                onClick={() => handleDeleteCanonicalVisit(cv)}
+                                title="Delete scheduled cleaning"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </Button>
+                            </div>
+                          ) : (
+                            <span className="text-[11px] text-muted-foreground">Done</span>
+                          )}
                         </TableCell>
                       </TableRow>
                     );
                   })}
                   {canonicalVisits.length === 0 && (
                     <TableRow>
-                      <TableCell colSpan={9} className="text-center py-10 text-muted-foreground">
+                      <TableCell colSpan={10} className="text-center py-10 text-muted-foreground">
                         No active cycle visits found. Open Monthly Planner to generate schedule.
                       </TableCell>
                     </TableRow>
@@ -598,6 +705,7 @@ export default function CleaningPage() {
                                   setSelectedSite(site);
                                   setScheduleForm({
                                     next_date: site.next_cleaning_date || "",
+                                    team_id: teams[0]?.id || "",
                                     schedule_notes: site.cleaning_schedule_notes || "",
                                   });
                                   setOpenScheduleDialog(true);
@@ -725,6 +833,25 @@ export default function CleaningPage() {
               </div>
 
               <div className="space-y-1.5">
+                <Label>Assigned Cleaning Team</Label>
+                <Select
+                  value={scheduleForm.team_id}
+                  onValueChange={(v) => setScheduleForm({ ...scheduleForm, team_id: v })}
+                >
+                  <SelectTrigger className="h-9 text-xs">
+                    <SelectValue placeholder="Select team" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {teams.map((tm: any) => (
+                      <SelectItem key={tm.id} value={tm.id}>
+                        {tm.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div className="space-y-1.5">
                 <Label>Schedule Notes / Justification</Label>
                 <Textarea
                   value={scheduleForm.schedule_notes}
@@ -737,6 +864,69 @@ export default function CleaningPage() {
           <DialogFooter>
             <Button onClick={handleSaveManualSchedule} variant="default">
               Save Manual Schedule
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Edit Existing Scheduled Cleaning Dialog */}
+      <Dialog open={Boolean(editVisit)} onOpenChange={(o) => !o && setEditVisit(null)}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Edit Scheduled Cleaning</DialogTitle>
+          </DialogHeader>
+          {editVisit && (
+            <div className="space-y-4 text-xs">
+              <div className="p-3 bg-muted/40 rounded-lg border">
+                <div className="font-bold text-sm text-foreground">
+                  {editVisit.cleaning_locations?.name || editVisit.sites?.name || "Solar Site"}
+                </div>
+                <div className="text-muted-foreground mt-0.5">
+                  Updates sync automatically to Monthly Planner, Technician Route, and Client Portal.
+                </div>
+              </div>
+              <div className="space-y-1.5">
+                <Label>Scheduled Date *</Label>
+                <Input
+                  type="date"
+                  value={editVisitForm.scheduled_date}
+                  onChange={(e) => setEditVisitForm({ ...editVisitForm, scheduled_date: e.target.value })}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label>Assigned Team</Label>
+                <Select
+                  value={editVisitForm.team_id}
+                  onValueChange={(v) => setEditVisitForm({ ...editVisitForm, team_id: v })}
+                >
+                  <SelectTrigger className="h-9 text-xs">
+                    <SelectValue placeholder="Select team" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {teams.map((tm: any) => (
+                      <SelectItem key={tm.id} value={tm.id}>
+                        {tm.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1.5">
+                <Label>Notes</Label>
+                <Textarea
+                  value={editVisitForm.notes}
+                  onChange={(e) => setEditVisitForm({ ...editVisitForm, notes: e.target.value })}
+                  rows={3}
+                />
+              </div>
+            </div>
+          )}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setEditVisit(null)}>
+              Cancel
+            </Button>
+            <Button onClick={handleSaveEditVisit} disabled={savingEditVisit}>
+              {savingEditVisit ? "Saving..." : "Save Changes"}
             </Button>
           </DialogFooter>
         </DialogContent>

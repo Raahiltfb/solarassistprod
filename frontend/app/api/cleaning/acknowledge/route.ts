@@ -46,7 +46,7 @@ export async function POST(req: Request) {
           cleaning_schedule_notes: "Schedule acknowledged by Client on " + nowIso.slice(0, 10),
         })
         .eq("id", cleanSiteId)
-        .select("id, next_cleaning_date")
+        .select("id, next_cleaning_date, cleaning_location_id")
         .maybeSingle();
 
       // 2. Try updating work_orders
@@ -57,41 +57,77 @@ export async function POST(req: Request) {
         .select("site_id, scheduled_date")
         .maybeSingle();
 
-      // 3. Try updating cleaning_visits
+      // 3. Try updating cleaning_visits (both site-level and coordinated location-level!)
       const { data: cvData } = await serviceClient
         .from("cleaning_visits")
         .update({ acknowledged_at: nowIso, acknowledged_by: user.id })
         .eq("id", actionId)
-        .select("site_id, scheduled_date")
+        .select("site_id, cleaning_location_id, scheduled_date")
         .maybeSingle();
 
-      // Cross-synchronize matching visit/work_order/site on site and date if found
+      // Cross-synchronize matching visit/work_order/site on site, location group, and date
       const siteId = siteData?.id || woData?.site_id || cvData?.site_id;
+      let locationId = siteData?.cleaning_location_id || cvData?.cleaning_location_id || null;
       const scheduledDate = siteData?.next_cleaning_date || woData?.scheduled_date || cvData?.scheduled_date;
 
-      if (siteId) {
+      if (!locationId && siteId) {
+        const { data: sLookup } = await serviceClient
+          .from("sites")
+          .select("cleaning_location_id")
+          .eq("id", siteId)
+          .maybeSingle();
+        locationId = sLookup?.cleaning_location_id || null;
+      }
+
+      // Collect all site IDs owned by this client that are covered by this schedule (handles consolidated groups like Omya cleanly!)
+      const affectedSiteIds = new Set<string>();
+      if (siteId) affectedSiteIds.add(siteId);
+      if (locationId) {
+        let locSitesQuery = serviceClient
+          .from("sites")
+          .select("id")
+          .eq("cleaning_location_id", locationId);
+        if (profile.role === "client") {
+          locSitesQuery = locSitesQuery.eq("client_id", profile.id);
+        }
+        const { data: locSites } = await locSitesQuery;
+        for (const ls of locSites || []) {
+          affectedSiteIds.add(ls.id);
+        }
+      }
+
+      const siteIdList = Array.from(affectedSiteIds);
+      if (siteIdList.length > 0) {
         await serviceClient
           .from("sites")
           .update({
             cleaning_schedule_acknowledged_at: nowIso,
           })
-          .eq("id", siteId);
+          .in("id", siteIdList);
 
         if (scheduledDate) {
           await Promise.all([
             serviceClient
               .from("work_orders")
               .update({ client_acknowledged_at: nowIso })
-              .eq("site_id", siteId)
+              .in("site_id", siteIdList)
               .eq("scheduled_date", scheduledDate)
               .eq("type", "cleaning"),
             serviceClient
               .from("cleaning_visits")
               .update({ acknowledged_at: nowIso, acknowledged_by: user.id })
-              .eq("site_id", siteId)
+              .in("site_id", siteIdList)
               .eq("scheduled_date", scheduledDate),
           ]);
         }
+      }
+
+      if (locationId && scheduledDate) {
+        await serviceClient
+          .from("cleaning_visits")
+          .update({ acknowledged_at: nowIso, acknowledged_by: user.id })
+          .eq("cleaning_location_id", locationId)
+          .eq("scheduled_date", scheduledDate);
       }
     } else {
       // Completed Cleaning Acknowledgment

@@ -35,6 +35,7 @@ import { Camera, Image as ImageIcon, AlertTriangle, ArrowLeft, Calendar, Info, C
 import type { Site, CleaningLocation } from "@/lib/types";
 import { isValidStateTransition } from "@/lib/cleaning-domain";
 import { enqueueOfflineAction } from "@/lib/offline-sync";
+import { getTodayIST, diffCalendarDays } from "@/lib/cleaning-schedule-sync";
 
 function CleaningFormContent() {
   const sb = createClient();
@@ -115,6 +116,7 @@ function CleaningFormContent() {
   const [teamsMap, setTeamsMap] = useState<Map<string, { id: string; name: string; color: string; members: Array<{ id: string; name: string }> }>>(new Map());
   const [siteTeamMap, setSiteTeamMap] = useState<Map<string, string>>(new Map());
   const [locationTeamMap, setLocationTeamMap] = useState<Map<string, string>>(new Map());
+  const [myScheduledJobs, setMyScheduledJobs] = useState<any[]>([]);
 
   async function loadSites() {
     const [{ data: sitesData }, { data: locsData }] = await Promise.all([
@@ -140,7 +142,41 @@ function CleaningFormContent() {
     loadSites();
     setCurrentTime(new Date().toLocaleString());
 
-    sb.auth.getUser().then(({ data }) => setCurrentUser(data.user));
+    sb.auth.getUser().then(async ({ data }) => {
+      const user = data.user;
+      setCurrentUser(user);
+      if (!user) return;
+
+      const todayStr = getTodayIST();
+      const { data: myTeams } = await sb
+        .from("technician_team_members")
+        .select("team_id")
+        .eq("technician_id", user.id);
+      const myTeamIds = (myTeams || []).map((t: any) => t.team_id).filter(Boolean);
+      const woOr = myTeamIds.length > 0
+        ? `technician_id.eq.${user.id},team_id.in.(${myTeamIds.join(",")})`
+        : `technician_id.eq.${user.id}`;
+
+      const { data: wos } = await sb
+        .from("work_orders")
+        .select("*, sites(id, name, location, cleaning_location_id)")
+        .eq("type", "cleaning")
+        .or(woOr)
+        .in("status", ["scheduled", "en_route", "in_progress"])
+        .order("scheduled_date", { ascending: true });
+
+      const relevant = (wos || [])
+        .filter((w: any) => {
+          if (!w.scheduled_date) return false;
+          const d = diffCalendarDays(w.scheduled_date, todayStr);
+          return d >= 0 && d <= 2;
+        })
+        .map((w: any) => ({
+          ...w,
+          daysUntil: diffCalendarDays(w.scheduled_date, todayStr),
+        }));
+      setMyScheduledJobs(relevant);
+    });
 
     Promise.all([
       sb.from("technician_teams").select("id, name, color_code"),
@@ -678,6 +714,58 @@ function CleaningFormContent() {
         </Card>
       )}
 
+      {myScheduledJobs.length > 0 && (
+        <Card className="border-blue-500/30 bg-blue-50/30 dark:bg-blue-950/15">
+          <CardContent className="p-3.5 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold uppercase tracking-wider text-blue-700 dark:text-blue-400 flex items-center gap-1.5">
+                <Calendar className="h-3.5 w-3.5" />
+                Scheduled Cleanings (Today &amp; Next 2 Days)
+              </span>
+              <span className="text-[11px] font-mono text-muted-foreground">{myScheduledJobs.length} assigned</span>
+            </div>
+            <div className="space-y-2">
+              {myScheduledJobs.map((job) => {
+                const isToday = job.daysUntil === 0;
+                const targetVal = job.sites?.cleaning_location_id
+                  ? `group:${job.sites.cleaning_location_id}`
+                  : job.site_id;
+                return (
+                  <div
+                    key={job.id}
+                    className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-card border text-xs"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-semibold text-foreground truncate">{job.title}</div>
+                      <div className="text-[11px] text-muted-foreground flex items-center gap-1.5 mt-0.5">
+                        <span className={`font-semibold ${isToday ? "text-emerald-600 dark:text-emerald-400" : "text-blue-600 dark:text-blue-400"}`}>
+                          {isToday ? "Today" : job.daysUntil === 1 ? "Tomorrow" : `In ${job.daysUntil} days`}
+                        </span>
+                        <span>•</span>
+                        <span className="font-mono">{job.scheduled_date}</span>
+                      </div>
+                    </div>
+                    {isToday && (
+                      <Button
+                        size="sm"
+                        className="h-7 text-xs shrink-0"
+                        onClick={() => {
+                          setTargetWo(job);
+                          setForm((f) => ({ ...f, site_id: targetVal || "" }));
+                          setOpen(true);
+                        }}
+                      >
+                        Log Now
+                      </Button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogTrigger asChild>
           <Button className="w-full h-12 text-base">
@@ -688,7 +776,7 @@ function CleaningFormContent() {
 
         <DialogContent className="max-h-[90vh] overflow-y-auto">
           {(() => {
-            const todayStr = new Date().toISOString().slice(0, 10);
+            const todayStr = getTodayIST();
             const isFutureJob = targetWo?.scheduled_date && targetWo.scheduled_date > todayStr && targetWo?.status !== "completed";
             const isCompletedJob = targetWo?.status === "completed";
 

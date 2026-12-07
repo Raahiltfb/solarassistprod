@@ -9,6 +9,7 @@ import { toast } from "sonner";
 import { CheckCircle2, AlertTriangle, CalendarCheck } from "lucide-react";
 import { formatDateTime } from "@/lib/utils";
 import { CleaningEvidenceLinks } from "@/components/cleaning-evidence-links";
+import { getTodayIST, diffCalendarDays, isWithinAdvanceWindow } from "@/lib/cleaning-schedule-sync";
 
 export function ClientGlobalPopups({ events }: { events: any[] }) {
   const router = useRouter();
@@ -20,16 +21,18 @@ export function ClientGlobalPopups({ events }: { events: any[] }) {
 
   useEffect(() => {
     setMounted(true);
-    // Filter out events that are pending acknowledgment
+    const todayStr = getTodayIST();
+    // Filter out events that are pending acknowledgment.
+    // Rule: Scheduled cleaning pop-ups ONLY appear starting 2 days in advance (0 <= diffDays <= 2),
+    // immediately if scheduled for today, never if scheduled 3+ days later (e.g. 7 days away),
+    // and stop showing once acknowledged.
     const unacknowledged = events.filter((e) => {
       if (e.actionableStatus !== "pending") return false;
       if (e.actionable === "cleaning_ack") return true;
       if (e.actionable === "cleaning_schedule_ack") {
         const schDateStr = e.actionableContext?.scheduled_date || e.timestamp;
-        const todayStr = new Date().toISOString().slice(0, 10);
         const targetStr = (schDateStr || "").slice(0, 10);
-        // Show popup for any upcoming scheduled cleaning that client has not yet acknowledged
-        return targetStr >= todayStr;
+        return isWithinAdvanceWindow(targetStr, 2, todayStr);
       }
       return false;
     });
@@ -43,12 +46,16 @@ export function ClientGlobalPopups({ events }: { events: any[] }) {
   const currentEvent = pendingEvents[currentIndex];
   const isSchedule = currentEvent.actionable === "cleaning_schedule_ack";
   const schDateStr = currentEvent.actionableContext?.scheduled_date || currentEvent.timestamp;
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = getTodayIST();
   const targetStr = (schDateStr || "").slice(0, 10);
-  const diffDays = Math.round((new Date(targetStr + "T00:00:00").getTime() - new Date(todayStr + "T00:00:00").getTime()) / 86400000);
+  const diffDays = diffCalendarDays(targetStr, todayStr);
 
   const noticeBadgeText = isSchedule
-    ? (diffDays <= 2 ? "Notice: 2 Days in Advance" : `Scheduled for ${targetStr}`)
+    ? diffDays === 0
+      ? "Scheduled Today"
+      : diffDays === 1
+      ? "Scheduled Tomorrow"
+      : "Notice: 2 Days in Advance"
     : "Service Completed";
 
   async function handleAcknowledge() {
@@ -99,11 +106,19 @@ export function ClientGlobalPopups({ events }: { events: any[] }) {
           </div>
           <DialogTitle className="flex items-center gap-2 text-xl font-display">
             {isSchedule ? <CalendarCheck className="h-6 w-6 text-blue-500" /> : <CheckCircle2 className="h-6 w-6 text-emerald-500" />}
-            {isSchedule ? "Solar Panel Cleaning Scheduled" : "Solar Panel Cleaning Completed"}
+            {isSchedule
+              ? diffDays === 0
+                ? "Solar Panel Cleaning Scheduled Today"
+                : diffDays === 1
+                ? "Solar Panel Cleaning Scheduled Tomorrow"
+                : "Solar Panel Cleaning Scheduled"
+              : "Solar Panel Cleaning Completed"}
           </DialogTitle>
           <DialogDescription>
-            {isSchedule 
-              ? "Routine preventive panel washing is scheduled for your site. Power generation remains active during cleaning." 
+            {isSchedule
+              ? diffDays === 0
+                ? "We have scheduled solar panel cleaning at your site today. Power generation remains active during cleaning."
+                : "Routine preventive panel washing is scheduled for your site shortly. Power generation remains active during cleaning."
               : "Your solar modules have been washed and inspected by our certified crew."}
           </DialogDescription>
         </DialogHeader>

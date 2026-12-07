@@ -44,6 +44,7 @@ export default function CleaningPlannerPage() {
 
   const [currentDate, setCurrentDate] = useState<Date>(new Date());
   const [sites, setSites] = useState<Site[]>([]);
+  const [locations, setLocations] = useState<any[]>([]);
   const [rules, setRules] = useState<SiteCleaningRule[]>([]);
   const [teams, setTeams] = useState<TechnicianTeam[]>([]);
   const [plan, setPlan] = useState<CleaningPlan | null>(null);
@@ -78,17 +79,19 @@ export default function CleaningPlannerPage() {
     try {
       const cyclePeriod = `${year}-${String(month).padStart(2, "0")}`;
 
-      const [{ data: s }, { data: r }, { data: t }, { data: wo }, { data: cv }] = await Promise.all([
+      const [{ data: s }, { data: r }, { data: t }, { data: wo }, { data: cv }, { data: locs }] = await Promise.all([
         sb.from("sites").select("*").order("name"),
         sb.from("site_cleaning_rules").select("*"),
         sb.from("technician_teams").select("*, technician_team_members(*, profiles(*))").eq("is_active", true).order("name"),
         sb.from("work_orders").select("*, sites(name)"),
         sb.from("cleaning_visits").select("*, sites(*), technician_teams(*)").eq("cycle_period", cyclePeriod).order("target_due_date", { ascending: true }),
+        sb.from("cleaning_locations").select("*, sites(id, name)").order("name"),
       ]);
 
       const loadedVisits = (cv as CleaningVisit[]) ?? [];
       const loadedTeams = (t as TechnicianTeam[]) ?? [];
       setSites((s as Site[]) ?? []);
+      setLocations((locs as any[]) ?? []);
       setRules((r as SiteCleaningRule[]) ?? []);
       setTeams(loadedTeams);
       setExecutionWos(wo?.filter(w => w.type === "cleaning") ?? []);
@@ -288,116 +291,82 @@ export default function CleaningPlannerPage() {
     }
   }
 
-  // Handle Manual Assignment Modifications
+  // Handle Manual Assignment Modifications — synced atomically across Planner, Visits, Work Orders, Tech Routes & Client Portal
   async function handleUpdateAssignment(assignmentId: string, newTeamId: string, newDateStr: string) {
     const targetAssign = assignments.find((a) => a.id === assignmentId);
     if (!targetAssign) return;
 
-    const siteObj = sites.find((s) => s.id === targetAssign.site_id);
-    const rule = ruleMap.get(targetAssign.site_id);
-
-    const sameDayTeamAssigns = assignments.filter(
-      (a) => a.team_id === newTeamId && a.scheduled_date === newDateStr && a.id !== assignmentId
-    );
-
-    let dayMins = 0;
-    sameDayTeamAssigns.forEach(
-      (a) => (dayMins += (a.estimated_cleaning_mins || 90) + (a.estimated_travel_mins || 0))
-    );
-    dayMins += (targetAssign.estimated_cleaning_mins || 90) + 30;
-
-    const validation = validateAssignmentConstraint(
-      siteObj!,
-      rule,
-      targetAssign.target_date,
-      newDateStr,
-      dayMins,
-      plan?.planning_capacity_mins || 480
-    );
-
-    const { error } = await sb
-      .from("cleaning_plan_assignments")
-      .update({
-        team_id: newTeamId,
-        scheduled_date: newDateStr,
-        constraint_state: validation.state,
-        constraint_notes: validation.notes,
-        scheduler_rationale: `Manually reassigned to ${teams.find((t) => t.id === newTeamId)?.name || "Team"} on ${newDateStr}.`,
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", assignmentId);
-
-    if (error) {
-      toast.error(error.message);
-    } else {
-      toast.success(`Updated visit for ${targetAssign.sites?.name || "Site"}`);
-      loadData();
+    try {
+      const res = await fetch("/api/cleaning/schedule", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          assignmentId,
+          teamId: newTeamId,
+          scheduledDate: newDateStr,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || data.error) {
+        toast.error(data.error || "Failed to update visit");
+      } else {
+        toast.success(`Updated visit for ${targetAssign.sites?.name || "Site"} (synced to planner, crew & client)`);
+        loadData();
+      }
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to update visit");
     }
   }
 
   async function handleRemoveAssignment(assignmentId: string) {
-    const { error } = await sb.from("cleaning_plan_assignments").delete().eq("id", assignmentId);
-    if (error) {
-      toast.error(error.message);
-    } else {
-      toast.success("Visit removed from plan");
-      loadData();
+    try {
+      const res = await fetch("/api/cleaning/schedule", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ assignmentId }),
+      });
+      const data = await res.json();
+      if (!res.ok || data.error) {
+        toast.error(data.error || "Failed to delete visit");
+      } else {
+        toast.success("Scheduled cleaning deleted from planner, technician routes & client schedule");
+        loadData();
+      }
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to delete visit");
     }
   }
 
-  async function handleAddManualAssignment(siteId: string, teamId: string, dateStr: string) {
-    if (!plan) {
-      const siteForOrg = sites.find((s) => s.id === siteId) || sites[0];
-      const targetOrgId = siteForOrg?.org_id || "ac763745-aed5-469d-9956-459fb00a337e";
-      const { data: newPlan, error: pErr } = await sb
-        .from("cleaning_plans")
-        .insert({
-          org_id: targetOrgId,
-          year,
-          month,
-          status: "draft",
-        })
-        .select()
-        .single();
+  async function handleAddManualAssignment(targetId: string, teamId: string, dateStr: string) {
+    const isGroup = targetId.startsWith("group:");
+    const cleaningLocationId = isGroup ? targetId.slice(6) : undefined;
+    const siteId = isGroup ? undefined : targetId;
+    const label = isGroup
+      ? locations.find((l) => l.id === cleaningLocationId)?.name || "Location Group"
+      : sites.find((s) => s.id === siteId)?.name || "Site";
 
-      if (pErr || !newPlan) return toast.error(pErr?.message || "Failed to create plan");
-      setPlan(newPlan as CleaningPlan);
-    }
-
-    const targetPlanId = plan?.id;
-    if (!targetPlanId) return;
-
-    const siteObj = sites.find((s) => s.id === siteId);
-    const rule = ruleMap.get(siteId);
-
-    const validation = validateAssignmentConstraint(
-      siteObj!,
-      rule,
-      dateStr,
-      dateStr,
-      120,
-      plan?.planning_capacity_mins || 480
-    );
-
-    const { error } = await sb.from("cleaning_plan_assignments").insert({
-      plan_id: targetPlanId,
-      site_id: siteId,
-      team_id: teamId,
-      target_date: dateStr,
-      scheduled_date: dateStr,
-      estimated_cleaning_mins: rule?.estimated_cleaning_mins || 90,
-      estimated_travel_mins: 30,
-      estimated_distance_km: 15,
-      constraint_state: validation.state,
-      constraint_notes: validation.notes,
-      scheduler_rationale: `Manually added to ${teams.find((t) => t.id === teamId)?.name || "Team"} on ${dateStr}.`,
-    });
-
-    if (error) {
-      toast.error(error.message);
-    } else {
-      toast.success(`Added cleaning visit for ${siteObj?.name}`);
-      loadData();
+    try {
+      const res = await fetch("/api/cleaning/schedule", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          siteId,
+          cleaningLocationId,
+          teamId,
+          scheduledDate: dateStr,
+          scheduleType: "planner",
+          notes: `Manually scheduled for ${label} on ${dateStr}`,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || data.error) {
+        toast.error(data.error || "Failed to add scheduled visit");
+      } else {
+        toast.success(`Scheduled ${label} on ${dateStr} (added to planner, crew route & client schedule)`);
+        loadData();
+      }
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to add scheduled visit");
     }
   }
 
@@ -734,6 +703,7 @@ export default function CleaningPlannerPage() {
           month={month}
           teams={teams}
           sites={sites}
+          locations={locations}
           rules={rules}
           assignments={assignments}
           serviceRequests={serviceRequests}

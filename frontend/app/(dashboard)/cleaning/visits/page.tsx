@@ -10,10 +10,14 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectTrigger, SelectContent, SelectItem, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import { SubNav } from "@/components/sub-nav";
 import { formatDate } from "@/lib/utils";
 import { CleaningEvidenceLinks } from "@/components/cleaning-evidence-links";
-import { Search, Calendar, Camera, CheckCircle2, Clock, ShieldAlert, ArrowUpRight, MapPin, Building2 } from "lucide-react";
+import { Search, Calendar, Camera, CheckCircle2, Clock, ShieldAlert, ArrowUpRight, MapPin, Building2, Pencil, Trash2 } from "lucide-react";
+import { toast } from "sonner";
 import type { CleaningVisit, CleaningLog, Site, TechnicianTeam } from "@/lib/types";
 
 export default function CleaningVisitsPage() {
@@ -26,6 +30,19 @@ export default function CleaningVisitsPage() {
   const [logs, setLogs] = useState<any[]>([]);
   const [teams, setTeams] = useState<TechnicianTeam[]>([]);
   const [loading, setLoading] = useState(true);
+
+  // Edit Visit Modal
+  const [editVisit, setEditVisit] = useState<any | null>(null);
+  const [editForm, setEditForm] = useState({ scheduled_date: "", team_id: "", notes: "" });
+  const [savingEdit, setSavingEdit] = useState(false);
+
+  // Dynamic cycle period options around current month
+  const periodOptions = [-2, -1, 0, 1, 2].map((offset) => {
+    const d = new Date(now.getFullYear(), now.getMonth() + offset, 1);
+    const value = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+    const label = d.toLocaleString("en-IN", { month: "short", year: "numeric" }) + (offset === 0 ? " (Active)" : "");
+    return { value, label };
+  });
 
   // Filters
   const [search, setSearch] = useState("");
@@ -57,6 +74,67 @@ export default function CleaningVisitsPage() {
   useEffect(() => {
     loadData();
   }, [cyclePeriod]);
+
+  function openEditDialog(cv: any) {
+    setEditVisit(cv);
+    setEditForm({
+      scheduled_date: (cv.scheduled_date || cv.target_due_date || "").slice(0, 10),
+      team_id: cv.assigned_team_id || teams[0]?.id || "",
+      notes: cv.planner_rationale || "",
+    });
+  }
+
+  async function handleSaveEdit() {
+    if (!editVisit || !editForm.scheduled_date) {
+      return toast.error("Scheduled date is required.");
+    }
+    setSavingEdit(true);
+    try {
+      const res = await fetch("/api/cleaning/schedule", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          visitId: editVisit.id,
+          scheduledDate: editForm.scheduled_date,
+          teamId: editForm.team_id || null,
+          notes: editForm.notes,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || data.error) {
+        throw new Error(data.error || "Failed to update scheduled cleaning");
+      }
+      toast.success("Scheduled cleaning updated across Planner, Crew Route & Client Portal.");
+      setEditVisit(null);
+      loadData();
+    } catch (e: any) {
+      toast.error(e.message || "Failed to update scheduled cleaning");
+    } finally {
+      setSavingEdit(false);
+    }
+  }
+
+  async function handleDeleteVisit(cv: any) {
+    const label = cv.cleaning_locations?.name || cv.sites?.name || "this visit";
+    if (!confirm(`Delete scheduled cleaning for "${label}" on ${cv.scheduled_date || cv.target_due_date}? This removes it from the Monthly Planner, Technician Routes, and Client Portal.`)) {
+      return;
+    }
+    try {
+      const res = await fetch("/api/cleaning/schedule", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ visitId: cv.id }),
+      });
+      const data = await res.json();
+      if (!res.ok || data.error) {
+        throw new Error(data.error || "Failed to delete scheduled cleaning");
+      }
+      toast.success(`Deleted scheduled cleaning for ${label}.`);
+      loadData();
+    } catch (e: any) {
+      toast.error(e.message || "Failed to delete scheduled cleaning");
+    }
+  }
 
   const filteredVisits = visits.filter((v) => {
     const siteName = v.cleaning_locations?.name || v.sites?.name || "";
@@ -102,10 +180,11 @@ export default function CleaningVisitsPage() {
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="2026-09">Sept 2026</SelectItem>
-              <SelectItem value="2026-10">Oct 2026 (Active)</SelectItem>
-              <SelectItem value="2026-11">Nov 2026</SelectItem>
-              <SelectItem value="2026-12">Dec 2026</SelectItem>
+              {periodOptions.map((opt) => (
+                <SelectItem key={opt.value} value={opt.value}>
+                  {opt.label}
+                </SelectItem>
+              ))}
             </SelectContent>
           </Select>
 
@@ -225,19 +304,20 @@ export default function CleaningVisitsPage() {
                     <TableHead className="py-3 px-4">Assigned Team</TableHead>
                     <TableHead className="py-3 px-4">Status</TableHead>
                     <TableHead className="py-3 px-4">Overdue Check</TableHead>
-                    <TableHead className="py-3 px-6 text-right">Planner Notes</TableHead>
+                    <TableHead className="py-3 px-4">Planner Notes</TableHead>
+                    <TableHead className="py-3 px-6 text-right">Actions</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {loading ? (
                     <TableRow>
-                      <TableCell colSpan={7} className="text-center py-10 text-muted-foreground">
+                      <TableCell colSpan={8} className="text-center py-10 text-muted-foreground">
                         Loading cycle visits...
                       </TableCell>
                     </TableRow>
                   ) : filteredVisits.length === 0 ? (
                     <TableRow>
-                      <TableCell colSpan={7} className="text-center py-10 text-muted-foreground">
+                      <TableCell colSpan={8} className="text-center py-10 text-muted-foreground">
                         No visits match your filter criteria for {cyclePeriod}.
                       </TableCell>
                     </TableRow>
@@ -324,8 +404,34 @@ export default function CleaningVisitsPage() {
                             )}
                           </TableCell>
 
-                          <TableCell className="py-3.5 px-6 text-right text-xs text-muted-foreground max-w-sm break-words leading-tight">
+                          <TableCell className="py-3.5 px-4 text-xs text-muted-foreground max-w-xs break-words leading-tight">
                             {cv.planner_rationale || "—"}
+                          </TableCell>
+
+                          <TableCell className="py-3.5 px-6 text-right">
+                            {cv.status !== "completed" ? (
+                              <div className="flex items-center justify-end gap-1.5">
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-7 px-2 text-xs gap-1"
+                                  onClick={() => openEditDialog(cv)}
+                                >
+                                  <Pencil className="h-3 w-3" /> Edit
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  className="h-7 px-2 text-xs text-destructive hover:bg-destructive/10"
+                                  onClick={() => handleDeleteVisit(cv)}
+                                  title="Delete scheduled cleaning"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </Button>
+                              </div>
+                            ) : (
+                              <span className="text-[11px] text-muted-foreground">Locked</span>
+                            )}
                           </TableCell>
                         </TableRow>
                       );
@@ -475,6 +581,62 @@ export default function CleaningVisitsPage() {
           </div>
         </TabsContent>
       </Tabs>
+
+      {/* Edit Scheduled Cleaning Dialog */}
+      <Dialog open={Boolean(editVisit)} onOpenChange={(o) => !o && setEditVisit(null)}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Edit Scheduled Cleaning</DialogTitle>
+            <DialogDescription>
+              Reschedule or reassign {editVisit?.cleaning_locations?.name || editVisit?.sites?.name || "this visit"}. Changes sync across the Monthly Planner, Technician Route, and Client Portal.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 py-2 text-xs">
+            <div className="space-y-1.5">
+              <Label>Scheduled Date *</Label>
+              <Input
+                type="date"
+                value={editForm.scheduled_date}
+                onChange={(e) => setEditForm({ ...editForm, scheduled_date: e.target.value })}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label>Assigned Team</Label>
+              <Select
+                value={editForm.team_id}
+                onValueChange={(v) => setEditForm({ ...editForm, team_id: v })}
+              >
+                <SelectTrigger className="h-9 text-xs">
+                  <SelectValue placeholder="Select team" />
+                </SelectTrigger>
+                <SelectContent>
+                  {teams.map((tm) => (
+                    <SelectItem key={tm.id} value={tm.id}>
+                      {tm.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1.5">
+              <Label>Notes</Label>
+              <Textarea
+                value={editForm.notes}
+                onChange={(e) => setEditForm({ ...editForm, notes: e.target.value })}
+                rows={3}
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setEditVisit(null)}>
+              Cancel
+            </Button>
+            <Button onClick={handleSaveEdit} disabled={savingEdit}>
+              {savingEdit ? "Saving..." : "Save Changes"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

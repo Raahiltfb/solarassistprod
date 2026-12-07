@@ -1,5 +1,48 @@
 import { formatDate } from "./utils";
 
+/**
+ * Returns today's calendar date (YYYY-MM-DD) in India Standard Time (Asia/Kolkata).
+ */
+export function getTodayIST(referenceDate: Date = new Date()): string {
+  try {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Kolkata",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(referenceDate);
+  } catch {
+    return referenceDate.toISOString().slice(0, 10);
+  }
+}
+
+/**
+ * Exact calendar day difference: targetDateStr - baseDateStr (in days).
+ * 0 = today, 1 = tomorrow, 2 = in 2 days, -1 = yesterday, 7 = 7 days later.
+ */
+export function diffCalendarDays(targetDateStr: string, baseDateStr: string = getTodayIST()): number {
+  const t = targetDateStr.slice(0, 10);
+  const b = baseDateStr.slice(0, 10);
+  const tMs = Date.parse(`${t}T00:00:00Z`);
+  const bMs = Date.parse(`${b}T00:00:00Z`);
+  if (Number.isNaN(tMs) || Number.isNaN(bMs)) return NaN;
+  return Math.round((tMs - bMs) / 86400000);
+}
+
+/**
+ * Returns true iff scheduledDateStr is today or within `maxAdvanceDays` (default 2) days in advance.
+ * Cleanings scheduled 3+ days away (e.g. 7 days later) return false.
+ */
+export function isWithinAdvanceWindow(
+  scheduledDateStr: string | null | undefined,
+  maxAdvanceDays = 2,
+  todayStr: string = getTodayIST()
+): boolean {
+  if (!scheduledDateStr) return false;
+  const diff = diffCalendarDays(scheduledDateStr, todayStr);
+  return Number.isFinite(diff) && diff >= 0 && diff <= maxAdvanceDays;
+}
+
 export interface SiteCleaningResolution {
   siteId: string;
   siteName: string;
@@ -43,17 +86,20 @@ export function resolveSiteCleaning(
     todayStr?: string;
   }
 ): SiteCleaningResolution {
-  const todayStr = options?.todayStr || new Date().toISOString().slice(0, 10);
+  const todayStr = options?.todayStr || getTodayIST();
   const cycleDays = site.cleaning_cycle_days || 30;
 
-  // 1. Check cleaning_visits for this site
+  // 1. Check cleaning_visits for this site (including coordinated location-level visits)
   const futureVisits = (options?.visits || [])
     .filter(
       (v) =>
-        v.site_id === site.id &&
+        (v.site_id === site.id ||
+          (v.cleaning_location_id &&
+            (site as any).cleaning_location_id &&
+            v.cleaning_location_id === (site as any).cleaning_location_id)) &&
         v.scheduled_date &&
         v.scheduled_date >= todayStr &&
-        ["published", "scheduled", "planned", "approved"].includes(v.status)
+        ["published", "scheduled", "planned", "approved", "en_route", "in_progress"].includes(v.status)
     )
     .sort((a, b) => new Date(a.scheduled_date).getTime() - new Date(b.scheduled_date).getTime());
 
@@ -100,10 +146,8 @@ export function resolveSiteCleaning(
   let isWithin2Days = false;
 
   if (scheduledDate) {
-    const targetDate = new Date(scheduledDate.slice(0, 10) + "T00:00:00");
-    const todayDate = new Date(todayStr + "T00:00:00");
-    daysUntil = Math.round((targetDate.getTime() - todayDate.getTime()) / 86400000);
-    isWithin2Days = daysUntil >= 0 && daysUntil <= 2;
+    daysUntil = diffCalendarDays(scheduledDate, todayStr);
+    isWithin2Days = Number.isFinite(daysUntil) && daysUntil >= 0 && daysUntil <= 2;
   }
 
   // Calculate projected date from routine interval if not scheduled
@@ -161,6 +205,8 @@ export async function syncScheduledCleaning(
   supabase: any,
   {
     siteId,
+    cleaningLocationId = null,
+    siteIds,
     scheduledDate,
     scheduleType = "manual",
     notes = "",
@@ -168,7 +214,9 @@ export async function syncScheduledCleaning(
     technicianId = null,
     userId = null,
   }: {
-    siteId: string;
+    siteId?: string;
+    cleaningLocationId?: string | null;
+    siteIds?: string[];
     scheduledDate: string;
     scheduleType?: "manual" | "approved" | "planner" | "work_order";
     notes?: string;
@@ -177,7 +225,36 @@ export async function syncScheduledCleaning(
     userId?: string | null;
   }
 ) {
-  // 1. Fetch Site Record
+  // When invoked from the browser, delegate to the unified server API so RLS never blocks
+  // syncing across cleaning_plans, cleaning_plan_assignments, cleaning_visits, work_orders,
+  // daily_routes, route_stops, and sites.
+  if (typeof window !== "undefined") {
+    const res = await fetch("/api/cleaning/schedule", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        siteId,
+        cleaningLocationId,
+        siteIds,
+        scheduledDate,
+        scheduleType,
+        notes,
+        teamId,
+        technicianId,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok || data.error) {
+      throw new Error(data.error || "Failed to save scheduled cleaning");
+    }
+    return data;
+  }
+
+  // Server-side fallback (if called directly from a server module with a service client)
+  if (!siteId) {
+    throw new Error("siteId is required for server-side syncScheduledCleaning");
+  }
+
   const { data: site, error: siteFetchErr } = await supabase
     .from("sites")
     .select("id, name, org_id, cleaning_cycle_days")

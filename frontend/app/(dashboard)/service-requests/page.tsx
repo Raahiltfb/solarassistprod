@@ -238,6 +238,41 @@ function ServiceRequestsContent() {
         data: { user },
       } = await sb.auth.getUser();
 
+      // Route cleaning service requests with a scheduled date through the unified schedule API
+      // so they automatically appear in Monthly Planner, Technician Today's Work, and Client Portal
+      if (createForm.type === "cleaning" && createForm.scheduled_date) {
+        const schedRes = await fetch("/api/cleaning/schedule", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            siteId: selectedSite.id,
+            scheduledDate: createForm.scheduled_date,
+            technicianId: techId,
+            notes: createForm.description.trim() || createForm.title.trim(),
+            scheduleType: "work_order",
+            estimatedCleaningMins: createForm.estimated_duration_mins || 90,
+          }),
+        });
+        const schedData = await schedRes.json();
+        if (!schedRes.ok || schedData.error) {
+          return toast.error(schedData.error || "Failed to schedule cleaning service request");
+        }
+        toast.success("Cleaning scheduled & synced to Monthly Planner, Technician Route, and Client Portal");
+        setCreateOpen(false);
+        setCreateForm({
+          site_id: "",
+          type: "maintenance",
+          title: "",
+          description: "",
+          scheduled_date: "",
+          estimated_duration_mins: 60,
+          technician_id: "unassigned",
+          ticket_id: "none",
+        });
+        if (currentProfile) await loadAllData(currentProfile);
+        return;
+      }
+
       const { error } = await sb.from("work_orders").insert({
         org_id: selectedSite.org_id,
         site_id: selectedSite.id,
