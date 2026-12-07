@@ -54,7 +54,7 @@ export async function POST(req: NextRequest) {
 
     const body = await req.json();
     const name = (body.name || "").trim();
-    const baseAddress = (body.base_address || "Operating Base").trim();
+    const baseAddress = typeof body.base_address === "string" && body.base_address.trim() ? body.base_address.trim() : null;
     const colorCode = body.color_code || "#3b82f6";
     const orgId = userProfile.org_id || "ac763745-aed5-469d-9956-459fb00a337e";
     const technicianIds: string[] = Array.isArray(body.technician_ids) ? body.technician_ids : [];

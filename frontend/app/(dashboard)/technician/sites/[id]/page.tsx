@@ -118,7 +118,7 @@ export default async function TechnicianSiteDetailPage({
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div>
               <div className="text-xs text-muted-foreground uppercase font-semibold tracking-wider mb-1">
-                Technician Field Hub
+                Field Site Workspace
               </div>
               <CardTitle className="text-2xl font-bold">{site.name}</CardTitle>
               <p className="text-sm text-muted-foreground flex items-center gap-1 mt-1">

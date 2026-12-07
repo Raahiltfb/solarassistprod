@@ -350,7 +350,7 @@ export default function CleaningTeamsPage() {
                     </CardHeader>
                     <CardContent className="pt-4 space-y-4 text-xs">
                       <div className="flex items-center justify-between text-muted-foreground">
-                        <span className="text-[11px] font-mono">{team.base_address || "Operating Base"}</span>
+                        <span className="text-[11px] font-medium">Field Cleaning Crew</span>
                         <Badge variant="outline" className="text-[10px] uppercase font-mono">
                           {members.length} Members
                         </Badge>
@@ -446,7 +446,6 @@ export default function CleaningTeamsPage() {
                     <TableHead className="py-3 px-6">Name</TableHead>
                     <TableHead className="py-3 px-4">Username</TableHead>
                     <TableHead className="py-3 px-4">Assigned Team</TableHead>
-                    <TableHead className="py-3 px-4">Base Location</TableHead>
                     <TableHead className="py-3 px-4">Status</TableHead>
                     <TableHead className="py-3 px-6 text-right">Actions</TableHead>
                   </TableRow>
@@ -478,9 +477,6 @@ export default function CleaningTeamsPage() {
                             </Badge>
                           )}
                         </TableCell>
-                        <TableCell className="py-3.5 px-4 text-muted-foreground">
-                          {tech.base_address || "Mumbai Field Hub"}
-                        </TableCell>
                         <TableCell className="py-3.5 px-4">
                           <Badge variant="success" className="text-[10px]">
                             Active
@@ -502,7 +498,7 @@ export default function CleaningTeamsPage() {
                   })}
                   {technicians.length === 0 && (
                     <TableRow>
-                      <TableCell colSpan={6} className="text-center py-10 text-muted-foreground">
+                      <TableCell colSpan={5} className="text-center py-10 text-muted-foreground">
                         No technicians registered yet. Click &quot;Add Technician&quot; to onboard your field crew.
                       </TableCell>
                     </TableRow>
@@ -585,17 +581,9 @@ export default function CleaningTeamsPage() {
             <div className="space-y-1.5">
               <Label>Team Name <span className="text-red-500">*</span></Label>
               <Input
-                placeholder="e.g. MMR North Crew or Team Alpha"
+                placeholder="e.g. Team Alpha"
                 value={teamForm.name}
                 onChange={(e) => setTeamForm({ ...teamForm, name: e.target.value })}
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label>Base Hub / Address</Label>
-              <Input
-                placeholder="e.g. Malad West Hub, Mumbai"
-                value={teamForm.base_address}
-                onChange={(e) => setTeamForm({ ...teamForm, base_address: e.target.value })}
               />
             </div>
             <div className="space-y-1.5">

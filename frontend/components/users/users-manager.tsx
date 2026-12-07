@@ -128,7 +128,6 @@ export function UsersManager({
     full_name: "",
     username: "",
     password: "SolarAssist@1234",
-    base_address: "Mumbai Field Hub",
     team_id: "",
     site_ids: [] as string[],
   });
@@ -235,7 +234,6 @@ export function UsersManager({
       full_name: "",
       username: "",
       password: "SolarAssist@1234",
-      base_address: "Mumbai Field Hub",
       team_id: "",
       site_ids: [],
     });
@@ -271,7 +269,6 @@ export function UsersManager({
           full_name: createForm.full_name.trim(),
           username: createForm.username.trim(),
           password: createForm.password.trim() || "SolarAssist@1234",
-          base_address: createForm.base_address.trim(),
           team_id: createForm.team_id || null,
           site_ids: createForm.site_ids,
         }),
@@ -607,8 +604,7 @@ export function UsersManager({
                           )
                         ) : u.role === "technician" ? (
                           <span>
-                            {techTeam ? `Team: ${techTeam.name}` : "All Field Routes"}
-                            {u.base_address ? ` · ${u.base_address}` : ""}
+                            {techTeam ? `Team: ${techTeam.name}` : "All Assigned Sites"}
                           </span>
                         ) : (
                           <span>Full Organisation Access</span>
@@ -784,17 +780,7 @@ export function UsersManager({
 
             {/* Technician-specific fields */}
             {createForm.role === "technician" && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-lg border bg-muted/20">
-                <div className="space-y-1.5">
-                  <Label className="text-xs font-semibold">Base Location / Hub</Label>
-                  <Input
-                    value={createForm.base_address}
-                    onChange={(e) =>
-                      setCreateForm((prev) => ({ ...prev, base_address: e.target.value }))
-                    }
-                    placeholder="e.g. Panvel / Thane Hub"
-                  />
-                </div>
+              <div className="p-3 rounded-lg border bg-muted/20">
                 <div className="space-y-1.5">
                   <Label className="text-xs font-semibold">Assign Cleaning Team (Optional)</Label>
                   <Select

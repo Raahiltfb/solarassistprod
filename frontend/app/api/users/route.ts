@@ -99,7 +99,7 @@ export async function POST(req: NextRequest) {
     const fullName = (body.full_name || "").trim();
     const username = sanitizeUsername(body.username || "");
     const password = (body.password || "").trim() || "SolarAssist@1234";
-    const baseAddress = (body.base_address || "Mumbai Field Hub").trim();
+    const baseAddress = typeof body.base_address === "string" && body.base_address.trim() ? body.base_address.trim() : null;
     const siteIds: string[] = Array.isArray(body.site_ids)
       ? body.site_ids.filter((id: any) => typeof id === "string" && id.trim().length > 0)
       : [];

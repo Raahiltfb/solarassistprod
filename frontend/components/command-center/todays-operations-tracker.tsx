@@ -118,8 +118,7 @@ export function TodaysOperationsTracker({
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {dailyRoutes.map((route) => {
-              const techName = route.profiles?.full_name || "Technician (Test)";
-              const baseLoc = route.profiles?.base_address || "Mumbai Metropolitan Region";
+              const techName = route.profiles?.full_name || "Technician";
               const stops = route.route_stops || [];
               const totalStops = stops.length;
 

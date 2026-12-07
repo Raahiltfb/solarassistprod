@@ -78,7 +78,7 @@ export async function POST(req: NextRequest) {
     const rawUsername = (body.username || "").trim().toLowerCase().replace(/[^a-z0-9._-]/g, "");
     const phone = (body.phone || "").trim();
     const password = (body.password || "").trim() || "SolarAssist@1234";
-    const baseAddress = (body.base_address || "Mumbai Field Hub").trim();
+    const baseAddress = typeof body.base_address === "string" && body.base_address.trim() ? body.base_address.trim() : null;
     const orgId = userProfile.org_id || "ac763745-aed5-469d-9956-459fb00a337e";
 
     if (!fullName || fullName.length < 2) {
