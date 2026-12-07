@@ -1,36 +1,55 @@
-import { createClient } from "@/lib/supabase/server";
-import { Card, CardContent } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { ROLE_LABELS } from "@/lib/permissions";
+import { createClient, createServiceClient } from "@/lib/supabase/server";
+import { redirect } from "next/navigation";
 import { SubNav } from "@/components/sub-nav";
+import { UsersManager } from "@/components/users/users-manager";
+
+export const dynamic = "force-dynamic";
 
 export default async function UsersPage() {
   const sb = await createClient();
-  const { data: users } = await sb.from("profiles").select("*").order("created_at", { ascending: false });
+  const {
+    data: { user },
+  } = await sb.auth.getUser();
+
+  if (!user) {
+    redirect("/login");
+  }
+
+  const service = createServiceClient();
+  const [usersRes, sitesRes, locsRes, teamsRes, membersRes] = await Promise.all([
+    service
+      .from("profiles")
+      .select("id, org_id, username, full_name, role, base_address, created_at")
+      .order("created_at", { ascending: false }),
+    service
+      .from("sites")
+      .select("id, name, location, service_tier, client_id, cleaning_location_id, capacity_kwp")
+      .order("name"),
+    service
+      .from("cleaning_locations")
+      .select("id, name, address")
+      .order("name"),
+    service
+      .from("technician_teams")
+      .select("id, name, color_code")
+      .eq("is_active", true)
+      .order("name"),
+    service
+      .from("technician_team_members")
+      .select("team_id, technician_id"),
+  ]);
 
   return (
-    <div className="space-y-6" data-testid="users-page">
+    <div className="space-y-6 pb-10" data-testid="users-page">
       <SubNav hub="configuration" />
-      <div>
-        <h1 className="text-3xl font-display font-semibold">Users</h1>
-        <p className="text-sm text-muted-foreground mt-1">People with access to your organisation.</p>
-      </div>
-      <Card><CardContent className="p-0">
-        <Table>
-          <TableHeader><TableRow><TableHead>Name</TableHead><TableHead>Username</TableHead><TableHead>Role</TableHead><TableHead>Joined</TableHead></TableRow></TableHeader>
-          <TableBody>
-            {(users ?? []).map((u) => (
-              <TableRow key={u.id}>
-                <TableCell className="font-medium">{u.full_name || "—"}</TableCell>
-                <TableCell className="text-sm font-mono text-muted-foreground">{u.username || "—"}</TableCell>
-                <TableCell><Badge variant="secondary">{ROLE_LABELS[u.role as keyof typeof ROLE_LABELS] ?? u.role}</Badge></TableCell>
-                <TableCell className="text-xs text-muted-foreground">{new Date(u.created_at).toLocaleDateString()}</TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      </CardContent></Card>
+      <UsersManager
+        initialUsers={usersRes.data ?? []}
+        initialSites={sitesRes.data ?? []}
+        initialLocations={locsRes.data ?? []}
+        initialTeams={teamsRes.data ?? []}
+        initialTeamMembers={membersRes.data ?? []}
+        currentUserId={user.id}
+      />
     </div>
   );
 }

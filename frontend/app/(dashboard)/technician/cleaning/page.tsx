@@ -59,6 +59,11 @@ function CleaningFormContent() {
     damagePhoto: "",
   });
 
+  // Multi-day cleaning progress (auto-enabled when a Location Group has estimated_duration_days > 1)
+  const [dayNumber, setDayNumber] = useState<number>(1);
+  const [isCycleComplete, setIsCycleComplete] = useState<boolean>(true);
+  const [loggedDaysInCurrentCycle, setLoggedDaysInCurrentCycle] = useState<number>(0);
+
   const [currentTime, setCurrentTime] = useState<string>("");
   const [submitting, setSubmitting] = useState(false);
 
@@ -282,11 +287,21 @@ function CleaningFormContent() {
       return toast.error("Selected site or group has no installations configured");
     }
 
+    const groupTotalDays = selectedGroup
+      ? Math.ceil(Number(selectedGroup.estimated_duration_days ?? 1))
+      : 1;
+    const isMultiDay = groupTotalDays > 1;
+    const effectiveCycleComplete = isMultiDay ? isCycleComplete : true;
+    const effectiveDayNum = isMultiDay ? Math.max(1, dayNumber) : null;
+
     const groupRemark = selectedGroup ? ` [Group: ${selectedGroup.name}]` : "";
+    const multiDayRemark = isMultiDay
+      ? ` [Day ${effectiveDayNum}/${groupTotalDays} — ${effectiveCycleComplete ? "Completed" : "In Progress"}]`
+      : "";
     const gpsRemark = gpsLocation
       ? ` [GPS: ${gpsLocation.latitude.toFixed(5)}, ${gpsLocation.longitude.toFixed(5)} (±${Math.round(gpsLocation.accuracy)}m)]`
       : "";
-    const metaSuffix = `${groupRemark}${gpsRemark}`;
+    const metaSuffix = `${groupRemark}${multiDayRemark}${gpsRemark}`;
     const finalRemarks = form.remarks ? `${form.remarks}${metaSuffix}` : metaSuffix.trim();
     const targetSiteIds = targetSites.map((s) => s.id);
     const targetSiteCycles: Record<string, number> = {};
@@ -338,6 +353,9 @@ function CleaningFormContent() {
           performed_at: completedAtIso,
           next_due_on: nextDue,
           remarks: finalRemarks,
+          day_number: effectiveDayNum,
+          total_days: isMultiDay ? groupTotalDays : null,
+          is_cycle_complete: effectiveCycleComplete,
           safety_photo_url: form.safety,
           before_photo_url: form.before,
           after_photo_url: form.after,
@@ -380,29 +398,32 @@ function CleaningFormContent() {
         return;
       }
 
-      // Group sites by next_due_on so we minimize update queries
-      const sitesByNextDue = new Map<string, string[]>();
-      for (const site of targetSites) {
-        const nextDue = new Date(Date.now() + (site.cleaning_cycle_days || 15) * 86400_000)
-          .toISOString()
-          .slice(0, 10);
-        const list = sitesByNextDue.get(nextDue) || [];
-        list.push(site.id);
-        sitesByNextDue.set(nextDue, list);
-      }
+      // Only advance last_cleaned_on & mark visits completed when the full cycle is completed.
+      // For intermediate days of multi-day sites (e.g. Day 1..5 of 6), keep visits in_progress and preserve last_cleaned_on.
+      if (effectiveCycleComplete) {
+        const sitesByNextDue = new Map<string, string[]>();
+        for (const site of targetSites) {
+          const nextDue = new Date(Date.now() + (site.cleaning_cycle_days || 15) * 86400_000)
+            .toISOString()
+            .slice(0, 10);
+          const list = sitesByNextDue.get(nextDue) || [];
+          list.push(site.id);
+          sitesByNextDue.set(nextDue, list);
+        }
 
-      await Promise.all(
-        Array.from(sitesByNextDue.entries()).map(([nextDue, ids]) =>
-          sb
-            .from("sites")
-            .update({
-              last_cleaned_on: todayDate,
-              next_cleaning_date: nextDue,
-              cleaning_schedule_type: "suggested",
-            })
-            .in("id", ids)
-        )
-      );
+        await Promise.all(
+          Array.from(sitesByNextDue.entries()).map(([nextDue, ids]) =>
+            sb
+              .from("sites")
+              .update({
+                last_cleaned_on: todayDate,
+                next_cleaning_date: nextDue,
+                cleaning_schedule_type: "suggested",
+              })
+              .in("id", ids)
+          )
+        );
+      }
 
       // Sync coordinated cleaning_visits (if logging a group)
       if (selectedGroupId) {
@@ -414,21 +435,31 @@ function CleaningFormContent() {
           .order("target_due_date", { ascending: false });
 
         for (const cv of coordVisits || []) {
-          await sb
-            .from("cleaning_visit_items")
-            .update({
-              status: "completed",
-              completed_at: completedAtIso,
-            })
-            .eq("cleaning_visit_id", cv.id);
+          if (effectiveCycleComplete) {
+            await sb
+              .from("cleaning_visit_items")
+              .update({
+                status: "completed",
+                completed_at: completedAtIso,
+              })
+              .eq("cleaning_visit_id", cv.id);
 
-          if (isValidStateTransition(cv.status, "completed")) {
+            if (isValidStateTransition(cv.status, "completed")) {
+              await sb
+                .from("cleaning_visits")
+                .update({
+                  status: "completed",
+                  execution_log_id: insertedLogs[0].id,
+                  completed_at: completedAtIso,
+                  updated_at: completedAtIso,
+                })
+                .eq("id", cv.id);
+            }
+          } else if (cv.status !== "in_progress" && isValidStateTransition(cv.status, "in_progress")) {
             await sb
               .from("cleaning_visits")
               .update({
-                status: "completed",
-                execution_log_id: insertedLogs[0].id,
-                completed_at: completedAtIso,
+                status: "in_progress",
                 updated_at: completedAtIso,
               })
               .eq("id", cv.id);
@@ -436,7 +467,7 @@ function CleaningFormContent() {
         }
       }
 
-      // Sync canonical per-site cleaning_visits records to completed
+      // Sync canonical per-site cleaning_visits records
       const logBySiteId = new Map(insertedLogs.map((l: any) => [l.site_id, l.id]));
       const { data: activeVisits } = await sb
         .from("cleaning_visits")
@@ -446,21 +477,31 @@ function CleaningFormContent() {
         .order("target_due_date", { ascending: false });
 
       for (const activeVisit of activeVisits || []) {
-        if (isValidStateTransition(activeVisit.status, "completed")) {
+        if (effectiveCycleComplete) {
+          if (isValidStateTransition(activeVisit.status, "completed")) {
+            await sb
+              .from("cleaning_visits")
+              .update({
+                status: "completed",
+                execution_log_id: logBySiteId.get(activeVisit.site_id) || insertedLogs[0].id,
+                completed_at: completedAtIso,
+                updated_at: completedAtIso,
+              })
+              .eq("id", activeVisit.id);
+          }
+        } else if (activeVisit.status !== "in_progress" && isValidStateTransition(activeVisit.status, "in_progress")) {
           await sb
             .from("cleaning_visits")
             .update({
-              status: "completed",
-              execution_log_id: logBySiteId.get(activeVisit.site_id) || insertedLogs[0].id,
-              completed_at: completedAtIso,
+              status: "in_progress",
               updated_at: completedAtIso,
             })
             .eq("id", activeVisit.id);
         }
       }
 
-      // If originated from a Work Order, mark the work order completed
-      if (queryWoId) {
+      // If originated from a Work Order, mark completed only when cycle is complete
+      if (queryWoId && effectiveCycleComplete) {
         await sb
           .from("work_orders")
           .update({
@@ -474,8 +515,10 @@ function CleaningFormContent() {
       }
 
       toast.success(
-        selectedGroup
-          ? `Cleaning logged for ${selectedGroup.name} (${targetSites.length} sites)`
+        isMultiDay && !effectiveCycleComplete
+          ? `Day ${effectiveDayNum} of ${groupTotalDays} photo proof saved for ${selectedGroup?.name || "site"} (Cycle In Progress)`
+          : selectedGroup
+          ? `Cleaning completed for ${selectedGroup.name} (${targetSites.length} sites)`
           : "Cleaning logged successfully"
       );
 
@@ -536,6 +579,47 @@ function CleaningFormContent() {
       selectedGroupOption: currentGroup,
     };
   }, [sites, locations, form.site_id]);
+
+  const selectedGroupTotalDays = selectedGroupOption
+    ? Math.ceil(Number(selectedGroupOption.location.estimated_duration_days ?? 1))
+    : 1;
+  const isMultiDaySelected = selectedGroupTotalDays > 1;
+
+  // Auto-detect current day number in an active multi-day cleaning cycle
+  useEffect(() => {
+    if (!selectedGroupOption || selectedGroupTotalDays <= 1) {
+      setDayNumber(1);
+      setIsCycleComplete(true);
+      setLoggedDaysInCurrentCycle(0);
+      return;
+    }
+
+    const sampleSiteId = selectedGroupOption.memberSites[0]?.id;
+    if (!sampleSiteId) return;
+
+    const cutoffIso = new Date(Date.now() - 21 * 86400_000).toISOString();
+    sb.from("cleaning_logs")
+      .select("performed_at, is_cycle_complete, day_number")
+      .eq("site_id", sampleSiteId)
+      .gte("performed_at", cutoffIso)
+      .order("performed_at", { ascending: false })
+      .limit(20)
+      .then(({ data }) => {
+        // Count consecutive in-progress daily logs since the last completed cycle
+        let inProgressCount = 0;
+        for (const row of data ?? []) {
+          if (row.is_cycle_complete === false) {
+            inProgressCount++;
+          } else {
+            break;
+          }
+        }
+        const nextDay = Math.min(selectedGroupTotalDays, inProgressCount + 1);
+        setLoggedDaysInCurrentCycle(inProgressCount);
+        setDayNumber(nextDay);
+        setIsCycleComplete(nextDay >= selectedGroupTotalDays);
+      });
+  }, [selectedGroupOption?.location.id, selectedGroupTotalDays]);
 
   const activeTeamId = (() => {
     if (targetWo?.team_id) return targetWo.team_id;
@@ -893,8 +977,76 @@ function CleaningFormContent() {
                       </p>
                     )}
                     <p className="text-[11px] text-muted-foreground">
-                      Submitting this form will log cleaning across all {selectedGroupOption.memberSites.length} sites in this group.
+                      {isMultiDaySelected
+                        ? `Daily photo proof is recorded across all ${selectedGroupOption.memberSites.length} sites. The cycle stays In Progress until Final Day is submitted.`
+                        : `Submitting this form will log cleaning across all ${selectedGroupOption.memberSites.length} sites in this group.`}
                     </p>
+                  </div>
+                </div>
+              )}
+
+              {isMultiDaySelected && selectedGroupOption && (
+                <div className="p-3 rounded-lg border border-amber-500/35 bg-amber-500/10 space-y-2.5 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-amber-900 dark:text-amber-200">
+                      Multi-Day Cleaning Progress ({selectedGroupTotalDays}-Day Cycle)
+                    </span>
+                    {loggedDaysInCurrentCycle > 0 && (
+                      <span className="text-[11px] font-mono text-amber-800 dark:text-amber-300">
+                        {loggedDaysInCurrentCycle} {loggedDaysInCurrentCycle === 1 ? "day" : "days"} logged so far
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {Array.from({ length: selectedGroupTotalDays }, (_, idx) => idx + 1).map((d) => (
+                      <button
+                        key={d}
+                        type="button"
+                        onClick={() => {
+                          setDayNumber(d);
+                          setIsCycleComplete(d >= selectedGroupTotalDays);
+                        }}
+                        className={`px-2.5 py-1 rounded-md text-xs font-semibold border transition-colors ${
+                          dayNumber === d
+                            ? "bg-primary text-primary-foreground border-primary"
+                            : "bg-background text-foreground hover:bg-muted"
+                        }`}
+                      >
+                        Day {d}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setIsCycleComplete(false)}
+                      className={`p-2 rounded-md border text-left transition-colors ${
+                        !isCycleComplete
+                          ? "bg-amber-600 text-white border-amber-600 font-semibold"
+                          : "bg-background text-foreground hover:bg-muted"
+                      }`}
+                    >
+                      <div className="text-xs">Daily Progress Only</div>
+                      <div className={`text-[10px] ${!isCycleComplete ? "text-amber-100" : "text-muted-foreground"}`}>
+                        Keep cycle In Progress
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsCycleComplete(true)}
+                      className={`p-2 rounded-md border text-left transition-colors ${
+                        isCycleComplete
+                          ? "bg-emerald-600 text-white border-emerald-600 font-semibold"
+                          : "bg-background text-foreground hover:bg-muted"
+                      }`}
+                    >
+                      <div className="text-xs">Final Day — Complete</div>
+                      <div className={`text-[10px] ${isCycleComplete ? "text-emerald-100" : "text-muted-foreground"}`}>
+                        Close &amp; update next due date
+                      </div>
+                    </button>
                   </div>
                 </div>
               )}
