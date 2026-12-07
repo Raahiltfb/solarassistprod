@@ -17,6 +17,20 @@ export function getTodayIST(referenceDate: Date = new Date()): string {
 }
 
 /**
+ * Converts an ISO timestamp or YYYY-MM-DD date string to its calendar date (YYYY-MM-DD) in IST.
+ */
+export function toDateIST(value: string | null | undefined): string {
+  if (!value) return "";
+  // Plain YYYY-MM-DD date string — treat as already a calendar date
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value.trim())) {
+    return value.trim();
+  }
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return value.slice(0, 10);
+  return getTodayIST(d);
+}
+
+/**
  * Exact calendar day difference: targetDateStr - baseDateStr (in days).
  * 0 = today, 1 = tomorrow, 2 = in 2 days, -1 = yesterday, 7 = 7 days later.
  */

@@ -55,6 +55,7 @@ import {
   Filter,
 } from "lucide-react";
 import { formatDateTime } from "@/lib/utils";
+import { getTodayIST, diffCalendarDays } from "@/lib/cleaning-schedule-sync";
 import type {
   WorkOrder,
   WorkOrderType,
@@ -170,13 +171,63 @@ function ServiceRequestsContent() {
         sb.from("technician_team_members").select("team_id").eq("technician_id", prof.id),
       ]);
 
-    const filteredWoData = woData ? woData.filter((wo: any) => prof.role === 'technician' ? true : wo.type !== 'cleaning') : [];
-    
+    const teamIds = myTeamsData?.map((t: any) => t.team_id).filter(Boolean) || [];
+    let filteredWoData: any[] = woData ? woData.filter((wo: any) => prof.role === "technician" ? true : wo.type !== "cleaning") : [];
+
+    // For technicians, ALSO merge any canonical cleaning_visits assigned to them or their team
+    // so "Assigned Tasks" and "My Work" (/technician/route) ALWAYS display the exact same jobs!
+    if (prof.role === "technician") {
+      const todayIST = getTodayIST();
+      const visitOr = teamIds.length > 0
+        ? `assigned_technician_id.eq.${prof.id},assigned_team_id.in.(${teamIds.join(",")})`
+        : `assigned_technician_id.eq.${prof.id}`;
+      const { data: assignedVisits } = await sb
+        .from("cleaning_visits")
+        .select("*, sites(id, name, location, client_id, org_id), cleaning_locations(id, name, address), cleaning_visit_items(site_id, sites(id, name, location, client_id, org_id))")
+        .or(visitOr)
+        .gte("scheduled_date", todayIST)
+        .in("status", ["published", "planned", "approved", "en_route", "in_progress"])
+        .order("scheduled_date", { ascending: true });
+
+      const existingKeys = new Set(
+        filteredWoData
+          .filter((w) => w.type === "cleaning" && w.scheduled_date)
+          .map((w) => `${w.site_id}:${String(w.scheduled_date).slice(0, 10)}`)
+      );
+
+      for (const v of assignedVisits || []) {
+        const schDate = (v.scheduled_date || "").slice(0, 10);
+        const firstItemSite = v.cleaning_visit_items?.[0]?.sites || null;
+        const refSite = v.sites || firstItemSite;
+        const refSiteId = v.site_id || firstItemSite?.id || null;
+        if (refSiteId && existingKeys.has(`${refSiteId}:${schDate}`)) continue;
+        if (refSiteId) existingKeys.add(`${refSiteId}:${schDate}`);
+
+        filteredWoData.push({
+          id: v.id,
+          org_id: v.org_id,
+          site_id: refSiteId,
+          team_id: v.assigned_team_id,
+          technician_id: v.assigned_technician_id || prof.id,
+          title: v.cleaning_locations
+            ? `Coordinated Cleaning: ${v.cleaning_locations.name} (${v.cleaning_visit_items?.length || 0} sites)`
+            : `Module Cleaning: ${refSite?.name || "Solar Site"}`,
+          description: v.planner_rationale || "Scheduled module cleaning visit.",
+          type: "cleaning",
+          status: v.status === "in_progress" ? "in_progress" : v.status === "en_route" ? "en_route" : "scheduled",
+          scheduled_date: schDate,
+          estimated_duration_mins: v.estimated_cleaning_mins || 90,
+          created_at: v.created_at,
+          sites: refSite || { name: v.cleaning_locations?.name || "Location Group", location: v.cleaning_locations?.address || "Site" },
+        });
+      }
+    }
+
     setWorkOrders(filteredWoData);
     setSites((siteData as Site[]) ?? []);
     setTechnicians((techData as Profile[]) ?? []);
     setTickets((ticketData as Ticket[]) ?? []);
-    setMyTeamIds(myTeamsData?.map((t: any) => t.team_id) || []);
+    setMyTeamIds(teamIds);
   }
 
   async function handleCreateWorkOrder() {
@@ -321,7 +372,7 @@ function ServiceRequestsContent() {
     }
   }
 
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = getTodayIST();
 
   const filteredWorkOrders = workOrders.filter((wo) => {
     if (statusFilter !== "all" && wo.status !== statusFilter) return false;
@@ -397,13 +448,12 @@ function ServiceRequestsContent() {
       });
 
     const upcomingJobs = myJobs
-      .filter(
-        (wo) =>
-          wo.scheduled_date &&
-          wo.scheduled_date > todayStr &&
-          !["completed", "cancelled"].includes(wo.status)
-      )
-      .sort((a, b) => getPriorityRank(a) - getPriorityRank(b));
+      .filter((wo) => {
+        if (!wo.scheduled_date || ["completed", "cancelled"].includes(wo.status)) return false;
+        const d = diffCalendarDays(wo.scheduled_date, todayStr);
+        return d >= 1 && d <= 2;
+      })
+      .sort((a, b) => a.scheduled_date.localeCompare(b.scheduled_date));
 
     const completedJobs = myJobs.filter((wo) => wo.status === "completed");
 

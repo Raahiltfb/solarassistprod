@@ -4,7 +4,7 @@
  * Completely strips out raw OEM error codes, string/MPPT metadata, internal SLAs, and technician phone numbers.
  * Reflects Phase 6 Telemetry Verification lifecycle transparently.
  */
-import { getTodayIST, isWithinAdvanceWindow, diffCalendarDays } from "./cleaning-schedule-sync";
+import { getTodayIST, toDateIST, isWithinAdvanceWindow, diffCalendarDays } from "./cleaning-schedule-sync";
 
 export interface ClientInverterStatus {
   badgeText: string;
@@ -447,8 +447,10 @@ export function sanitizeServiceEvents(
         desc = `Technician visit at ${siteName} completed and full generation recovery confirmed by post-repair telemetry.`;
       }
 
-      // Check if client needs to acknowledge completed cleaning
-      const isPendingAck = isCleaning && !wo.client_acknowledged_at;
+      // Completed cleaning popup ONLY applies if completed TODAY (IST); past cleanings stay in history only
+      const completedDateIST = toDateIST(wo.completed_at || wo.scheduled_date || wo.created_at);
+      const isCompletedToday = completedDateIST === todayDateStr;
+      const isPendingAck = isCleaning && isCompletedToday && !wo.client_acknowledged_at && !hasReadReceipt("work_order", wo.id);
 
       events.push({
         id: `wo-${wo.id}`,
@@ -512,7 +514,9 @@ export function sanitizeServiceEvents(
     if (scheduledCleaningCovered.has(key) || (locId && scheduledCleaningCovered.has(`loc:${locId}-${schDate}`))) continue;
 
     if (v.status === "completed") {
-      const isPendingAck = !v.acknowledged_at;
+      const completedDateIST = toDateIST(v.completed_at || schDate);
+      const isCompletedToday = completedDateIST === todayDateStr;
+      const isPendingAck = isCompletedToday && !v.acknowledged_at && !hasReadReceipt("cleaning_visit", v.id);
       events.push({
         id: `visit-cmp-${v.id}`,
         type: "technician_visit",
@@ -552,6 +556,8 @@ export function sanitizeServiceEvents(
   }
 
   // 4. Cleaning Logs (Historical & Completed Cleanings)
+  // Deduplicate same-day completed cleaning pop-ups for multi-site groups owned/approved by one login
+  const completedLogPopupCovered = new Set<string>();
   for (const cl of cleaningLogs) {
     const siteName = cl.sites?.name || "your site";
     const clLocId = cl.sites?.cleaning_location_id || siteById.get(cl.site_id)?.cleaning_location_id || null;
@@ -561,10 +567,22 @@ export function sanitizeServiceEvents(
     if (cl.damage_observed) {
       desc += ` Roof & panel condition note: ${cl.damage_type || 'minor surface observation recorded'}.`;
     }
+    const performedDateIST = toDateIST(cl.performed_at);
+    const isCompletedToday = performedDateIST === todayDateStr;
+
+    const popupGroupKey = clLocId ? `loc:${clLocId}:${performedDateIST}` : `site:${cl.site_id}:${performedDateIST}`;
+    const alreadyCoveredForPopup = completedLogPopupCovered.has(popupGroupKey);
+
     const isCompletedAck =
       noticeMode === "resident_info"
         ? hasReadReceipt("cleaning_log", cl.id)
         : Boolean(cl.client_acknowledged_at || cl.client_acknowledged || hasReadReceipt("cleaning_log", cl.id));
+
+    // Only make TODAY's unacknowledged cleanings actionable for a pop-up; past cleanings stay in history only!
+    const isActionablePopup = isCompletedToday && !alreadyCoveredForPopup;
+    if (isActionablePopup) {
+      completedLogPopupCovered.add(popupGroupKey);
+    }
 
     events.push({
       id: `cln-${cl.id}`,
@@ -577,14 +595,14 @@ export function sanitizeServiceEvents(
       after_photo_url: cl.after_photo_url || null,
       damage_photo_url: (cl.damage_observed || cl.damage_photo_url) ? (cl.damage_photo_url || null) : null,
       photos: photos.length > 0 ? photos : undefined,
-      actionable: "cleaning_ack",
-      actionableId: cl.id,
-      actionableStatus: isCompletedAck ? "completed" : "pending",
+      actionable: isActionablePopup ? "cleaning_ack" : undefined,
+      actionableId: isActionablePopup ? cl.id : undefined,
+      actionableStatus: isActionablePopup ? (isCompletedAck ? "completed" : "pending") : undefined,
       actionableContext: {
         damage_observed: cl.damage_observed,
         damage_type: cl.damage_type,
         remarks: cl.remarks,
-        site_name: siteName,
+        site_name: clLocId && societyName && sites.length > 1 ? societyName : siteName,
         entityType: "cleaning_log",
         noticeMode,
         societyName,

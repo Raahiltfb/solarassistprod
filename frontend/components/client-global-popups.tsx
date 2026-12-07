@@ -9,41 +9,53 @@ import { toast } from "sonner";
 import { CheckCircle2, AlertTriangle, CalendarCheck } from "lucide-react";
 import { formatDateTime } from "@/lib/utils";
 import { CleaningEvidenceLinks } from "@/components/cleaning-evidence-links";
-import { getTodayIST, diffCalendarDays, isWithinAdvanceWindow } from "@/lib/cleaning-schedule-sync";
+import { getTodayIST, toDateIST, diffCalendarDays, isWithinAdvanceWindow } from "@/lib/cleaning-schedule-sync";
 
 export function ClientGlobalPopups({ events }: { events: any[] }) {
   const router = useRouter();
   const sb = createClient();
   const [pendingEvents, setPendingEvents] = useState<any[]>([]);
-  const [currentIndex, setCurrentIndex] = useState(0);
+  const [dismissedKeys, setDismissedKeys] = useState<Set<string>>(new Set());
+  const [closedForSession, setClosedForSession] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [mounted, setMounted] = useState(false);
 
   useEffect(() => {
     setMounted(true);
     const todayStr = getTodayIST();
-    // Filter out events that are pending acknowledgment.
-    // Rule: Scheduled cleaning pop-ups ONLY appear starting 2 days in advance (0 <= diffDays <= 2),
-    // immediately if scheduled for today, never if scheduled 3+ days later (e.g. 7 days away),
-    // and stop showing once acknowledged.
-    const unacknowledged = events.filter((e) => {
-      if (e.actionableStatus !== "pending") return false;
-      if (e.actionable === "cleaning_ack") return true;
-      if (e.actionable === "cleaning_schedule_ack") {
-        const schDateStr = e.actionableContext?.scheduled_date || e.timestamp;
-        const targetStr = (schDateStr || "").slice(0, 10);
-        return isWithinAdvanceWindow(targetStr, 2, todayStr);
-      }
-      return false;
-    });
+    // Rules:
+    // 1. Scheduled cleaning pop-ups ONLY appear 0..2 days in advance (today, tomorrow, or 2 days prior),
+    //    NEVER for 3+ days out (e.g. 7 days later), and stop showing once acknowledged/approved.
+    // 2. Completed cleaning pop-ups ONLY appear if completed TODAY (IST); past historical cleanings
+    //    never pop up (they remain viewable in the Cleaning History / Field Work & Evidence section).
+    const unacknowledged = events
+      .filter((e) => {
+        if (e.actionableStatus !== "pending") return false;
+        const key = `${e.actionable}:${e.actionableId}`;
+        if (dismissedKeys.has(key)) return false;
+        if (e.actionable === "cleaning_ack") {
+          return toDateIST(e.timestamp) === todayStr;
+        }
+        if (e.actionable === "cleaning_schedule_ack") {
+          const schDateStr = e.actionableContext?.scheduled_date || e.timestamp;
+          const targetStr = (schDateStr || "").slice(0, 10);
+          return isWithinAdvanceWindow(targetStr, 2, todayStr);
+        }
+        return false;
+      })
+      // Show scheduled cleaning notices first, then today's completed cleanings
+      .sort((a, b) => {
+        if (a.actionable === b.actionable) return 0;
+        return a.actionable === "cleaning_schedule_ack" ? -1 : 1;
+      });
     setPendingEvents(unacknowledged);
-  }, [events]);
+  }, [events, dismissedKeys]);
 
-  if (!mounted || pendingEvents.length === 0 || currentIndex >= pendingEvents.length) {
+  if (!mounted || closedForSession || pendingEvents.length === 0) {
     return null;
   }
 
-  const currentEvent = pendingEvents[currentIndex];
+  const currentEvent = pendingEvents[0];
   const isSchedule = currentEvent.actionable === "cleaning_schedule_ack";
   const noticeMode: "society_approval" | "resident_info" | "owner_ack" =
     currentEvent.actionableContext?.noticeMode || "owner_ack";
@@ -99,9 +111,14 @@ export function ClientGlobalPopups({ events }: { events: any[] }) {
           : "Completed cleaning visit acknowledged"
       );
       
-      // Remove current acknowledged event from pending list immediately so popup disappears
-      const nextPending = pendingEvents.filter((_, idx) => idx !== currentIndex);
-      setPendingEvents(nextPending);
+      // Mark dismissed immediately so popup disappears cleanly and never flashes back during refresh
+      const dismissedKey = `${currentEvent.actionable}:${currentEvent.actionableId}`;
+      setDismissedKeys((prev) => {
+        const next = new Set(prev);
+        next.add(dismissedKey);
+        return next;
+      });
+      setPendingEvents((prev) => prev.filter((ev) => `${ev.actionable}:${ev.actionableId}` !== dismissedKey));
       router.refresh();
     } catch (e: any) {
       console.error("Acknowledge error:", e);
@@ -112,17 +129,17 @@ export function ClientGlobalPopups({ events }: { events: any[] }) {
   }
 
   return (
-    <Dialog open={true} onOpenChange={() => {}}>
+    <Dialog open={true} onOpenChange={(open) => { if (!open) setClosedForSession(true); }}>
       <DialogContent className="max-w-md bg-card border shadow-2xl">
         <DialogHeader>
-          <div className="flex items-center justify-between mb-1">
+          <div className="flex items-center justify-between gap-2 mb-1 pr-6">
             <span className={`text-[11px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full ${
               isSchedule ? "bg-blue-500/10 text-blue-600 dark:text-blue-400" : "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
             }`}>
               {noticeBadgeText}
             </span>
             <span className="text-xs text-muted-foreground font-mono">
-              Solar Assist Care
+              {pendingEvents.length > 1 ? `1 of ${pendingEvents.length}` : "Solar Assist Care"}
             </span>
           </div>
           <DialogTitle className="flex items-center gap-2 text-xl font-display">
