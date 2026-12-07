@@ -261,7 +261,7 @@ export async function runScopedStagingSeed(isDryRun = false) {
     SEED_IDS.users.super,
     "super@solarassist.dev",
     "Solar@12345",
-    "Sam Superadmin (Test)",
+    "Solar Assist Super Admin (Test)",
     "super_admin",
     null
   );

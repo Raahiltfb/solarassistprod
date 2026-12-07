@@ -62,7 +62,7 @@ Creates 2 orgs, 5 sites, 20 inverters with 48h hourly telemetry, alerts, tickets
 
 | Role       | Username (Login) | Name / Entity                             | Password          |
 | ---------- | ---------------- | ----------------------------------------- | ----------------- |
-| Super Admin| `superadmin`     | Sam Superadmin                            | SolarAssist@1234  |
+| Super Admin| `superadmin`     | Solar Assist Super Admin                  | SolarAssist@1234  |
 | EPC Admin  | `admin`          | Solar Assist Admin                        | SolarAssist@1234  |
 | Technician | `faisal`         | Faisal Sorathiya                          | SolarAssist@1234  |
 | Technician | `sandesh`        | Sandesh Tambe                             | SolarAssist@1234  |
