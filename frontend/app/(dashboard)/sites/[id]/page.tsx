@@ -14,6 +14,8 @@ import { getInverterStatus } from "@/lib/status-utils";
 import { expectedDailyGeneration } from "@/lib/integrations/solcast";
 import { SiteCleaningConfigButton } from "@/components/sites/site-cleaning-config-button";
 import { CleaningEvidenceLinks } from "@/components/cleaning-evidence-links";
+import { CleaningLogCrewInfo, CleaningLogGpsLink } from "@/components/cleaning/cleaning-log-meta";
+import { resolveCleaningLogCrew, type TeamWithMembers } from "@/lib/cleaning-log-helpers";
 
 export default async function SiteDetailPage({
   params,
@@ -30,14 +32,23 @@ export default async function SiteDetailPage({
   const { data: site } = await sb.from("sites").select("*").eq("id", id).single();
   if (!site) notFound();
 
+  const { data: { user } } = await sb.auth.getUser();
+  const { data: currentProfile } = user
+    ? await sb.from("profiles").select("role").eq("id", user.id).maybeSingle()
+    : { data: null };
+  const isAdmin = currentProfile?.role === "super_admin" || currentProfile?.role === "epc_admin";
+
   // Parallel data fetching for site detail aggregates & related collections
-  const [invRes, alertsRes, cleaningRes, ticketsRes, ruleRes, canonicalVisitsRes] = await Promise.all([
+  const [invRes, alertsRes, cleaningRes, ticketsRes, ruleRes, canonicalVisitsRes, teamsRes] = await Promise.all([
     sb.from("inverters").select("*").eq("site_id", id).order("oem_device_id"),
     sb.from("alerts").select("*").eq("site_id", id).order("triggered_at", { ascending: false }),
-    sb.from("cleaning_logs").select("*").eq("site_id", id).order("performed_at", { ascending: false }).limit(20),
+    sb.from("cleaning_logs").select("*, profiles!cleaning_logs_performed_by_fkey(id, full_name)").eq("site_id", id).order("performed_at", { ascending: false }).limit(20),
     sb.from("tickets").select("*").eq("site_id", id).order("created_at", { ascending: false }),
     sb.from("site_cleaning_rules").select("*").eq("site_id", id).maybeSingle(),
-    sb.from("cleaning_visits").select("*, technician_teams(name)").eq("site_id", id).order("target_due_date", { ascending: false }).limit(20),
+    sb.from("cleaning_visits").select("*, technician_teams(id, name, color_code)").eq("site_id", id).order("target_due_date", { ascending: false }).limit(20),
+    isAdmin
+      ? sb.from("technician_teams").select("*, technician_team_members(technician_id, profiles(id, full_name))").order("name")
+      : Promise.resolve({ data: [] }),
   ]);
 
   const inverters = invRes.data ?? [];
@@ -46,6 +57,7 @@ export default async function SiteDetailPage({
   const tickets = ticketsRes.data ?? [];
   const rule = ruleRes.data ?? null;
   const canonicalVisits = canonicalVisitsRes.data ?? [];
+  const allTeams = (teamsRes.data ?? []) as TeamWithMembers[];
 
   const inverterIds = inverters.map((i) => i.id);
 
@@ -399,32 +411,51 @@ export default async function SiteDetailPage({
                 <TableHeader>
                   <TableRow>
                     <TableHead>Performed At</TableHead>
+                    {isAdmin && <TableHead>Team &amp; Technicians</TableHead>}
+                    {isAdmin && <TableHead>GPS Verification</TableHead>}
                     <TableHead>Remarks</TableHead>
                     <TableHead className="text-right">Evidence Records</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {cleaning.map((c) => (
-                    <TableRow key={c.id}>
-                      <TableCell>{formatDate(c.performed_at)}</TableCell>
-                      <TableCell className="text-sm">{c.remarks ?? "—"}</TableCell>
-                      <TableCell className="text-right">
-                        <CleaningEvidenceLinks
-                          safetyPhotoUrl={c.safety_photo_url}
-                          beforePhotoUrl={c.before_photo_url}
-                          afterPhotoUrl={c.after_photo_url}
-                          damagePhotoUrl={c.damage_photo_url}
-                          damageObserved={c.damage_observed}
-                          damageType={c.damage_type}
-                          remarks={c.remarks}
-                          className="justify-end"
-                        />
-                      </TableCell>
-                    </TableRow>
-                  ))}
+                  {cleaning.map((c) => {
+                    const crew = isAdmin ? resolveCleaningLogCrew(c, canonicalVisits, allTeams) : null;
+                    return (
+                      <TableRow key={c.id}>
+                        <TableCell>{formatDate(c.performed_at)}</TableCell>
+                        {isAdmin && crew && (
+                          <TableCell>
+                            <CleaningLogCrewInfo crew={crew} compact />
+                          </TableCell>
+                        )}
+                        {isAdmin && (
+                          <TableCell>
+                            <CleaningLogGpsLink
+                              latitude={c.latitude}
+                              longitude={c.longitude}
+                              gpsAccuracy={c.gps_accuracy}
+                            />
+                          </TableCell>
+                        )}
+                        <TableCell className="text-sm">{c.remarks ?? "—"}</TableCell>
+                        <TableCell className="text-right">
+                          <CleaningEvidenceLinks
+                            safetyPhotoUrl={c.safety_photo_url}
+                            beforePhotoUrl={c.before_photo_url}
+                            afterPhotoUrl={c.after_photo_url}
+                            damagePhotoUrl={c.damage_photo_url}
+                            damageObserved={c.damage_observed}
+                            damageType={c.damage_type}
+                            remarks={c.remarks}
+                            className="justify-end"
+                          />
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
                   {cleaning.length === 0 && (
                     <TableRow>
-                      <TableCell colSpan={3} className="text-center py-6 text-muted-foreground">
+                      <TableCell colSpan={isAdmin ? 5 : 3} className="text-center py-6 text-muted-foreground">
                         No execution logs recorded yet.
                       </TableCell>
                     </TableRow>

@@ -281,6 +281,7 @@ export interface CleaningLog {
   id: string;
   site_id: string;
   work_order_id?: string | null;
+  cleaning_visit_id?: string | null;
   performed_by: string | null;
   performed_at: string;
   next_due_on: string | null;
@@ -291,6 +292,10 @@ export interface CleaningLog {
   damage_observed: boolean;
   damage_type: string | null;
   damage_photo_url: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  gps_accuracy?: number | null;
+  geo_tagged_at?: string | null;
   client_acknowledged_at?: string | null;
   client_acknowledged_damage?: boolean | null;
 }

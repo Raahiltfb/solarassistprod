@@ -19,6 +19,13 @@ import { CleaningEvidenceLinks } from "@/components/cleaning-evidence-links";
 import { Search, Calendar, Camera, CheckCircle2, Clock, ShieldAlert, ArrowUpRight, MapPin, Building2, Pencil, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import type { CleaningVisit, CleaningLog, Site, TechnicianTeam } from "@/lib/types";
+import {
+  CleaningLogCrewInfo,
+  CleaningLogGpsLink,
+  resolveCleaningLogCrew,
+  type TeamWithMembers,
+  type VisitTeamRef,
+} from "@/components/cleaning/cleaning-log-meta";
 
 export default function CleaningVisitsPage() {
   const sb = createClient();
@@ -29,7 +36,11 @@ export default function CleaningVisitsPage() {
   const [visits, setVisits] = useState<any[]>([]);
   const [logs, setLogs] = useState<any[]>([]);
   const [teams, setTeams] = useState<TechnicianTeam[]>([]);
+  const [allTeams, setAllTeams] = useState<TeamWithMembers[]>([]);
+  const [logVisits, setLogVisits] = useState<VisitTeamRef[]>([]);
+  const [userRole, setUserRole] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const isAdmin = userRole === "super_admin" || userRole === "epc_admin";
 
   // Edit Visit Modal
   const [editVisit, setEditVisit] = useState<any | null>(null);
@@ -51,7 +62,9 @@ export default function CleaningVisitsPage() {
 
   async function loadData() {
     setLoading(true);
-    const [{ data: vData }, { data: lData }, { data: tData }] = await Promise.all([
+    const { data: { user } } = await sb.auth.getUser();
+    const [profRes, { data: vData }, { data: lData }, { data: tData }, { data: lvData }] = await Promise.all([
+      user ? sb.from("profiles").select("role").eq("id", user.id).maybeSingle() : Promise.resolve({ data: null }),
       sb
         .from("cleaning_visits")
         .select("*, sites(id, name, location, cleaning_cycle_days, last_cleaned_on), cleaning_locations(id, name, address), technician_teams(id, name, color_code), cleaning_visit_items(id, status)")
@@ -59,15 +72,20 @@ export default function CleaningVisitsPage() {
         .order("target_due_date", { ascending: true }),
       sb
         .from("cleaning_logs")
-        .select("*, sites(id, name, location), profiles(full_name)")
+        .select("*, sites(id, name, location), profiles!cleaning_logs_performed_by_fkey(id, full_name)")
         .order("performed_at", { ascending: false })
         .limit(50),
-      sb.from("technician_teams").select("*").eq("is_active", true).order("name"),
+      sb.from("technician_teams").select("*, technician_team_members(technician_id, profiles(id, full_name))").order("name"),
+      sb.from("cleaning_visits").select("id, execution_log_id, assigned_team_id, technician_teams(id, name, color_code)").not("execution_log_id", "is", null),
     ]);
 
+    const fetchedTeams = (tData as any[]) ?? [];
+    setUserRole(profRes.data?.role ?? null);
     setVisits(vData ?? []);
     setLogs(lData ?? []);
-    setTeams((tData as TechnicianTeam[]) ?? []);
+    setAllTeams(fetchedTeams as TeamWithMembers[]);
+    setTeams(fetchedTeams.filter((t) => t.is_active) as TechnicianTeam[]);
+    setLogVisits((lvData as VisitTeamRef[]) ?? []);
     setLoading(false);
   }
 
@@ -447,6 +465,7 @@ export default function CleaningVisitsPage() {
         <TabsContent value="evidence" className="space-y-4">
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
             {logs.map((log: any) => {
+              const crew = isAdmin ? resolveCleaningLogCrew(log, [...logVisits, ...visits], allTeams) : null;
               return (
                 <Card key={log.id} className="border shadow-sm overflow-hidden flex flex-col justify-between">
                   <div>
@@ -476,6 +495,19 @@ export default function CleaningVisitsPage() {
                         showPreviewGrid
                         className="border p-2 rounded-lg bg-muted/10 justify-center"
                       />
+
+                      {isAdmin && crew && (
+                        <div className="space-y-1.5 rounded-lg border bg-muted/20 p-2.5">
+                          <CleaningLogCrewInfo crew={crew} compact />
+                          <div className="pt-1 border-t border-border/50">
+                            <CleaningLogGpsLink
+                              latitude={log.latitude}
+                              longitude={log.longitude}
+                              gpsAccuracy={log.gps_accuracy}
+                            />
+                          </div>
+                        </div>
+                      )}
 
                       {log.remarks && (
                         <div className="text-xs text-muted-foreground bg-muted/30 p-2.5 rounded-lg border">

@@ -24,13 +24,23 @@ import { CleaningEvidenceLinks } from "@/components/cleaning-evidence-links";
 import { CleaningPhotoUploader } from "@/components/cleaning-photo-uploader";
 import { serializePhotoUrls } from "@/lib/photo-evidence";
 import { syncScheduledCleaning } from "@/lib/cleaning-schedule-sync";
+import {
+  CleaningLogCrewInfo,
+  CleaningLogGpsLink,
+  resolveCleaningLogCrew,
+  type TeamWithMembers,
+  type VisitTeamRef,
+} from "@/components/cleaning/cleaning-log-meta";
 
 export default function CleaningPage() {
-  const [logs, setLogs] = useState<(CleaningLog & { sites?: { name: string; cleaning_cycle_days: number; last_cleaned_on: string | null } })[]>([]);
+  const [logs, setLogs] = useState<(CleaningLog & { sites?: { name: string; cleaning_cycle_days: number; last_cleaned_on: string | null }; profiles?: { id: string; full_name: string | null } | null })[]>([]);
   const [sites, setSites] = useState<Site[]>([]);
   const [rules, setRules] = useState<SiteCleaningRule[]>([]);
   const [technicians, setTechnicians] = useState<Profile[]>([]);
   const [teams, setTeams] = useState<any[]>([]);
+  const [allTeams, setAllTeams] = useState<TeamWithMembers[]>([]);
+  const [logVisits, setLogVisits] = useState<VisitTeamRef[]>([]);
+  const [userRole, setUserRole] = useState<string | null>(null);
   const [canonicalVisits, setCanonicalVisits] = useState<any[]>([]);
   const [openLogDialog, setOpenLogDialog] = useState(false);
   const [openScheduleDialog, setOpenScheduleDialog] = useState(false);
@@ -81,26 +91,34 @@ export default function CleaningPage() {
   });
 
   const sb = createClient();
+  const isAdmin = userRole === "super_admin" || userRole === "epc_admin";
 
   async function load() {
     const now = new Date();
     const cyclePeriod = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
 
-    const [lRes, sRes, tRes, teamsRes, rRes, cvRes] = await Promise.all([
-      sb.from("cleaning_logs").select("*, sites(name, cleaning_cycle_days, last_cleaned_on)").order("performed_at", { ascending: false }),
+    const { data: { user } } = await sb.auth.getUser();
+    const [profRes, lRes, sRes, tRes, teamsRes, rRes, cvRes, lvRes] = await Promise.all([
+      user ? sb.from("profiles").select("role").eq("id", user.id).maybeSingle() : Promise.resolve({ data: null }),
+      sb.from("cleaning_logs").select("*, sites(name, cleaning_cycle_days, last_cleaned_on), profiles!cleaning_logs_performed_by_fkey(id, full_name)").order("performed_at", { ascending: false }),
       sb.from("sites").select("*").order("name"),
       sb.from("profiles").select("*").eq("role", "technician").order("full_name"),
-      sb.from("technician_teams").select("*").eq("is_active", true).order("name"),
+      sb.from("technician_teams").select("*, technician_team_members(technician_id, profiles(id, full_name))").order("name"),
       sb.from("site_cleaning_rules").select("*"),
       sb.from("cleaning_visits").select("*, sites(name, last_cleaned_on, cleaning_cycle_days), cleaning_locations(id, name), technician_teams(name)").eq("cycle_period", cyclePeriod).order("target_due_date", { ascending: true }),
+      sb.from("cleaning_visits").select("id, execution_log_id, assigned_team_id, technician_teams(id, name, color_code)").not("execution_log_id", "is", null),
     ]);
 
+    const fetchedTeams = (teamsRes.data as TeamWithMembers[]) ?? [];
+    setUserRole(profRes.data?.role ?? null);
     setLogs((lRes.data as any) ?? []);
     setSites((sRes.data as Site[]) ?? []);
     setTechnicians((tRes.data as Profile[]) ?? []);
-    setTeams((teamsRes.data as any) ?? []);
+    setAllTeams(fetchedTeams);
+    setTeams(fetchedTeams.filter((t: any) => t.is_active));
     setRules((rRes.data as SiteCleaningRule[]) ?? []);
     setCanonicalVisits(cvRes.data ?? []);
+    setLogVisits((lvRes.data as VisitTeamRef[]) ?? []);
   }
 
   useEffect(() => {
@@ -832,42 +850,63 @@ export default function CleaningPage() {
                   <TableRow>
                     <TableHead className="py-3 px-6">Site</TableHead>
                     <TableHead className="py-3 px-4">Performed Date</TableHead>
+                    {isAdmin && <TableHead className="py-3 px-4">Team &amp; Technicians</TableHead>}
+                    {isAdmin && <TableHead className="py-3 px-4">GPS Verification</TableHead>}
                     <TableHead className="py-3 px-4">Remarks & Evidence</TableHead>
                     <TableHead className="py-3 px-6 text-right">Evidence Photos</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {logs.map((l) => (
-                    <TableRow key={l.id} className="hover:bg-muted/30">
-                      <TableCell className="py-3.5 px-6 font-semibold">{l.sites?.name ?? "—"}</TableCell>
-                      <TableCell className="py-3.5 px-4 font-mono">{formatDate(l.performed_at)}</TableCell>
-                      <TableCell className="py-3.5 px-4 text-muted-foreground max-w-sm">
-                        <div className="space-y-1">
-                          <p>{l.remarks ?? "Cleaned as per schedule."}</p>
-                          {(l as any).damage_observed && (
-                            <p className="text-destructive font-medium text-[10px]">
-                              Damage Observed: {(l as any).damage_type}
-                            </p>
-                          )}
-                        </div>
-                      </TableCell>
-                      <TableCell className="py-3.5 px-6 text-right">
-                        <CleaningEvidenceLinks
-                          safetyPhotoUrl={(l as any).safety_photo_url}
-                          beforePhotoUrl={l.before_photo_url}
-                          afterPhotoUrl={l.after_photo_url}
-                          damagePhotoUrl={(l as any).damage_photo_url}
-                          damageObserved={(l as any).damage_observed}
-                          damageType={(l as any).damage_type}
-                          remarks={l.remarks}
-                          className="justify-end"
-                        />
-                      </TableCell>
-                    </TableRow>
-                  ))}
+                  {logs.map((l) => {
+                    const crew = isAdmin
+                      ? resolveCleaningLogCrew(l, [...logVisits, ...canonicalVisits], allTeams)
+                      : null;
+                    return (
+                      <TableRow key={l.id} className="hover:bg-muted/30">
+                        <TableCell className="py-3.5 px-6 font-semibold">{l.sites?.name ?? "—"}</TableCell>
+                        <TableCell className="py-3.5 px-4 font-mono">{formatDate(l.performed_at)}</TableCell>
+                        {isAdmin && crew && (
+                          <TableCell className="py-3.5 px-4">
+                            <CleaningLogCrewInfo crew={crew} />
+                          </TableCell>
+                        )}
+                        {isAdmin && (
+                          <TableCell className="py-3.5 px-4">
+                            <CleaningLogGpsLink
+                              latitude={l.latitude}
+                              longitude={l.longitude}
+                              gpsAccuracy={l.gps_accuracy}
+                            />
+                          </TableCell>
+                        )}
+                        <TableCell className="py-3.5 px-4 text-muted-foreground max-w-sm">
+                          <div className="space-y-1">
+                            <p>{l.remarks ?? "Cleaned as per schedule."}</p>
+                            {(l as any).damage_observed && (
+                              <p className="text-destructive font-medium text-[10px]">
+                                Damage Observed: {(l as any).damage_type}
+                              </p>
+                            )}
+                          </div>
+                        </TableCell>
+                        <TableCell className="py-3.5 px-6 text-right">
+                          <CleaningEvidenceLinks
+                            safetyPhotoUrl={(l as any).safety_photo_url}
+                            beforePhotoUrl={l.before_photo_url}
+                            afterPhotoUrl={l.after_photo_url}
+                            damagePhotoUrl={(l as any).damage_photo_url}
+                            damageObserved={(l as any).damage_observed}
+                            damageType={(l as any).damage_type}
+                            remarks={l.remarks}
+                            className="justify-end"
+                          />
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
                   {logs.length === 0 && (
                     <TableRow>
-                      <TableCell colSpan={4} className="text-center py-10 text-muted-foreground">
+                      <TableCell colSpan={isAdmin ? 6 : 4} className="text-center py-10 text-muted-foreground">
                         No historical cleaning logs recorded yet.
                       </TableCell>
                     </TableRow>
