@@ -90,7 +90,16 @@ export async function GET() {
     }
 
     const nowMs = Date.now();
-    const queue = tickets.map((t: any) => {
+    const seenOpenKey = new Set<string>();
+    const dedupedTickets = tickets.filter((t: any) => {
+      if (["resolved", "closed"].includes(t.status)) return true;
+      const key = `${t.site_id}::${String(t.title || "").trim().toLowerCase()}`;
+      if (seenOpenKey.has(key)) return false;
+      seenOpenKey.add(key);
+      return true;
+    });
+
+    const queue = dedupedTickets.map((t: any) => {
       const inv = t.inverter_id ? invMap.get(t.inverter_id) : null;
       const siteInvs = invsBySite.get(t.site_id) || [];
       const oem = String(t.alerts?.oem || inv?.oem || siteInvs[0]?.oem || "unknown").toLowerCase();

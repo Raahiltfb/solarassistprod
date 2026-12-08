@@ -155,7 +155,7 @@ const NAV = [
   },
   {
     href: "/senior-technician/cleaning",
-    label: "Cleaning (Read-Only)",
+    label: "Cleaning",
     mobileLabel: "Cleaning",
     icon: SprayCan,
     roles: ["senior_technician"],

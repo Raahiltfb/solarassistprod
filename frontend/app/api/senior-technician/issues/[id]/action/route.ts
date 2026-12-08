@@ -424,6 +424,29 @@ export async function POST(
 
         if (tErr) return NextResponse.json({ error: tErr.message }, { status: 500 });
 
+        // Resolve linked alert and any duplicate open tickets for same site + title
+        if (ticket.alert_id) {
+          await service
+            .from("alerts")
+            .update({ status: "resolved", resolved_at: nowIso })
+            .eq("id", ticket.alert_id)
+            .in("status", ["open", "acknowledged"]);
+        }
+        await service
+          .from("tickets")
+          .update({
+            status: nextStatus,
+            troubleshooting_stage: nextStatus,
+            resolution_mode: "physically_resolved",
+            verified_by: user.id,
+            verified_at: nowIso,
+            resolved_at: nowIso,
+          })
+          .eq("site_id", ticket.site_id)
+          .eq("title", ticket.title)
+          .neq("id", ticketId)
+          .in("status", ["open", "in_progress", "on_hold"]);
+
         await recordTicketActivity(service, {
           ticketId,
           activityType: "senior_review_approved",
@@ -545,6 +568,30 @@ export async function POST(
         .eq("id", ticketId);
 
       if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+
+      // Resolve linked alert and any duplicate open tickets for same site + title
+      if (ticket.alert_id) {
+        await service
+          .from("alerts")
+          .update({ status: "resolved", resolved_at: nowIso })
+          .eq("id", ticket.alert_id)
+          .in("status", ["open", "acknowledged"]);
+      }
+      await service
+        .from("tickets")
+        .update({
+          status: "resolved",
+          troubleshooting_stage: "resolved",
+          resolution_mode: "remote_resolved",
+          resolved_at: nowIso,
+          verified_by: user.id,
+          verified_at: nowIso,
+          verification_notes: notes,
+        })
+        .eq("site_id", ticket.site_id)
+        .eq("title", ticket.title)
+        .neq("id", ticketId)
+        .in("status", ["open", "in_progress", "on_hold"]);
 
       await recordTicketActivity(service, {
         ticketId,

@@ -804,13 +804,12 @@ export default function SeniorTechnicianIssueDetailPage({
           <Card>
             <CardHeader className="pb-2 flex flex-row items-center justify-between">
               <div>
-                <CardTitle className="text-sm">Cleaning History &amp; Photographic Evidence (Read-Only)</CardTitle>
+                <CardTitle className="text-sm">Cleaning History &amp; Photographic Evidence</CardTitle>
                 <CardDescription className="text-xs">
                   Last cleaned: {ticket.sites?.last_cleaned_on ? formatDate(ticket.sites.last_cleaned_on) : "—"} ·
                   Next planned: {ticket.sites?.next_cleaning_date ? formatDate(ticket.sites.next_cleaning_date) : "—"}
                 </CardDescription>
               </div>
-              <Badge variant="outline" className="text-[10px]">Read-Only</Badge>
             </CardHeader>
             <CardContent className="p-0 overflow-x-auto">
               <Table className="text-xs">

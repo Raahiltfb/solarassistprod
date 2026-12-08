@@ -707,7 +707,7 @@ function ServiceRequestsContent() {
         <div>
           <h1 className="text-3xl font-display font-semibold">Site Service &amp; Requests</h1>
           <p className="text-sm text-muted-foreground mt-1">
-            Read-only operational timeline for field maintenance and cleaning visits across your sites.
+            Operational timeline for field maintenance and cleaning visits across your sites.
           </p>
         </div>
 

@@ -89,7 +89,7 @@ export function AlarmIntelligenceCard({ code, oem = "solis", customIntelligence 
         {intel.general_field_guidance.length > 0 && (
           <div className="space-y-2.5 pt-1">
             <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
-              <ShieldCheck className="h-3.5 w-3.5 text-blue-500" /> General Field Guidance Protocol (Read-Only)
+              <ShieldCheck className="h-3.5 w-3.5 text-blue-500" /> General Field Guidance Protocol
             </div>
             <div className="grid gap-2">
               {intel.general_field_guidance.map((g) => (

@@ -13,7 +13,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { Calendar, Eye, Search, SprayCan } from "lucide-react";
+import { Calendar, Search, SprayCan } from "lucide-react";
 import { CleaningEvidenceLinks } from "@/components/cleaning-evidence-links";
 import { formatDate, formatDateTime } from "@/lib/utils";
 import { toast } from "sonner";
@@ -83,16 +83,11 @@ export default function SeniorTechnicianCleaningReadOnlyPage() {
     <div className="space-y-6 pb-10" data-testid="senior-tech-cleaning-readonly">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2">
-            <Badge variant="outline" className="gap-1 text-[11px]">
-              <Eye className="h-3 w-3" /> Read-Only Access
-            </Badge>
-          </div>
-          <h1 className="text-2xl sm:text-3xl font-display font-semibold mt-1">
+          <h1 className="text-2xl sm:text-3xl font-display font-semibold">
             Cleaning Schedules &amp; Evidence History
           </h1>
           <p className="text-sm text-muted-foreground mt-0.5">
-            View site cleaning dates, scheduled visits, and photographic reports for soiling diagnosis. Schedule changes remain managed by Operations Admins.
+            Site cleaning dates, scheduled visits, and photographic reports across the fleet.
           </p>
         </div>
 

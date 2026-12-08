@@ -625,7 +625,7 @@ export function UsersManager({
                             <span className="text-amber-600 dark:text-amber-400">No sites linked</span>
                           )
                         ) : u.role === "senior_technician" ? (
-                          <span>Fleet Troubleshooting Owner · Cleaning (Read-Only)</span>
+                          <span>Fleet Troubleshooting Owner</span>
                         ) : u.role === "technician" ? (
                           <span>
                             {techTeam ? `Team: ${techTeam.name}` : "All Assigned Sites"}
