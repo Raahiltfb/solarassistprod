@@ -8,6 +8,7 @@ import type {
   ReportGenerationDay,
   ReportIncident,
   ReportInverterSiteGroup,
+  ReportMonthlySummary,
   ReportSiteData,
 } from "@/components/client-report-view";
 
@@ -136,15 +137,30 @@ export async function buildMonthlyReportData({
       ? siteIds
       : [targetSiteId];
 
-  const {
-    year,
-    monthNum,
-    daysInMonth,
-    yearMonth,
-    monthLabel,
-    startIst,
-    endIst,
-  } = getMonthBounds(monthParam);
+  const isAllMonths = monthParam === "all";
+  const now = new Date();
+  const todayIsoDate = now.toISOString().slice(0, 10);
+
+  const monthBounds = getMonthBounds(isAllMonths ? undefined : monthParam);
+  const { year, monthNum, daysInMonth } = monthBounds;
+
+  let yearMonth = isAllMonths ? "all" : monthBounds.yearMonth;
+  let monthLabel = monthBounds.monthLabel;
+  let startIst = monthBounds.startIst;
+  let endIst = monthBounds.endIst;
+
+  if (isAllMonths) {
+    const commissionedDates = sites
+      .map((s) => (s.commissioned_on ? String(s.commissioned_on).slice(0, 10) : null))
+      .filter((d): d is string => Boolean(d))
+      .sort();
+    const fallbackStart = new Date(now.getFullYear(), now.getMonth() - 35, 1).toISOString().slice(0, 10);
+    const earliestDate = commissionedDates[0] && commissionedDates[0] < fallbackStart
+      ? commissionedDates[0]
+      : fallbackStart;
+    startIst = `${earliestDate}T00:00:00+05:30`;
+    endIst = `${todayIsoDate}T23:59:59+05:30`;
+  }
 
   const availableMonths = buildAvailableMonths();
   const todayStr = new Date().toISOString().slice(0, 10);
@@ -299,32 +315,38 @@ export async function buildMonthlyReportData({
   let reportingDaysCount = 0;
   const generationDays: ReportGenerationDay[] = [];
 
-  for (let day = 1; day <= daysInMonth; day++) {
-    const dateStr = `${year}-${String(monthNum).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
-    const dayDate = new Date(`${dateStr}T12:00:00+05:30`);
-    const isFuture = dayDate > new Date();
+  if (isAllMonths) {
+    // Determine earliest day with actual telemetry, cleaning log, or ticket; fall back to current month start
+    const candidateDates = [
+      ...Array.from(dailyTelemetryMap.keys()),
+      ...cleaningLogs.map((c) => String(c.performed_at).slice(0, 10)),
+      ...tickets.map((t) => String(t.created_at).slice(0, 10)),
+    ]
+      .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
+      .sort();
 
-    const expectedKwh = Number((totalCapacity * baseYieldPerKwp).toFixed(1));
-    const telemetry = dailyTelemetryMap.get(dateStr);
+    const firstActiveMonthStart = candidateDates[0]
+      ? `${candidateDates[0].slice(0, 7)}-01`
+      : `${todayIsoDate.slice(0, 7)}-01`;
 
-    if (isFuture) {
-      generationDays.push({
-        date: dateStr,
-        generation_kwh: 0,
-        specific_yield: 0,
-        expected_kwh: expectedKwh,
-        status: "upcoming",
-        sample_count: 0,
-      });
-    } else {
+    const cursor = new Date(`${firstActiveMonthStart}T12:00:00+05:30`);
+    const endCursor = new Date(`${todayIsoDate}T12:00:00+05:30`);
+
+    while (cursor <= endCursor) {
+      const y = cursor.getFullYear();
+      const m = String(cursor.getMonth() + 1).padStart(2, "0");
+      const d = String(cursor.getDate()).padStart(2, "0");
+      const dateStr = `${y}-${m}-${d}`;
+
       elapsedDaysCount++;
+      const expectedKwh = Number((totalCapacity * baseYieldPerKwp).toFixed(1));
+      const telemetry = dailyTelemetryMap.get(dateStr);
       const actualKwh = telemetry ? Number(telemetry.generationKwh.toFixed(1)) : 0;
       const dayYield = totalCapacity > 0 ? Number((actualKwh / totalCapacity).toFixed(2)) : 0;
 
       if (telemetry && actualKwh > 0) {
         reportingDaysCount++;
       }
-
       totalGenerationKwh += actualKwh;
 
       let status: "normal" | "low_generation" | "offline" = "normal";
@@ -343,6 +365,67 @@ export async function buildMonthlyReportData({
         sample_count: telemetry?.sampleCount || 0,
         peak_power_kw: telemetry ? Number(telemetry.peakPowerKw.toFixed(2)) : undefined,
       });
+
+      cursor.setDate(cursor.getDate() + 1);
+    }
+
+    if (generationDays.length > 0) {
+      const firstYm = generationDays[0].date.slice(0, 7);
+      const lastYm = generationDays[generationDays.length - 1].date.slice(0, 7);
+      const fmtShort = (ym: string) => {
+        const [yy, mm] = ym.split("-").map(Number);
+        return new Date(yy, mm - 1, 1).toLocaleDateString("en-US", { month: "short", year: "numeric" });
+      };
+      monthLabel = firstYm === lastYm ? fmtShort(firstYm) : `${fmtShort(firstYm)} – ${fmtShort(lastYm)}`;
+    } else {
+      monthLabel = "All Available Months";
+    }
+  } else {
+    for (let day = 1; day <= daysInMonth; day++) {
+      const dateStr = `${year}-${String(monthNum).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+      const dayDate = new Date(`${dateStr}T12:00:00+05:30`);
+      const isFuture = dayDate > new Date();
+
+      const expectedKwh = Number((totalCapacity * baseYieldPerKwp).toFixed(1));
+      const telemetry = dailyTelemetryMap.get(dateStr);
+
+      if (isFuture) {
+        generationDays.push({
+          date: dateStr,
+          generation_kwh: 0,
+          specific_yield: 0,
+          expected_kwh: expectedKwh,
+          status: "upcoming",
+          sample_count: 0,
+        });
+      } else {
+        elapsedDaysCount++;
+        const actualKwh = telemetry ? Number(telemetry.generationKwh.toFixed(1)) : 0;
+        const dayYield = totalCapacity > 0 ? Number((actualKwh / totalCapacity).toFixed(2)) : 0;
+
+        if (telemetry && actualKwh > 0) {
+          reportingDaysCount++;
+        }
+
+        totalGenerationKwh += actualKwh;
+
+        let status: "normal" | "low_generation" | "offline" = "normal";
+        if (!telemetry || telemetry.sampleCount === 0) {
+          status = "offline";
+        } else if (actualKwh < expectedKwh * 0.6) {
+          status = "low_generation";
+        }
+
+        generationDays.push({
+          date: dateStr,
+          generation_kwh: actualKwh,
+          specific_yield: dayYield,
+          expected_kwh: expectedKwh,
+          status,
+          sample_count: telemetry?.sampleCount || 0,
+          peak_power_kw: telemetry ? Number(telemetry.peakPowerKw.toFixed(2)) : undefined,
+        });
+      }
     }
   }
 
@@ -618,7 +701,63 @@ export async function buildMonthlyReportData({
     };
   });
 
-  if (persistMetadata && !isCompareMode) {
+  // Build month-by-month consolidated breakdown when All Months is selected
+  const monthlyBreakdown: ReportMonthlySummary[] = [];
+  if (isAllMonths) {
+    const monthBuckets = new Map<
+      string,
+      { gen: number; exp: number; days: number; reportingDays: number }
+    >();
+    for (const gd of generationDays) {
+      const ym = gd.date.slice(0, 7);
+      const b = monthBuckets.get(ym) || { gen: 0, exp: 0, days: 0, reportingDays: 0 };
+      b.gen += gd.generation_kwh;
+      b.exp += gd.expected_kwh;
+      b.days += 1;
+      if (gd.generation_kwh > 0) b.reportingDays += 1;
+      monthBuckets.set(ym, b);
+    }
+
+    for (const [ym, b] of Array.from(monthBuckets.entries()).sort((a, b) => a[0].localeCompare(b[0]))) {
+      const [yy, mm] = ym.split("-").map(Number);
+      const label = new Date(yy, mm - 1, 1).toLocaleDateString("en-US", {
+        month: "short",
+        year: "numeric",
+      });
+      const gen = Number(b.gen.toFixed(1));
+      const exp = Number(b.exp.toFixed(1));
+      const sy = totalCapacity > 0 ? Number((gen / totalCapacity).toFixed(2)) : 0;
+      const pr = exp > 0 ? Number(((gen / exp) * 100).toFixed(1)) : null;
+      const avail = b.days > 0 ? Number(((b.reportingDays / b.days) * 100).toFixed(1)) : 100;
+      const val = avgTariff !== null ? Math.round(gen * avgTariff) : null;
+
+      let per_series_kwh: Record<string, number> | undefined;
+      if (isCompareMode && comparisonSeries.length > 0) {
+        per_series_kwh = {};
+        for (const s of comparisonSeries) {
+          let sSum = 0;
+          for (const [dStr, dVal] of Object.entries(s.daily_generation)) {
+            if (dStr.startsWith(ym)) sSum += dVal;
+          }
+          per_series_kwh[s.id] = Number(sSum.toFixed(1));
+        }
+      }
+
+      monthlyBreakdown.push({
+        yearMonth: ym,
+        label,
+        generation_kwh: gen,
+        expected_kwh: exp,
+        specific_yield: sy,
+        performance_ratio: pr,
+        availability_pct: avail,
+        estimated_value_inr: val,
+        per_series_kwh,
+      });
+    }
+  }
+
+  if (persistMetadata && !isCompareMode && !isAllMonths) {
     try {
       await serviceClient.from("monthly_report_records").upsert(
         {
@@ -674,6 +813,8 @@ export async function buildMonthlyReportData({
       isCompareMode,
       comparisonSeries,
       inverterGroups,
+      isAllMonths,
+      monthlyBreakdown,
     },
   };
 }
