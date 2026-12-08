@@ -16,11 +16,20 @@ const INTERNAL_AUTH_DOMAIN = "solarassist.co.in";
 // Canonical username aliases -> canonical username
 const USERNAME_ALIAS_MAP: Record<string, string> = {
   // Administration
-  "admin": "admin",
-  "solarassist": "admin",
-  "solarassistadmin": "admin",
-  "super": "super",
-  "superadmin": "super",
+  "raahil": "raahil",
+  "raahil.mehta": "raahil",
+  "raahilmehta": "raahil",
+  "prajwal": "prajwal",
+  "prajwal.tabib": "prajwal",
+  "prajwaltabib": "prajwal",
+  "siddharth": "siddharth",
+  "siddharth.deshmukh": "siddharth",
+  "siddharthdeshmukh": "siddharth",
+
+  // Senior Technician
+  "umesh": "umesh",
+  "umesh.khambe": "umesh",
+  "umeshkhambe": "umesh",
 
   // Field Technicians
   "faisal": "faisal",
@@ -180,6 +189,8 @@ export async function POST(req: Request) {
     let redirectUrl = "/dashboard";
     if (role === "client") {
       redirectUrl = "/client";
+    } else if (role === "senior_technician") {
+      redirectUrl = "/senior-technician";
     } else if (role === "technician") {
       redirectUrl = "/technician/route";
     }

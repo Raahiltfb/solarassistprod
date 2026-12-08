@@ -682,10 +682,29 @@ function TechnicianRouteContent() {
                         </div>
                       );
                     })()}
+                    {wo?.type !== "cleaning" && wo?.delegation_instructions && (
+                      <div className="pt-1">
+                        <div className="px-2.5 py-1.5 rounded-lg bg-indigo-500/10 border border-indigo-500/25 text-xs text-indigo-900 dark:text-indigo-200">
+                          <span className="font-semibold block text-[10px] uppercase tracking-wider text-indigo-700 dark:text-indigo-400">
+                            Delegated by Senior Technician — Instructions
+                          </span>
+                          <p className="mt-0.5 line-clamp-2">{wo.delegation_instructions}</p>
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   {/* Workflow Action Buttons */}
                   <div className="pl-12 pt-2 flex flex-col sm:flex-row items-center gap-2">
+                    {wo?.type !== "cleaning" && !isDone ? (
+                      <Link href={`/service-requests/${wo?.id}`} className="w-full">
+                        <Button className="w-full gap-2 font-semibold h-10 bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm">
+                          <Wrench className="h-4 w-4" />
+                          <span>Open Delegated Technical Job</span>
+                        </Button>
+                      </Link>
+                    ) : (
+                      <>
                     {/* State 1: Scheduled -> Start Travel */}
                     {isScheduled && (
                       <Button
@@ -726,13 +745,15 @@ function TechnicianRouteContent() {
                         </Button>
                       </Link>
                     )}
+                      </>
+                    )}
 
                     {/* State 4: Completed -> View Receipt */}
                     {isDone && (
                       <div className="w-full flex items-center justify-between p-2.5 bg-emerald-500/10 border border-emerald-500/30 rounded-lg text-xs text-emerald-800 dark:text-emerald-300">
                         <div className="flex items-center gap-2 font-semibold">
                           <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
-                          <span>Task Completed</span>
+                          <span>{wo?.type !== "cleaning" ? "Submitted for Senior Review" : "Task Completed"}</span>
                         </div>
                         <Link href={`/technician/sites/${wo?.site_id}`}>
                           <Button variant="ghost" size="sm" className="h-7 text-[11px] gap-1 hover:bg-emerald-500/20">

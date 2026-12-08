@@ -242,13 +242,33 @@ def _select_optimal_technician(site_id: str, org_id: str) -> tuple:
         return None, None
 
 
+def _select_senior_technician(org_id: str) -> tuple:
+    """Resolve the organization's Senior Technician for automatic technical troubleshooting ownership.
+    NEVER falls back to standard site technicians."""
+    try:
+        if not org_id:
+            return None, None
+        seniors = supabase_get("profiles", params={
+            "role": "eq.senior_technician",
+            "org_id": f"eq.{org_id}",
+            "order": "created_at.asc",
+            "limit": "1"
+        })
+        if seniors:
+            return seniors[0]["id"], seniors[0].get("full_name") or "Senior Technician"
+        return None, None
+    except Exception as e:
+        logger.error(f"Error selecting Senior Technician for org {org_id}: {e}")
+        return None, None
+
+
 def process_alert_automation_python(alert_row: dict):
     """
-    OEM-Agnostic 6-Class Severity & Recurrence Decision Automation Engine:
-    Evaluates any incoming OEM/synthetic alert -> classifies into:
-      ESCALATE | NOTIFY | MONITOR | DISPATCH_IMMEDIATELY | SCHEDULE | INVESTIGATE
-    -> persists classification on alert, creates idempotent Ticket with SLA due time,
-       and immediately dispatches / schedules optimal technician when pre-authorized.
+    OEM-Agnostic Senior Technician Routing & Decision Automation Engine:
+    Evaluates any incoming OEM/synthetic alert (Solis, Feston, Growatt, Suryalogix, Sungrow) ->
+    classifies severity/recurrence -> persists classification on alert -> creates idempotent Ticket
+    assigned automatically to the organisation's Senior Technician (NEVER auto-assigns junior technicians).
+    Physical visits are delegated manually by the Senior Technician.
     """
     try:
         alert_id = alert_row.get("id")
@@ -258,6 +278,8 @@ def process_alert_automation_python(alert_row: dict):
 
         org_id = alert_row.get("org_id")
         site_id = alert_row.get("site_id")
+        inverter_id = alert_row.get("inverter_id")
+        oem = str(alert_row.get("oem") or "monitoring")
         code = str(alert_row.get("alarm_code") or alert_row.get("code") or "")
         code_upper = code.upper()
         title = str(alert_row.get("title") or "")
@@ -278,49 +300,45 @@ def process_alert_automation_python(alert_row: dict):
         }) or []
         recent_count = max(1, len(recent_alerts))
 
-        # 6-Class Decision Matrix (OEM-agnostic)
+        # 6-Class Decision Matrix (OEM-agnostic) — all technical tickets route to Senior Technician
         decision_class = "INVESTIGATE"
         confidence_pct = 70
-        reasoning = f"Operational alert ({code}) queued for engineering review before field dispatch."
+        reasoning = f"Operational alert ({code}) queued for Senior Technician troubleshooting."
         create_ticket = True
-        create_job = False
+        requires_physical = False
 
         if recent_count >= 3:
             decision_class = "ESCALATE"
             confidence_pct = 95
-            reasoning = f"Recurring fault ({recent_count} occurrences in 7 days). Escalated for senior review and urgent field inspection."
+            reasoning = f"Recurring fault ({recent_count} occurrences in 7 days). Escalated to Senior Technician for diagnosis and manual delegation if physical work is needed."
             create_ticket = True
-            create_job = True
+            requires_physical = True
         elif any(k in code_upper for k in ("GRID", "NO-GRID")) or any(k in title_upper for k in ("GRID OUTAGE", "GRID FAULT")):
             decision_class = "NOTIFY"
             confidence_pct = 90
             reasoning = f"External grid outage ({code}). Waiting for grid restoration and auto-resolve; no physical technician visit dispatched."
             create_ticket = False
-            create_job = False
         elif requires_technician is False or (severity == "low" and not requires_technician) or (is_auto_resolvable and severity in ("low", "medium") and not requires_technician):
             decision_class = "MONITOR"
             confidence_pct = 85
             reasoning = f"Transient/non-critical telemetry anomaly ({code}). Monitoring for persistence or auto-resolution."
             create_ticket = False
-            create_job = False
         elif severity == "critical" or "SHUTDOWN" in title_upper or "ISO" in code_upper:
             decision_class = "DISPATCH_IMMEDIATELY"
             confidence_pct = 95
-            reasoning = f"Critical plant outage/fault ({code}: {title}). Pre-authorized urgent dispatch assigned immediately."
+            reasoning = f"Critical plant outage/fault ({code}: {title}). Routed to Senior Technician queue for immediate diagnosis."
             create_ticket = True
-            create_job = True
+            requires_physical = True
         elif severity == "high" or "STRING" in title_upper or "UNDERPERFORM" in title_upper:
             decision_class = "SCHEDULE"
             confidence_pct = 85
-            reasoning = f"High-severity/performance fault ({code}). Field inspection scheduled automatically."
+            reasoning = f"High-severity/performance fault ({code}). Routed to Senior Technician queue for technical assessment."
             create_ticket = True
-            create_job = True
         else:
             decision_class = "INVESTIGATE"
             confidence_pct = 70
-            reasoning = f"Medium-severity operational alert ({code}). Ticket opened for admin review."
+            reasoning = f"Medium-severity operational alert ({code}). Routed to Senior Technician queue."
             create_ticket = True
-            create_job = False
 
         # Persist classification metadata onto alert (best-effort if columns exist)
         try:
@@ -333,10 +351,13 @@ def process_alert_automation_python(alert_row: dict):
             pass
 
         if not create_ticket:
-            logger.info(f"[Automation] Alert {alert_id} ({code}) -> {decision_class}: no ticket/dispatch required.")
+            logger.info(f"[Automation] Alert {alert_id} ({code}) -> {decision_class}: no ticket required.")
             return
 
-        # 1. Idempotent Ticket Lookup / Creation with SLA due time
+        # 1. Resolve Senior Technician for this org (NEVER auto-assign junior technicians)
+        senior_id, senior_name = _select_senior_technician(org_id)
+
+        # 2. Idempotent Ticket Lookup / Creation with SLA due time
         existing_tickets = supabase_get("tickets", params={
             "alert_id": f"eq.{alert_id}",
             "status": "in.(open,in_progress,on_hold)"
@@ -352,58 +373,51 @@ def process_alert_automation_python(alert_row: dict):
             ticket_payload = {
                 "org_id": org_id,
                 "site_id": site_id,
+                "inverter_id": inverter_id,
                 "alert_id": alert_id,
                 "title": f"[{decision_class}] {title}",
                 "description": f"Action Decision: {decision_class} ({confidence_pct}% Confidence)\nReasoning: {reasoning}\n\nAlert Code: {code}. {description}",
                 "status": "open",
                 "priority": priority,
+                "assignee_id": senior_id,
+                "senior_owner_id": senior_id,
+                "troubleshooting_stage": "new",
+                "requires_physical_inspection": requires_physical,
+                "severity_level": severity,
+                "source": f"oem_{oem}",
                 "sla_due_at": sla_due_iso,
             }
             res_ticket = supabase_post("tickets", [ticket_payload], headers_override={"Prefer": "return=representation"})
             if res_ticket:
                 ticket_id = res_ticket[0]["id"]
-                logger.info(f"[Automation] Created Ticket {ticket_id} ({decision_class}, {priority}) for alert {alert_id}")
+                logger.info(f"[Automation] Created Ticket {ticket_id} ({decision_class}, {priority}) -> Senior Tech={senior_name}")
                 try:
                     supabase_patch("alerts", {"ticket_id": ticket_id}, params={"id": f"eq.{alert_id}"})
                 except Exception:
                     pass
-
-        if not ticket_id or not create_job:
-            return
-
-        # 2. Idempotent Work Order Lookup / Creation & Optimal Tech Assignment
-        existing_wos = supabase_get("work_orders", params={
-            "ticket_id": f"eq.{ticket_id}",
-            "status": "in.(draft,scheduled,en_route,in_progress)"
-        })
-
-        if existing_wos:
-            logger.info(f"Reusing active Work Order ID {existing_wos[0]['id']} for Ticket {ticket_id}")
-        else:
-            today_date = datetime.now(timezone.utc).date().isoformat()
-            technician_id, technician_name = _select_optimal_technician(site_id, org_id)
-
-            wo_payload = {
-                "org_id": org_id,
-                "site_id": site_id,
-                "ticket_id": ticket_id,
-                "technician_id": technician_id,
-                "title": f"[{decision_class}] {title}",
-                "description": (
-                    f"Automated Job Dispatch [{decision_class}]\n"
-                    f"Reasoning: {reasoning}\n"
-                    f"Assigned Tech: {technician_name or 'Unassigned'}\n\n"
-                    f"Alert Code: {code}. {description}\n"
-                    f"Recommended Action: {alert_row.get('recommended_action', 'Perform field inspection.')}"
-                ),
-                "type": "alarm_investigation",
-                "status": "scheduled" if technician_id else "draft",
-                "scheduled_date": today_date if technician_id else None,
-                "estimated_duration_mins": 120 if priority == "p1" else 60,
-            }
-            res_wo = supabase_post("work_orders", [wo_payload], headers_override={"Prefer": "return=representation"})
-            if res_wo:
-                logger.info(f"[Automation] Dispatched Work Order {res_wo[0]['id']} ({decision_class}) -> tech={technician_name}")
+                try:
+                    supabase_post("ticket_activity", [{
+                        "ticket_id": ticket_id,
+                        "activity_type": "issue_created",
+                        "message": f"Technical issue automatically created from {oem.upper()} alert ({code}) and assigned to Senior Technician {senior_name or 'Queue'}.",
+                        "actor_name": "Solar Assist Monitoring",
+                        "actor_role": "system",
+                        "metadata": {"oem": oem, "code": code, "decision_class": decision_class},
+                    }])
+                except Exception:
+                    pass
+                if senior_id:
+                    try:
+                        supabase_post("user_notifications", [{
+                            "org_id": org_id,
+                            "recipient_id": senior_id,
+                            "ticket_id": ticket_id,
+                            "event_type": "senior_issue_assigned",
+                            "title": f"[{priority.upper()}] New Technical Issue ({oem.upper()})",
+                            "message": f"{title} ({code}) has entered your troubleshooting queue.",
+                        }])
+                    except Exception:
+                        pass
     except Exception as e:
         logger.error(f"Error processing alert automation for alert {alert_row.get('id')}: {e}", exc_info=True)
 

@@ -5,7 +5,14 @@ export const dynamic = "force-dynamic";
 
 const INTERNAL_AUTH_DOMAIN = "solarassist.co.in";
 const DEFAULT_ORG_ID = "ac763745-aed5-469d-9956-459fb00a337e";
-const ALLOWED_ROLES = new Set(["technician", "client", "epc_admin"]);
+const SUPER_ADMIN_CREATABLE_ROLES = new Set([
+  "super_admin",
+  "epc_admin",
+  "senior_technician",
+  "technician",
+  "client",
+]);
+const ADMIN_CREATABLE_ROLES = new Set(["senior_technician", "technician", "client"]);
 
 async function requireAdmin() {
   const sb = await createClient();
@@ -106,8 +113,19 @@ export async function POST(req: NextRequest) {
     const teamId: string | null =
       typeof body.team_id === "string" && body.team_id.trim() ? body.team_id.trim() : null;
 
-    if (!ALLOWED_ROLES.has(role)) {
-      return NextResponse.json({ error: "Invalid role selected" }, { status: 400 });
+    const allowedRoles =
+      adminProfile.role === "super_admin" ? SUPER_ADMIN_CREATABLE_ROLES : ADMIN_CREATABLE_ROLES;
+
+    if (!allowedRoles.has(role)) {
+      return NextResponse.json(
+        {
+          error:
+            adminProfile.role === "epc_admin"
+              ? "Admins can only create Senior Technician, Technician, and Client accounts."
+              : "Invalid role selected",
+        },
+        { status: 403 }
+      );
     }
     if (!fullName || fullName.length < 2) {
       return NextResponse.json({ error: "Full name must be at least 2 characters" }, { status: 400 });
@@ -143,7 +161,10 @@ export async function POST(req: NextRequest) {
     }
 
     const internalEmail = `${username}@${INTERNAL_AUTH_DOMAIN}`;
-    const orgId = role === "client" ? null : adminProfile.org_id || DEFAULT_ORG_ID;
+    const orgId =
+      role === "client" || role === "super_admin"
+        ? null
+        : adminProfile.org_id || DEFAULT_ORG_ID;
 
     // 1. Create Supabase Auth user
     const { data: authData, error: authErr } = await service.auth.admin.createUser({
@@ -218,10 +239,21 @@ export async function POST(req: NextRequest) {
         .then(() => null, () => null);
     }
 
+    const roleDisplay =
+      role === "client"
+        ? "Client"
+        : role === "senior_technician"
+        ? "Senior Technician"
+        : role === "technician"
+        ? "Technician"
+        : role === "super_admin"
+        ? "Super Admin"
+        : "Admin";
+
     return NextResponse.json(
       {
         success: true,
-        message: `${role === "client" ? "Client" : role === "technician" ? "Technician" : "Admin"} login "${username}" created successfully.`,
+        message: `${roleDisplay} login "${username}" created successfully.`,
         user: createdProfile,
         credentials: {
           username,
@@ -245,7 +277,7 @@ export async function PATCH(req: NextRequest) {
   try {
     const auth = await requireAdmin();
     if ("error" in auth) return auth.error;
-    const { service } = auth;
+    const { profile: adminProfile, service } = auth;
 
     const body = await req.json();
     const action = body.action;
@@ -253,6 +285,23 @@ export async function PATCH(req: NextRequest) {
 
     if (!targetUserId) {
       return NextResponse.json({ error: "user_id is required" }, { status: 400 });
+    }
+
+    const { data: targetProfile } = await service
+      .from("profiles")
+      .select("id, role")
+      .eq("id", targetUserId)
+      .maybeSingle();
+
+    if (
+      adminProfile.role === "epc_admin" &&
+      targetProfile &&
+      (targetProfile.role === "super_admin" || targetProfile.role === "epc_admin")
+    ) {
+      return NextResponse.json(
+        { error: "Admins can only manage accounts below the Admin role." },
+        { status: 403 }
+      );
     }
 
     if (action === "reset_password") {
@@ -336,7 +385,7 @@ export async function DELETE(req: NextRequest) {
   try {
     const auth = await requireAdmin();
     if ("error" in auth) return auth.error;
-    const { user: currentUser, service } = auth;
+    const { user: currentUser, profile: adminProfile, service } = auth;
 
     const { searchParams } = new URL(req.url);
     const targetUserId = searchParams.get("id");
@@ -348,6 +397,23 @@ export async function DELETE(req: NextRequest) {
       return NextResponse.json(
         { error: "You cannot delete your own active admin account." },
         { status: 400 }
+      );
+    }
+
+    const { data: targetProfile } = await service
+      .from("profiles")
+      .select("id, role")
+      .eq("id", targetUserId)
+      .maybeSingle();
+
+    if (
+      adminProfile.role === "epc_admin" &&
+      targetProfile &&
+      (targetProfile.role === "super_admin" || targetProfile.role === "epc_admin")
+    ) {
+      return NextResponse.json(
+        { error: "Admins can only remove accounts below the Admin role." },
+        { status: 403 }
       );
     }
 

@@ -16,6 +16,16 @@ export default async function UsersPage() {
   }
 
   const service = createServiceClient();
+  const { data: currentProfile } = await service
+    .from("profiles")
+    .select("id, role, org_id")
+    .eq("id", user.id)
+    .single();
+
+  if (!currentProfile || (currentProfile.role !== "super_admin" && currentProfile.role !== "epc_admin")) {
+    redirect("/dashboard");
+  }
+
   const [usersRes, sitesRes, locsRes, teamsRes, membersRes] = await Promise.all([
     service
       .from("profiles")
@@ -49,6 +59,7 @@ export default async function UsersPage() {
         initialTeams={teamsRes.data ?? []}
         initialTeamMembers={membersRes.data ?? []}
         currentUserId={user.id}
+        currentUserRole={currentProfile.role}
       />
     </div>
   );

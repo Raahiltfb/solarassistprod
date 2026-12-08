@@ -1,6 +1,11 @@
 import { createClient } from "@/lib/supabase/server";
 import { evaluateActionDecision } from "./decision-engine";
 import { getAlarmIntelligence } from "./alarm-intelligence";
+import {
+  resolveSeniorTechnicianForOrg,
+  recordTicketActivity,
+  createUserNotification,
+} from "./senior-routing";
 import { ActionDecisionClass } from "@/lib/types";
 
 export interface AutomationResult {
@@ -52,8 +57,8 @@ export async function processAlertAutomation(
     };
   }
 
-  // 2. Fetch Context: Site, Recent Alerts Count (Recurrence), Available Technicians, and Open Work Orders
-  const [siteRes, recentAlertsRes, techsRes, openWOsRes] = await Promise.all([
+  // 2. Fetch Context: Site, Recent Alerts Count (Recurrence), and Senior Technician Owner (NEVER auto-assign junior technicians)
+  const [siteRes, recentAlertsRes, seniorTech] = await Promise.all([
     sb.from("sites").select("*").eq("id", alert.site_id).maybeSingle(),
     sb
       .from("alerts")
@@ -61,33 +66,19 @@ export async function processAlertAutomation(
       .eq("site_id", alert.site_id)
       .eq("code", alert.code)
       .gte("triggered_at", new Date(Date.now() - 7 * 86400_000).toISOString()),
-    sb.from("profiles").select("*").eq("role", "technician").eq("org_id", alert.org_id),
-    sb
-      .from("work_orders")
-      .select("technician_id")
-      .not("technician_id", "is", null)
-      .in("status", ["scheduled", "en_route", "in_progress"]),
+    resolveSeniorTechnicianForOrg(sb, alert.org_id),
   ]);
 
   const site = siteRes.data || null;
   const recentAlertsCount = recentAlertsRes.count || 1;
-  const technicians = techsRes.data || [];
-  const openWOs = openWOsRes.data || [];
 
-  const techWorkloads: Record<string, number> = {};
-  for (const wo of openWOs) {
-    if (wo.technician_id) {
-      techWorkloads[wo.technician_id] = (techWorkloads[wo.technician_id] || 0) + 1;
-    }
-  }
-
-  // 3. Evaluate Decision Engine Logic with Workload Balancing
+  // 3. Evaluate Decision Engine Logic (all technical issues route to Senior Technician queue)
   const decision = evaluateActionDecision({
     alert,
     site,
     recentAlertsCount,
-    availableTechnicians: technicians,
-    techWorkloads,
+    availableTechnicians: [],
+    techWorkloads: {},
   });
 
   // Update alert record with decision classification
@@ -145,11 +136,16 @@ export async function processAlertAutomation(
   let isNewTicket = false;
 
   if (!activeTicket) {
+    const needsPhysicalHint =
+      decision.decision_class === "DISPATCH_IMMEDIATELY" ||
+      decision.decision_class === "ESCALATE";
+
     const { data: newTicket, error: ticketErr } = await sb
       .from("tickets")
       .insert({
         org_id: alert.org_id,
         site_id: alert.site_id,
+        inverter_id: alert.inverter_id || null,
         alert_id: alert.id,
         title: `[${decision.decision_class}] ${alert.title}`,
         description: `Action Decision: ${decision.decision_class} (${decision.confidence_pct}% Confidence)\nReasoning: ${decision.reasoning}\n\n` +
@@ -158,6 +154,12 @@ export async function processAlertAutomation(
             : `Automated ticket created for alert code ${alert.code}. ${alert.description || ""}`),
         status: "open",
         priority,
+        assignee_id: seniorTech?.id || null,
+        senior_owner_id: seniorTech?.id || null,
+        troubleshooting_stage: "new",
+        requires_physical_inspection: needsPhysicalHint,
+        severity_level: alert.severity || "medium",
+        source: `oem_${alert.oem || "monitoring"}`,
         sla_due_at: new Date(Date.now() + (priority === "p1" ? 4 : priority === "p2" ? 12 : 24) * 3600 * 1000).toISOString(),
       })
       .select()
@@ -211,71 +213,40 @@ export async function processAlertAutomation(
 
       // Link ticket to alert
       await sb.from("alerts").update({ ticket_id: ticketId }).eq("id", alert.id);
+
+      // Record audit history & notify Senior Technician
+      await recordTicketActivity(sb, {
+        ticketId,
+        activityType: "issue_created",
+        message: `Technical issue automatically created from ${(alert.oem || "OEM").toUpperCase()} alert (${alert.alarm_code || alert.code}) and routed to ${seniorTech ? `Senior Technician ${seniorTech.full_name}` : "Senior Technician queue"}.`,
+        actorName: "Solar Assist Monitoring",
+        actorRole: "system",
+        metadata: { oem: alert.oem, code: alert.alarm_code || alert.code, decision_class: decision.decision_class },
+      });
+
+      if (seniorTech?.id) {
+        await createUserNotification(sb, {
+          orgId: alert.org_id,
+          recipientId: seniorTech.id,
+          ticketId,
+          eventType: "senior_issue_assigned",
+          title: `[${priority.toUpperCase()}] New Technical Issue: ${site?.name || "Site"}`,
+          message: `${alert.title} (${(alert.oem || "OEM").toUpperCase()} · ${alert.alarm_code || alert.code}) has been assigned to your troubleshooting queue.`,
+        });
+      }
     }
   }
 
-  // If automated job creation is not enabled for this decision class (e.g. INVESTIGATE or ESCALATE), return
-  if (!decision.automated_job_created) {
-    return {
-      alert_id: alertId,
-      ticket_id: ticketId,
-      work_order_id: null,
-      decision_class: decision.decision_class,
-      confidence_pct: decision.confidence_pct,
-      reasoning: decision.reasoning,
-      action: isNewTicket ? "created" : "reused",
-    };
-  }
-
-  // 5. Idempotent Work Order Lookup / Creation
-  const todayStr = new Date().toISOString().split("T")[0];
-  const woStatus = "scheduled";
-
-  const woDesc =
-    `Automated Job Dispatch [${decision.decision_class}]\n` +
-    `Decision Reasoning: ${decision.reasoning}\n` +
-    `Recommended Tech: ${decision.recommended_technician_name || "Unassigned"}\n\n` +
-    (intelligence
-      ? `OEM Definition: ${intelligence.oem_definition}\nRecommended Action: ${intelligence.recommended_action}`
-      : `Field task for alert code ${alert.code}. ${alert.description || ""}`);
-
-  const dispatchRes = await dispatchWorkOrderSafely(
-    {
-      org_id: alert.org_id,
-      site_id: alert.site_id,
-      ticket_id: ticketId!,
-      technician_id: decision.recommended_technician_id || null,
-      title: `[${decision.decision_class}] ${alert.title}`,
-      description: woDesc,
-      type: "alarm_investigation",
-      status: woStatus,
-      scheduled_date: todayStr,
-      estimated_duration_mins: priority === "p1" ? 120 : 60,
-    },
-    sb
-  );
-
-  if (dispatchRes.error || !dispatchRes.work_order) {
-    return {
-      alert_id: alertId,
-      ticket_id: ticketId,
-      work_order_id: null,
-      decision_class: decision.decision_class,
-      confidence_pct: decision.confidence_pct,
-      reasoning: decision.reasoning,
-      action: isNewTicket ? "created" : "reused",
-      reason: `Failed to create service request: ${dispatchRes.error}`,
-    };
-  }
-
+  // Technical troubleshooting issues ALWAYS remain in the Senior Technician's queue until manually delegated.
+  // Junior technicians are NEVER auto-dispatched.
   return {
     alert_id: alertId,
     ticket_id: ticketId,
-    work_order_id: dispatchRes.work_order.id,
+    work_order_id: null,
     decision_class: decision.decision_class,
     confidence_pct: decision.confidence_pct,
     reasoning: decision.reasoning,
-    action: isNewTicket || dispatchRes.action === "created" ? "created" : "reused",
+    action: isNewTicket ? "created" : "reused",
   };
 }
 

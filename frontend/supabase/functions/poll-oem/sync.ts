@@ -49,6 +49,110 @@ async function runWithConcurrency<T, R>(
 const STRING_DEVIATION_THRESHOLD = 0.25;
 const MIN_STRING_POWER_KW = 0.5; // Require at least 500W per string before analyzing string deviations
 
+async function ensureSeniorTicketForAlert(
+  supabase: any,
+  alertRow: {
+    id: string;
+    org_id: string;
+    site_id: string;
+    inverter_id?: string | null;
+    code: string;
+    alarm_code?: string | null;
+    title: string;
+    description?: string | null;
+    severity?: string | null;
+    oem?: string | null;
+    requires_technician?: boolean | null;
+    is_auto_resolvable?: boolean | null;
+    recommended_action?: string | null;
+  }
+) {
+  try {
+    const sev = String(alertRow.severity || "medium").toLowerCase();
+    const codeUpper = String(alertRow.alarm_code || alertRow.code || "").toUpperCase();
+    const titleUpper = String(alertRow.title || "").toUpperCase();
+
+    if (
+      codeUpper.includes("GRID") ||
+      codeUpper.includes("NO-GRID") ||
+      titleUpper.includes("GRID OUTAGE") ||
+      titleUpper.includes("GRID FAULT") ||
+      alertRow.requires_technician === false ||
+      (sev === "low" && !alertRow.requires_technician)
+    ) {
+      return;
+    }
+
+    const { data: existing } = await supabase
+      .from("tickets")
+      .select("id")
+      .eq("alert_id", alertRow.id)
+      .in("status", ["open", "in_progress", "on_hold"])
+      .maybeSingle();
+
+    if (existing?.id) return;
+
+    const { data: seniorTech } = await supabase
+      .from("profiles")
+      .select("id, full_name")
+      .eq("role", "senior_technician")
+      .eq("org_id", alertRow.org_id)
+      .order("created_at", { ascending: true })
+      .limit(1)
+      .maybeSingle();
+
+    const priority = sev === "critical" ? "p1" : sev === "high" ? "p2" : sev === "medium" ? "p3" : "p4";
+    const slaHours = priority === "p1" ? 4 : priority === "p2" ? 12 : 24;
+    const oemLabel = String(alertRow.oem || "monitoring").toUpperCase();
+
+    const { data: createdTicket } = await supabase
+      .from("tickets")
+      .insert({
+        org_id: alertRow.org_id,
+        site_id: alertRow.site_id,
+        inverter_id: alertRow.inverter_id || null,
+        alert_id: alertRow.id,
+        title: alertRow.title,
+        description: `${alertRow.description || alertRow.title}\n\nOEM: ${oemLabel} | Code: ${alertRow.alarm_code || alertRow.code}\nRecommended Action: ${alertRow.recommended_action || "Diagnose telemetry and determine whether remote or physical intervention is required."}`,
+        status: "open",
+        priority,
+        assignee_id: seniorTech?.id || null,
+        senior_owner_id: seniorTech?.id || null,
+        troubleshooting_stage: "new",
+        requires_physical_inspection: sev === "critical",
+        severity_level: sev,
+        source: `oem_${String(alertRow.oem || "monitoring").toLowerCase()}`,
+        sla_due_at: new Date(Date.now() + slaHours * 3600_000).toISOString(),
+      })
+      .select("id")
+      .single();
+
+    if (createdTicket?.id) {
+      await supabase.from("alerts").update({ ticket_id: createdTicket.id }).eq("id", alertRow.id);
+      await supabase.from("ticket_activity").insert({
+        ticket_id: createdTicket.id,
+        activity_type: "issue_created",
+        message: `Technical issue automatically created from ${oemLabel} alert (${alertRow.alarm_code || alertRow.code}) and assigned to Senior Technician ${seniorTech?.full_name || "Queue"}.`,
+        actor_name: "Solar Assist Monitoring",
+        actor_role: "system",
+        metadata: { oem: alertRow.oem, code: alertRow.alarm_code || alertRow.code },
+      });
+      if (seniorTech?.id) {
+        await supabase.from("user_notifications").insert({
+          org_id: alertRow.org_id,
+          recipient_id: seniorTech.id,
+          ticket_id: createdTicket.id,
+          event_type: "senior_issue_assigned",
+          title: `[${priority.toUpperCase()}] New Technical Issue (${oemLabel})`,
+          message: `${alertRow.title} (${alertRow.alarm_code || alertRow.code}) has entered your troubleshooting queue.`,
+        });
+      }
+    }
+  } catch (err: any) {
+    console.warn(`[SeniorRouting] Non-blocking warning for alert ${alertRow.id}: ${err?.message || err}`);
+  }
+}
+
 async function upsertSyntheticAlert(
   supabase: any,
   {
@@ -101,7 +205,7 @@ async function upsertSyntheticAlert(
       })
       .eq("id", existing[0].id);
   } else {
-    await supabase.from("alerts").insert([
+    const { data: insertedSynth } = await supabase.from("alerts").insert([
       {
         org_id: orgId,
         site_id: siteId,
@@ -120,7 +224,10 @@ async function upsertSyntheticAlert(
         requires_technician: true,
         recommended_action: recommendedAction,
       },
-    ]);
+    ]).select("*").single();
+    if (insertedSynth) {
+      await ensureSeniorTicketForAlert(supabase, insertedSynth);
+    }
   }
 }
 
@@ -1107,7 +1214,7 @@ export async function pollAndSyncAll(
                     distLock.assertActiveOwner();
 
                     const translated = translateAlert(alert.oem, alert.alarm_code, alert.title);
-                    await supabase.from("alerts").insert([{
+                    const { data: insertedAlert } = await supabase.from("alerts").insert([{
                       org_id: orgId,
                       site_id: siteId,
                       inverter_id: invId,
@@ -1123,7 +1230,10 @@ export async function pollAndSyncAll(
                       is_auto_resolvable: translated.is_auto_resolvable,
                       requires_technician: translated.requires_technician,
                       recommended_action: translated.recommended_action
-                    }]);
+                    }]).select("*").single();
+                    if (insertedAlert) {
+                      await ensureSeniorTicketForAlert(supabase, insertedAlert);
+                    }
                     metrics.alerts_processed++;
                   }
                 } catch (alErr: any) {

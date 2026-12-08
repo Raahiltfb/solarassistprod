@@ -12,6 +12,25 @@ const technicianBlockedRoutes = [
   "/contracts",
   "/inventory",
   "/onboarding",
+  "/senior-technician",
+  "/diagnostics",
+  "/overview",
+  "/tickets",
+  "/workforce",
+  "/operations",
+];
+
+const seniorTechnicianBlockedRoutes = [
+  "/users",
+  "/contracts",
+  "/inventory",
+  "/onboarding",
+  "/reports",
+  "/workforce",
+  "/operations",
+  "/cleaning",
+  "/technician",
+  "/client",
 ];
 
 export async function middleware(request: NextRequest) {
@@ -28,10 +47,23 @@ export async function middleware(request: NextRequest) {
     request.cookies.get("user-role")?.value;
 
   if (role === "client") {
-    if (pathname === "/dashboard" || pathname === "/") {
+    if (pathname === "/dashboard" || pathname === "/" || pathname.startsWith("/senior-technician")) {
       return NextResponse.redirect(
         new URL("/client", request.url)
       );
+    }
+  }
+
+  if (role === "senior_technician") {
+    if (pathname === "/dashboard" || pathname === "/") {
+      return NextResponse.redirect(new URL("/senior-technician", request.url));
+    }
+
+    const isBlocked = seniorTechnicianBlockedRoutes.some(
+      (route) => pathname === route || pathname.startsWith(route + "/")
+    );
+    if (isBlocked) {
+      return NextResponse.redirect(new URL("/senior-technician", request.url));
     }
   }
 
@@ -41,7 +73,9 @@ export async function middleware(request: NextRequest) {
     }
 
     const isTechnicianRoute = pathname.startsWith("/technician");
-    const isBlocked = technicianBlockedRoutes.some((route) => pathname.startsWith(route));
+    const isBlocked = technicianBlockedRoutes.some(
+      (route) => pathname === route || pathname.startsWith(route + "/")
+    );
 
     if (isBlocked && !isTechnicianRoute) {
       return NextResponse.redirect(new URL("/technician/route", request.url));

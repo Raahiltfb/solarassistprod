@@ -54,6 +54,8 @@ export async function updateSession(request: NextRequest) {
       const role = request.cookies.get("user-role")?.value;
       if (role === "client") {
         return NextResponse.redirect(new URL("/client", request.url));
+      } else if (role === "senior_technician") {
+        return NextResponse.redirect(new URL("/senior-technician", request.url));
       } else if (role === "technician") {
         return NextResponse.redirect(new URL("/technician/route", request.url));
       }

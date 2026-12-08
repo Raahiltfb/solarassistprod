@@ -2,6 +2,7 @@ export const dynamic = "force-dynamic";
 export const revalidate = 0;
 
 import { createClient, createServiceClient } from "@/lib/supabase/server";
+import { redirect } from "next/navigation";
 import Link from "next/link";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -42,6 +43,10 @@ export default async function DashboardPage() {
 
   if (!profile) {
     return null;
+  }
+
+  if (profile.role === "senior_technician") {
+    redirect("/senior-technician");
   }
 
   // =========================================================

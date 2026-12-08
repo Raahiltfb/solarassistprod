@@ -98,7 +98,15 @@ export default function ServiceRequestDetailPage({
   // Completion dialog states
   const [completeOpen, setCompleteOpen] = useState(false);
   const [completionNotes, setCompletionNotes] = useState("");
+  const [inspectionFindings, setInspectionFindings] = useState("");
+  const [equipmentObservations, setEquipmentObservations] = useState("");
+  const [incompleteReason, setIncompleteReason] = useState("");
+  const [followUpRecommendation, setFollowUpRecommendation] = useState("");
+  const [dcVoltageReading, setDcVoltageReading] = useState("");
+  const [acVoltageReading, setAcVoltageReading] = useState("");
+  const [stringCurrentReading, setStringCurrentReading] = useState("");
   const [evidencePhoto, setEvidencePhoto] = useState("");
+  const [evidencePhotosList, setEvidencePhotosList] = useState<string[]>([]);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
 
   useEffect(() => {
@@ -205,16 +213,46 @@ export default function ServiceRequestDetailPage({
     }
   }
 
-  // 2. En Route -> Check In -> In Progress
+  // 1. Accept Delegated Assignment (No GPS)
+  async function handleAcceptDelegated() {
+    setActionLoading(true);
+    try {
+      const res = await fetch(`/api/technician/delegated/${id}/progress`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "accept" }),
+      });
+      const json = await res.json();
+      if (!res.ok) return toast.error(json.error || "Failed to accept assignment");
+      toast.success(json.message || "Assignment accepted");
+      fetchData();
+    } finally {
+      setActionLoading(false);
+    }
+  }
+
+  // 2. Start Site Visit (No GPS tracking)
   async function handleCheckIn() {
     if (profile?.role === "technician" && workOrder.technician_id !== profile.id) {
       return toast.error("You can only update service requests assigned to you.");
     }
 
     setActionLoading(true);
-    const checkInTime = new Date().toISOString();
+    try {
+      if (workOrder.type !== "cleaning") {
+        const res = await fetch(`/api/technician/delegated/${id}/progress`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "start_visit" }),
+        });
+        const json = await res.json();
+        if (!res.ok) return toast.error(json.error || "Failed to start site visit");
+        toast.success(json.message || "Site visit marked In Progress");
+        fetchData();
+        return;
+      }
 
-    const applyCheckIn = async () => {
+      const checkInTime = new Date().toISOString();
       const { error } = await sb
         .from("work_orders")
         .update({
@@ -226,16 +264,14 @@ export default function ServiceRequestDetailPage({
 
       if (error) {
         toast.error(error.message);
-        setActionLoading(false);
         return;
       }
 
       toast.success("Checked in at site — Service Request status set to In Progress");
-      setActionLoading(false);
       fetchData();
-    };
-
-    applyCheckIn();
+    } finally {
+      setActionLoading(false);
+    }
   }
 
   // 3. Upload Evidence Photo
@@ -251,6 +287,7 @@ export default function ServiceRequestDetailPage({
 
       const { data } = sb.storage.from("solar-uploads").getPublicUrl(path);
       setEvidencePhoto(data.publicUrl);
+      setEvidencePhotosList((prev) => [...prev, data.publicUrl]);
       toast.success("Technical evidence photo uploaded successfully");
     } finally {
       setUploadingPhoto(false);
@@ -260,57 +297,54 @@ export default function ServiceRequestDetailPage({
   // State for typed evidence purpose
   const [evidenceType, setEvidenceType] = useState<string>("after_service");
 
-  // 4. Complete Service Request
+  // 4. Submit Delegated Visit Findings & Evidence (Sends to Senior Technician for Review — NEVER closes ticket!)
   async function handleCompleteGeneralJob() {
     if (profile?.role === "technician" && workOrder.technician_id !== profile.id) {
-      return toast.error("You can only complete service requests assigned to you.");
+      return toast.error("You can only submit evidence for jobs assigned to you.");
     }
 
-    if (!completionNotes || completionNotes.trim() === "") {
-      return toast.error("Completion findings & technical notes are mandatory.");
+    if (!inspectionFindings.trim() && !completionNotes.trim()) {
+      return toast.error("Inspection findings or work notes are mandatory.");
     }
 
-    if (!evidencePhoto) {
-      return toast.error("An evidence photo is required to complete this service request.");
+    const photosToSubmit = evidencePhotosList.length > 0
+      ? evidencePhotosList
+      : evidencePhoto
+      ? [evidencePhoto]
+      : [];
+
+    if (photosToSubmit.length === 0) {
+      return toast.error("At least one photographic evidence upload is required.");
     }
+
+    const measurements: Record<string, string> = {};
+    if (dcVoltageReading.trim()) measurements["DC Voltage (V)"] = dcVoltageReading.trim();
+    if (acVoltageReading.trim()) measurements["AC Voltage (V)"] = acVoltageReading.trim();
+    if (stringCurrentReading.trim()) measurements["String Current (A)"] = stringCurrentReading.trim();
 
     setActionLoading(true);
     try {
-      const completedTime = new Date().toISOString();
-      const updatedDescription = `${workOrder.description ? workOrder.description + "\n\n" : ""}Completion Notes: ${completionNotes.trim()}\nEvidence Type: ${evidenceType}\nEvidence Photo: ${evidencePhoto}`;
+      const res = await fetch(`/api/technician/delegated/${id}/progress`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "submit_evidence",
+          work_notes: completionNotes.trim(),
+          inspection_findings: inspectionFindings.trim(),
+          equipment_observations: equipmentObservations.trim(),
+          incomplete_reason: incompleteReason.trim(),
+          follow_up_recommendation: followUpRecommendation.trim(),
+          measurements,
+          evidence_photos: photosToSubmit,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) return toast.error(json.error || "Failed to submit evidence");
 
-      const { error } = await sb
-        .from("work_orders")
-        .update({
-          status: "completed",
-          completed_at: completedTime,
-          description: updatedDescription,
-          updated_at: completedTime,
-        })
-        .eq("id", id);
-
-      if (error) return toast.error(error.message);
-
-      if (workOrder.ticket_id) {
-        await sb
-          .from("tickets")
-          .update({
-            status: "in_progress",
-            after_photo_url: evidencePhoto,
-            technician_remarks: `[Field Work Completed - Evidence: ${evidenceType}] ${completionNotes.trim()}`,
-          })
-          .eq("id", workOrder.ticket_id);
-
-        if (profile?.id) {
-          await sb.from("maintenance_remarks").insert({
-            ticket_id: workOrder.ticket_id,
-            author_id: profile.id,
-            body: `Field Service Request completed. Underlying Ticket remains IN_PROGRESS pending automated telemetry recovery verification. Notes: ${completionNotes.trim()}`,
-          });
-        }
-      }
-
-      toast.success("Service Request completed. Ticket set to Under Telemetry Verification.");
+      toast.success(
+        json.message ||
+          "Evidence submitted! Issue is now Awaiting Senior Technician Review."
+      );
       setCompleteOpen(false);
       fetchData();
     } finally {
@@ -457,9 +491,29 @@ export default function ServiceRequestDetailPage({
             </div>
           </div>
 
+          {workOrder.delegation_instructions && (
+            <div className="space-y-1.5 border border-indigo-300 bg-indigo-50/40 dark:bg-indigo-950/20 p-3 rounded-lg">
+              <Label className="text-xs font-semibold text-indigo-800 dark:text-indigo-300">
+                Senior Technician Instructions &amp; Diagnostic Context
+              </Label>
+              <p className="text-sm text-foreground whitespace-pre-wrap">
+                {workOrder.delegation_instructions}
+              </p>
+            </div>
+          )}
+
+          {workOrder.senior_review_notes && workOrder.senior_review_outcome === "further_action_required" && (
+            <div className="space-y-1 border border-amber-400 bg-amber-50/60 dark:bg-amber-950/30 p-3 rounded-lg text-xs">
+              <div className="font-semibold text-amber-900 dark:text-amber-200">
+                Senior Technician Requested Further Action
+              </div>
+              <p className="text-amber-800 dark:text-amber-300">{workOrder.senior_review_notes}</p>
+            </div>
+          )}
+
           {workOrder.description && (
             <div className="space-y-1.5">
-              <Label className="text-xs font-semibold text-muted-foreground">Task Instructions / Notes</Label>
+              <Label className="text-xs font-semibold text-muted-foreground">Task Notes &amp; History</Label>
               <p className="text-sm text-foreground bg-card p-3 rounded-md border whitespace-pre-wrap">
                 {workOrder.description}
               </p>
@@ -503,7 +557,7 @@ export default function ServiceRequestDetailPage({
               </p>
               {workOrder.tickets && (
                 <p className="text-emerald-700 font-medium pt-1">
-                  Incident Status: Ticket remains in progress until telemetry verifies recovery.
+                  Incident Status: Submitted for Senior Technician review &amp; verification. Only the Senior Technician can resolve or close the underlying technical issue.
                 </p>
               )}
             </div>
@@ -514,14 +568,16 @@ export default function ServiceRequestDetailPage({
             <div className="border rounded-lg p-3 bg-blue-50/50 border-blue-200 text-xs space-y-1">
               <span className="font-semibold text-blue-900 flex items-center gap-1.5">
                 <FileText className="h-4 w-4 text-blue-600" />
-                Linked Originating Ticket & Telemetry Verification State
+                Linked Technical Issue ({workOrder.tickets.priority?.toUpperCase()})
               </span>
               <p className="text-blue-800">
-                Ticket Title: <strong>{workOrder.tickets.title}</strong> ({workOrder.tickets.priority?.toUpperCase()})
+                Issue: <strong>{workOrder.tickets.title}</strong>
               </p>
-              <Link href={`/tickets/${workOrder.tickets.id}`} className="text-blue-700 underline font-medium block mt-1">
-                View Full Ticket Details &rarr;
-              </Link>
+              {!isTechnician && (
+                <Link href={`/senior-technician/issues/${workOrder.tickets.id}`} className="text-blue-700 underline font-medium block mt-1">
+                  Open in Senior Technician Diagnosis Workbench &rarr;
+                </Link>
+              )}
             </div>
           )}
         </CardContent>
@@ -537,7 +593,31 @@ export default function ServiceRequestDetailPage({
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-3 pt-1">
-            {workOrder.status === "scheduled" && (
+            {workOrder.status === "scheduled" && workOrder.type !== "cleaning" && (
+              <div className="space-y-2">
+                {!workOrder.accepted_at && (
+                  <Button
+                    onClick={handleAcceptDelegated}
+                    disabled={actionLoading}
+                    variant="outline"
+                    className="w-full h-11 text-sm font-semibold border-indigo-400 text-indigo-700"
+                  >
+                    <Check className="h-4 w-4 mr-2" />
+                    Accept Delegated Assignment
+                  </Button>
+                )}
+                <Button
+                  onClick={handleCheckIn}
+                  disabled={actionLoading}
+                  className="w-full h-14 text-base font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-lg"
+                >
+                  <UserCheck className="h-5 w-5 mr-2" />
+                  Start Site Visit (In Progress)
+                </Button>
+              </div>
+            )}
+
+            {workOrder.status === "scheduled" && workOrder.type === "cleaning" && (
               <Button
                 onClick={handleStartTravel}
                 disabled={actionLoading}
@@ -580,46 +660,83 @@ export default function ServiceRequestDetailPage({
                       </Button>
                     </DialogTrigger>
 
-                    <DialogContent>
+                    <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
                       <DialogHeader>
-                        <DialogTitle>Complete Technical Service Request</DialogTitle>
-                        <DialogDescription>
-                          Record mandatory completion findings and upload typed visual evidence.
+                        <DialogTitle>Submit Inspection Findings &amp; Evidence</DialogTitle>
+                        <DialogDescription className="text-xs">
+                          Record site inspection findings, measurements, and photos. Submission sends this visit to the Senior Technician for review — it does not close the technical issue.
                         </DialogDescription>
                       </DialogHeader>
 
-                      <div className="space-y-4 py-2 text-xs">
-                        <div className="space-y-1.5">
-                          <Label className="font-semibold text-foreground">
-                            Completion Findings / Notes <span className="text-red-500 font-bold">* (Mandatory)</span>
-                          </Label>
+                      <div className="space-y-3 py-2 text-xs">
+                        <div className="space-y-1">
+                          <Label className="font-semibold">Inspection Findings <span className="text-red-500">*</span></Label>
                           <Textarea
-                            placeholder="Describe physical actions taken, measurements, replaced components, or site observations..."
+                            placeholder="What did you observe on site? (e.g. DC isolator tripped, loose MC4 connector on String #2)..."
+                            value={inspectionFindings}
+                            onChange={(e) => setInspectionFindings(e.target.value)}
+                            className="h-20 text-xs"
+                          />
+                        </div>
+
+                        <div className="space-y-1">
+                          <Label className="font-semibold">Work Notes / Physical Actions Taken</Label>
+                          <Textarea
+                            placeholder="Actions performed on site..."
                             value={completionNotes}
                             onChange={(e) => setCompletionNotes(e.target.value)}
-                            className="h-24 text-xs"
+                            className="h-16 text-xs"
+                          />
+                        </div>
+
+                        <div className="grid grid-cols-3 gap-2">
+                          <div className="space-y-1">
+                            <Label className="text-[11px]">DC Voltage (V)</Label>
+                            <Input placeholder="e.g. 620V" value={dcVoltageReading} onChange={(e) => setDcVoltageReading(e.target.value)} className="h-8 text-xs font-mono" />
+                          </div>
+                          <div className="space-y-1">
+                            <Label className="text-[11px]">AC Voltage (V)</Label>
+                            <Input placeholder="e.g. 240V" value={acVoltageReading} onChange={(e) => setAcVoltageReading(e.target.value)} className="h-8 text-xs font-mono" />
+                          </div>
+                          <div className="space-y-1">
+                            <Label className="text-[11px]">String Current (A)</Label>
+                            <Input placeholder="e.g. 8.4A" value={stringCurrentReading} onChange={(e) => setStringCurrentReading(e.target.value)} className="h-8 text-xs font-mono" />
+                          </div>
+                        </div>
+
+                        <div className="space-y-1">
+                          <Label className="font-semibold">Equipment Observations</Label>
+                          <Input
+                            placeholder="Inverter LCD state, LEDs, cabling, breaker condition..."
+                            value={equipmentObservations}
+                            onChange={(e) => setEquipmentObservations(e.target.value)}
+                            className="h-8 text-xs"
+                          />
+                        </div>
+
+                        <div className="space-y-1">
+                          <Label className="font-semibold">Reason for Incomplete Work (if applicable)</Label>
+                          <Input
+                            placeholder="Leave blank if completed, or note missing spare/access issue..."
+                            value={incompleteReason}
+                            onChange={(e) => setIncompleteReason(e.target.value)}
+                            className="h-8 text-xs"
+                          />
+                        </div>
+
+                        <div className="space-y-1">
+                          <Label className="font-semibold">Recommendation for Further Intervention</Label>
+                          <Input
+                            placeholder="e.g. Needs replacement fuse / Senior Tech visit / OEM warranty ticket..."
+                            value={followUpRecommendation}
+                            onChange={(e) => setFollowUpRecommendation(e.target.value)}
+                            className="h-8 text-xs"
                           />
                         </div>
 
                         <div className="space-y-1.5">
-                          <Label className="font-semibold text-foreground">Evidence Photo Type</Label>
-                          <Select value={evidenceType} onValueChange={setEvidenceType}>
-                            <SelectTrigger className="h-8 text-xs">
-                              <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent className="text-xs">
-                              <SelectItem value="before_service">Before Service</SelectItem>
-                              <SelectItem value="after_service">After Service</SelectItem>
-                              <SelectItem value="equipment_condition">Equipment Condition</SelectItem>
-                              <SelectItem value="fault_evidence">Fault Evidence</SelectItem>
-                              <SelectItem value="repair_evidence">Repair Evidence</SelectItem>
-                            </SelectContent>
-                          </Select>
-                        </div>
-
-                        <div className="space-y-1.5">
-                          <Label className="font-semibold text-foreground">
-                            Visual Evidence Photo <span className="text-red-500 font-bold">* (Required)</span>
+                          <Label className="font-semibold">
+                            Photographic Evidence <span className="text-red-500">* (At least 1 photo)</span>
                           </Label>
                           <Input
                             type="file"
@@ -630,13 +747,11 @@ export default function ServiceRequestDetailPage({
                             className="h-9 text-xs"
                           />
                           {uploadingPhoto && (
-                            <p className="text-xs text-muted-foreground animate-pulse">
-                              Uploading photo...
-                            </p>
+                            <p className="text-xs text-muted-foreground animate-pulse">Uploading photo...</p>
                           )}
-                          {evidencePhoto && (
+                          {evidencePhotosList.length > 0 && (
                             <p className="text-xs text-emerald-600 font-medium">
-                              ✓ Evidence photo uploaded successfully
+                              ✓ {evidencePhotosList.length} photo(s) attached
                             </p>
                           )}
                         </div>
@@ -646,9 +761,9 @@ export default function ServiceRequestDetailPage({
                         <Button
                           onClick={handleCompleteGeneralJob}
                           disabled={actionLoading || uploadingPhoto}
-                          className="w-full text-xs h-9"
+                          className="w-full text-xs h-9 bg-indigo-600 hover:bg-indigo-700 text-white"
                         >
-                          Confirm &amp; Mark Completed
+                          Submit Findings for Senior Technician Review
                         </Button>
                       </DialogFooter>
                     </DialogContent>

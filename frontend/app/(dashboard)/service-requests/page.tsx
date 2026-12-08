@@ -432,13 +432,25 @@ function ServiceRequestsContent() {
       (wo) => wo.technician_id === currentProfile?.id || (wo.team_id && myTeamIds.includes(wo.team_id))
     );
 
+    // Separate Delegated Technical Troubleshooting Jobs vs Cleaning Jobs clearly
+    const delegatedTechJobs = myJobs.filter(
+      (wo) => wo.type !== "cleaning" && !["completed", "cancelled"].includes(wo.status)
+    );
+    const awaitingSeniorReviewJobs = myJobs.filter(
+      (wo) =>
+        wo.type !== "cleaning" &&
+        wo.status === "completed" &&
+        wo.tickets &&
+        !["resolved", "closed"].includes(wo.tickets.status)
+    );
+
     const activeJob = myJobs.find((wo) =>
       ["en_route", "in_progress"].includes(wo.status)
     );
 
     const todayJobs = myJobs
       .filter(
-        (wo) => wo.scheduled_date === todayStr && !["completed", "cancelled"].includes(wo.status)
+        (wo) => wo.type === "cleaning" && wo.scheduled_date === todayStr && !["completed", "cancelled"].includes(wo.status)
       )
       .sort((a, b) => {
         const rankA = getPriorityRank(a);
@@ -449,7 +461,7 @@ function ServiceRequestsContent() {
 
     const upcomingJobs = myJobs
       .filter((wo) => {
-        if (!wo.scheduled_date || ["completed", "cancelled"].includes(wo.status)) return false;
+        if (wo.type !== "cleaning" || !wo.scheduled_date || ["completed", "cancelled"].includes(wo.status)) return false;
         const d = diffCalendarDays(wo.scheduled_date, todayStr);
         return d >= 1 && d <= 2;
       })
@@ -511,12 +523,79 @@ function ServiceRequestsContent() {
           </Card>
         )}
 
-        {/* TODAY'S SCHEDULE */}
+        {/* DELEGATED TECHNICAL TROUBLESHOOTING JOBS (Manually Delegated by Senior Technician) */}
         <div className="space-y-3">
           <div className="flex items-center justify-between">
             <h2 className="text-lg font-semibold flex items-center gap-2">
-              <Calendar className="h-5 w-5 text-primary" />
-              Today's Schedule ({todayJobs.length})
+              <Wrench className="h-5 w-5 text-indigo-600" />
+              Delegated Technical Jobs ({delegatedTechJobs.length})
+            </h2>
+            {awaitingSeniorReviewJobs.length > 0 && (
+              <Badge variant="outline" className="text-[11px] border-amber-400 text-amber-700 bg-amber-50">
+                {awaitingSeniorReviewJobs.length} Awaiting Senior Review
+              </Badge>
+            )}
+          </div>
+
+          {delegatedTechJobs.length === 0 ? (
+            <Card className="border-dashed p-5 text-center">
+              <p className="font-medium text-sm">No delegated technical troubleshooting jobs</p>
+              <p className="text-xs text-muted-foreground mt-1">
+                Technical site visits appear here only when manually delegated to you by the Senior Technician.
+              </p>
+            </Card>
+          ) : (
+            delegatedTechJobs.map((job) => (
+              <Card key={job.id} className="border-indigo-300 dark:border-indigo-800 bg-indigo-50/30 dark:bg-indigo-950/20 shadow-sm">
+                <CardContent className="p-4 space-y-2.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Badge className="bg-indigo-600 text-white text-[10px]">Delegated by Senior Tech</Badge>
+                        {job.tickets?.priority && (
+                          <Badge variant="outline" className="uppercase font-mono text-[10px]">
+                            {job.tickets.priority}
+                          </Badge>
+                        )}
+                      </div>
+                      <h3 className="font-bold text-base mt-1.5 leading-snug">{job.title}</h3>
+                    </div>
+                    <Badge variant="outline" className={statusBadges[job.status as WorkOrderStatus]}>
+                      {job.status.replace("_", " ")}
+                    </Badge>
+                  </div>
+
+                  <div className="text-xs text-muted-foreground space-y-1">
+                    <div className="flex items-center gap-1.5 font-medium text-foreground">
+                      <MapPin className="h-3.5 w-3.5 text-indigo-600 shrink-0" />
+                      {job.sites?.name} {job.sites?.location ? `(${job.sites.location})` : ""}
+                    </div>
+                    <div>Expected Visit Date: <strong className="font-mono text-foreground">{job.scheduled_date || "Flexible"}</strong></div>
+                    {job.delegation_instructions && (
+                      <div className="p-2 rounded bg-background border text-foreground mt-1">
+                        <span className="text-[10px] uppercase tracking-wider text-muted-foreground block">Senior Tech Instructions</span>
+                        <p className="line-clamp-2">{job.delegation_instructions}</p>
+                      </div>
+                    )}
+                  </div>
+
+                  <Link href={`/service-requests/${job.id}`} className="block pt-1">
+                    <Button className="w-full h-10 text-sm font-semibold bg-indigo-600 hover:bg-indigo-700 text-white">
+                      Open Technical Job &amp; Submit Evidence
+                    </Button>
+                  </Link>
+                </CardContent>
+              </Card>
+            ))
+          )}
+        </div>
+
+        {/* TODAY'S CLEANING SCHEDULE */}
+        <div className="space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-lg font-semibold flex items-center gap-2">
+              <SprayCan className="h-5 w-5 text-emerald-600" />
+              Today&apos;s Cleaning Schedule ({todayJobs.length})
             </h2>
           </div>
 

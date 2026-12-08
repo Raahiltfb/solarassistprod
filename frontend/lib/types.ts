@@ -1,12 +1,24 @@
 // Shared TypeScript types mirroring the Supabase schema.
 
-export type Role = "super_admin" | "epc_admin" | "technician" | "client";
+export type Role = "super_admin" | "epc_admin" | "senior_technician" | "technician" | "client";
 
 export type AlertSeverity = "low" | "medium" | "high" | "critical";
 export type AlertStatus = "open" | "acknowledged" | "resolved";
 export type TicketStatus = "open" | "in_progress" | "on_hold" | "resolved" | "closed";
 export type TicketPriority = "p1" | "p2" | "p3" | "p4";
-export type OemProvider = "solis" | "growatt" | "sungrow";
+export type OemProvider = "solis" | "growatt" | "sungrow" | "feston" | "suryalogix";
+export type TroubleshootingStage =
+  | "new"
+  | "acknowledged"
+  | "diagnosing"
+  | "physical_inspection_required"
+  | "delegated"
+  | "visit_in_progress"
+  | "awaiting_senior_review"
+  | "resolved"
+  | "closed"
+  | "escalated";
+export type ResolutionMode = "auto_resolved" | "remote_resolved" | "physically_resolved";
 export type InverterStatus = "online" | "offline" | "fault" | "standby";
 
 export type WorkOrderType = "cleaning" | "maintenance" | "inspection" | "alarm_investigation";

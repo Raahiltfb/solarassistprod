@@ -17,6 +17,40 @@ export default async function SettingsPage() {
   // Client Role Account Settings:
   // Overhauled view showing ONLY username, site name, and the option to change password.
   // Integrations, API keys, sub-navigation tabs and developer options are excluded.
+  if (profile?.role === "senior_technician") {
+    return (
+      <div className="max-w-2xl mx-auto space-y-6" data-testid="senior-tech-settings-page">
+        <div>
+          <h1 className="text-2xl sm:text-3xl font-display font-semibold">Account Settings</h1>
+          <p className="text-sm text-muted-foreground mt-1">Manage your Senior Technician account and password.</p>
+        </div>
+
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-lg">Account Information</CardTitle>
+            <CardDescription>Operational troubleshooting role credentials.</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4 text-sm">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between py-2 border-b">
+              <span className="text-muted-foreground font-medium">Full Name</span>
+              <span className="font-semibold text-foreground">{profile.full_name || "—"}</span>
+            </div>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between py-2 border-b">
+              <span className="text-muted-foreground font-medium">Username</span>
+              <span className="font-mono font-semibold text-foreground">@{profile.username || "—"}</span>
+            </div>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between py-2">
+              <span className="text-muted-foreground font-medium">Role</span>
+              <Badge variant="secondary">Senior Technician</Badge>
+            </div>
+          </CardContent>
+        </Card>
+
+        <ClientChangePasswordForm />
+      </div>
+    );
+  }
+
   if (profile?.role === "client") {
     const serviceClient = createServiceClient();
     let sitesQuery = serviceClient.from("sites").select("id, name").order("name");

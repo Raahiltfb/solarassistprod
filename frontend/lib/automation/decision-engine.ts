@@ -111,11 +111,13 @@ export function evaluateActionDecision({
     return {
       decision_class: "ESCALATE",
       confidence_pct: 95,
-      reasoning: `Recurring fault detected (${recentAlertsCount} occurrences in 7 days). Automated repair attempt failed or persistent hardware defect suspected. Mandatory senior engineering review required.`,
+      reasoning: `Recurring fault detected (${recentAlertsCount} occurrences in 7 days). Routed to Senior Technician troubleshooting queue for root-cause review and manual field delegation if physical inspection is required.`,
       affected_capacity_kwp: affectedCapacityKwp,
       recurrence_count_7d: recentAlertsCount,
+      recommended_technician_id: null,
+      recommended_technician_name: null,
       automated_ticket_created: true,
-      automated_job_created: true,
+      automated_job_created: false,
       admin_override_required: true,
     };
   }
@@ -133,6 +135,8 @@ export function evaluateActionDecision({
       reasoning: `External grid outage detected on ${site?.name || "site"}. No physical technician visit required. Client and operations notified of grid downtime.`,
       affected_capacity_kwp: affectedCapacityKwp,
       recurrence_count_7d: recentAlertsCount,
+      recommended_technician_id: null,
+      recommended_technician_name: null,
       automated_ticket_created: false,
       automated_job_created: false,
       admin_override_required: false,
@@ -150,56 +154,45 @@ export function evaluateActionDecision({
       reasoning: `Transient non-critical telemetry anomaly (${alarmCode}). System monitoring for persistence; no immediate field intervention required.`,
       affected_capacity_kwp: affectedCapacityKwp,
       recurrence_count_7d: recentAlertsCount,
+      recommended_technician_id: null,
+      recommended_technician_name: null,
       automated_ticket_created: false,
       automated_job_created: false,
       admin_override_required: false,
     };
   }
 
-  // Find optimal technician for dispatch / schedule (balancing workload + proximity)
-  let nearestMatch: { technician: Profile; distanceKm: number } | null = null;
-  if (site && availableTechnicians.length > 0) {
-    nearestMatch = findNearestTechnician(
-      site.latitude || 19.076,
-      site.longitude || 72.877,
-      availableTechnicians,
-      techWorkloads
-    );
-  }
+  // Note: Technical troubleshooting issues ALWAYS route to the Senior Technician queue first.
+  // Junior/site technicians are NEVER auto-assigned; physical visits are delegated manually by the Senior Technician.
 
   // 4. Check DISPATCH_IMMEDIATELY Classification (Critical severity / shutdown / isolation fault)
   if (alert.severity === "critical" || titleUpper.includes("SHUTDOWN") || codeUpper.includes("ISO")) {
-    const techName = nearestMatch?.technician.full_name || "Nearest Field Tech";
-    const distStr = nearestMatch ? ` (~${nearestMatch.distanceKm.toFixed(1)} km away)` : "";
-
     return {
       decision_class: "DISPATCH_IMMEDIATELY",
       confidence_pct: 95,
-      reasoning: `Critical plant outage/fault (${alarmCode}: ${alert.title}). Pre-authorized urgent dispatch created. Assigned to ${techName}${distStr} to prevent active generation loss (${affectedCapacityKwp} kWp risk).`,
+      reasoning: `Critical plant outage/fault (${alarmCode}: ${alert.title}). Routed to Senior Technician command queue for immediate diagnosis and manual delegation if physical site intervention is required (${affectedCapacityKwp} kWp at risk).`,
       affected_capacity_kwp: affectedCapacityKwp,
       recurrence_count_7d: recentAlertsCount,
-      recommended_technician_id: nearestMatch?.technician.id || null,
-      recommended_technician_name: nearestMatch?.technician.full_name || null,
+      recommended_technician_id: null,
+      recommended_technician_name: null,
       automated_ticket_created: true,
-      automated_job_created: true,
+      automated_job_created: false,
       admin_override_required: false,
     };
   }
 
   // 5. Check SCHEDULE Classification (High severity / string underperformance / maintenance)
   if (alert.severity === "high" || titleUpper.includes("STRING") || titleUpper.includes("UNDERPERFORM")) {
-    const techName = nearestMatch?.technician.full_name || "Assigned Field Tech";
-
     return {
       decision_class: "SCHEDULE",
       confidence_pct: 85,
-      reasoning: `Performance degradation detected (${alarmCode}). Non-urgent physical inspection scheduled in daily routing window. Recommended tech: ${techName}.`,
+      reasoning: `Performance degradation detected (${alarmCode}). Routed to Senior Technician troubleshooting queue for remote verification and optional field delegation.`,
       affected_capacity_kwp: affectedCapacityKwp,
       recurrence_count_7d: recentAlertsCount,
-      recommended_technician_id: nearestMatch?.technician.id || null,
-      recommended_technician_name: nearestMatch?.technician.full_name || null,
+      recommended_technician_id: null,
+      recommended_technician_name: null,
       automated_ticket_created: true,
-      automated_job_created: true,
+      automated_job_created: false,
       admin_override_required: false,
     };
   }
@@ -208,9 +201,11 @@ export function evaluateActionDecision({
   return {
     decision_class: "INVESTIGATE",
     confidence_pct: 70,
-    reasoning: `Operational alert (${alarmCode}) requires human analysis. Ticket created and queued for admin review before technician dispatch.`,
+    reasoning: `Operational alert (${alarmCode}) requires technical diagnosis. Ticket created and routed to Senior Technician queue.`,
     affected_capacity_kwp: affectedCapacityKwp,
     recurrence_count_7d: recentAlertsCount,
+    recommended_technician_id: null,
+    recommended_technician_name: null,
     automated_ticket_created: true,
     automated_job_created: false,
     admin_override_required: true,

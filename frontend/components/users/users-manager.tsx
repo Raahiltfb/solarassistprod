@@ -86,6 +86,7 @@ interface UsersManagerProps {
   initialTeams: TeamLite[];
   initialTeamMembers: Array<{ team_id: string; technician_id: string }>;
   currentUserId: string;
+  currentUserRole?: string;
 }
 
 function suggestUsername(fullName: string): string {
@@ -107,14 +108,16 @@ export function UsersManager({
   initialTeams,
   initialTeamMembers,
   currentUserId,
+  currentUserRole = "epc_admin",
 }: UsersManagerProps) {
+  const isSuperAdmin = currentUserRole === "super_admin";
   const [users, setUsers] = useState<UserRecord[]>(initialUsers);
   const [sites, setSites] = useState<SiteLite[]>(initialSites);
   const [locations] = useState<LocationLite[]>(initialLocations);
   const [teams] = useState<TeamLite[]>(initialTeams);
   const [teamMembers, setTeamMembers] = useState(initialTeamMembers);
 
-  const [roleFilter, setRoleFilter] = useState<"all" | "technician" | "client" | "admin">("all");
+  const [roleFilter, setRoleFilter] = useState<"all" | "senior_technician" | "technician" | "client" | "admin">("all");
   const [search, setSearch] = useState("");
 
   // Create User Dialog
@@ -124,7 +127,7 @@ export function UsersManager({
   const [usernameTouched, setUsernameTouched] = useState(false);
   const [siteSearch, setSiteSearch] = useState("");
   const [createForm, setCreateForm] = useState({
-    role: "technician" as "technician" | "client" | "epc_admin",
+    role: "technician" as "senior_technician" | "technician" | "client" | "epc_admin" | "super_admin",
     full_name: "",
     username: "",
     password: "SolarAssist@1234",
@@ -204,6 +207,7 @@ export function UsersManager({
   }, [sites]);
 
   // Counts
+  const seniorTechCount = users.filter((u) => u.role === "senior_technician").length;
   const techCount = users.filter((u) => u.role === "technician").length;
   const clientCount = users.filter((u) => u.role === "client").length;
   const adminCount = users.filter((u) => u.role === "epc_admin" || u.role === "super_admin").length;
@@ -211,6 +215,7 @@ export function UsersManager({
   const filteredUsers = useMemo(() => {
     const q = search.trim().toLowerCase();
     return users.filter((u) => {
+      if (roleFilter === "senior_technician" && u.role !== "senior_technician") return false;
       if (roleFilter === "technician" && u.role !== "technician") return false;
       if (roleFilter === "client" && u.role !== "client") return false;
       if (roleFilter === "admin" && u.role !== "epc_admin" && u.role !== "super_admin") return false;
@@ -225,7 +230,7 @@ export function UsersManager({
     });
   }, [users, roleFilter, search, sitesByClientId]);
 
-  function openCreateDialog(defaultRole: "technician" | "client" | "epc_admin") {
+  function openCreateDialog(defaultRole: "senior_technician" | "technician" | "client" | "epc_admin" | "super_admin") {
     setUsernameTouched(false);
     setSiteSearch("");
     setShowCreatePwd(false);
@@ -439,16 +444,32 @@ export function UsersManager({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          {isSuperAdmin && (
+            <Button
+              onClick={() => openCreateDialog("epc_admin")}
+              variant="outline"
+              className="gap-2 text-xs border-amber-500/40 text-amber-700 dark:text-amber-400 hover:bg-amber-500/10"
+            >
+              <ShieldCheck className="h-4 w-4" /> Add Admin
+            </Button>
+          )}
+          <Button
+            onClick={() => openCreateDialog("senior_technician")}
+            variant="outline"
+            className="gap-2 text-xs border-indigo-500/40 text-indigo-700 dark:text-indigo-400 hover:bg-indigo-500/10"
+          >
+            <UserPlus className="h-4 w-4" /> Add Senior Technician
+          </Button>
           <Button onClick={() => openCreateDialog("technician")} className="gap-2 text-xs">
-            <Wrench className="h-4 w-4" /> Add Technician Login
+            <Wrench className="h-4 w-4" /> Add Technician
           </Button>
           <Button
             onClick={() => openCreateDialog("client")}
             variant="outline"
             className="gap-2 text-xs border-primary/40 text-primary hover:bg-primary/5"
           >
-            <Building2 className="h-4 w-4" /> Add Client Login
+            <Building2 className="h-4 w-4" /> Add Client
           </Button>
         </div>
       </div>
@@ -507,6 +528,7 @@ export function UsersManager({
           {(
             [
               ["all", `All (${users.length})`],
+              ["senior_technician", `Senior Techs (${seniorTechCount})`],
               ["technician", `Technicians (${techCount})`],
               ["client", `Clients (${clientCount})`],
               ["admin", `Admins (${adminCount})`],
@@ -602,6 +624,8 @@ export function UsersManager({
                           ) : (
                             <span className="text-amber-600 dark:text-amber-400">No sites linked</span>
                           )
+                        ) : u.role === "senior_technician" ? (
+                          <span>Fleet Troubleshooting Owner · Cleaning (Read-Only)</span>
                         ) : u.role === "technician" ? (
                           <span>
                             {techTeam ? `Team: ${techTeam.name}` : "All Assigned Sites"}
@@ -630,31 +654,42 @@ export function UsersManager({
                               Sites ({clientSites.length})
                             </Button>
                           )}
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() => {
-                              setResetTarget(u);
-                              setResetPasswordVal("SolarAssist@1234");
-                            }}
-                            className="h-7 px-2 text-xs gap-1"
-                            title="Reset Password"
-                          >
-                            <KeyRound className="h-3.5 w-3.5" />
-                            Reset
-                          </Button>
-                          {!isSelf && (
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => handleDeleteUser(u)}
-                              disabled={deletingId === u.id}
-                              className="h-7 px-2 text-destructive hover:bg-destructive/10"
-                              title="Remove Login"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </Button>
-                          )}
+                          {(() => {
+                            const canManageTarget =
+                              isSuperAdmin ||
+                              (u.role !== "super_admin" && u.role !== "epc_admin");
+                            return (
+                              <>
+                                {canManageTarget && (
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    onClick={() => {
+                                      setResetTarget(u);
+                                      setResetPasswordVal("SolarAssist@1234");
+                                    }}
+                                    className="h-7 px-2 text-xs gap-1"
+                                    title="Reset Password"
+                                  >
+                                    <KeyRound className="h-3.5 w-3.5" />
+                                    Reset
+                                  </Button>
+                                )}
+                                {!isSelf && canManageTarget && (
+                                  <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    onClick={() => handleDeleteUser(u)}
+                                    disabled={deletingId === u.id}
+                                    className="h-7 px-2 text-destructive hover:bg-destructive/10"
+                                    title="Remove Login"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </Button>
+                                )}
+                              </>
+                            );
+                          })()}
                         </div>
                       </TableCell>
                     </TableRow>
@@ -675,8 +710,12 @@ export function UsersManager({
               Create{" "}
               {createForm.role === "client"
                 ? "Client Portal"
+                : createForm.role === "senior_technician"
+                ? "Senior Technician"
                 : createForm.role === "technician"
                 ? "Technician"
+                : createForm.role === "super_admin"
+                ? "Super Admin"
                 : "Admin"}{" "}
               Login
             </DialogTitle>
@@ -689,13 +728,20 @@ export function UsersManager({
             {/* Role Selector */}
             <div className="space-y-1.5">
               <Label className="text-xs font-semibold">Account Type *</Label>
-              <div className="grid grid-cols-3 gap-2">
-                {(
-                  [
-                    ["technician", "Technician", Wrench],
-                    ["client", "Client Portal", Building2],
-                    ["epc_admin", "Admin", ShieldCheck],
-                  ] as const
+              <div className={`grid gap-2 ${isSuperAdmin ? "grid-cols-2 sm:grid-cols-3" : "grid-cols-3"}`}>
+                {(isSuperAdmin
+                  ? ([
+                      ["senior_technician", "Senior Tech", UserPlus],
+                      ["technician", "Technician", Wrench],
+                      ["client", "Client Portal", Building2],
+                      ["epc_admin", "Admin", ShieldCheck],
+                      ["super_admin", "Super Admin", ShieldCheck],
+                    ] as const)
+                  : ([
+                      ["senior_technician", "Senior Tech", UserPlus],
+                      ["technician", "Technician", Wrench],
+                      ["client", "Client Portal", Building2],
+                    ] as const)
                 ).map(([roleVal, label, Icon]) => (
                   <button
                     key={roleVal}
@@ -712,6 +758,11 @@ export function UsersManager({
                   </button>
                 ))}
               </div>
+              {!isSuperAdmin && (
+                <p className="text-[11px] text-muted-foreground">
+                  Admin accounts can create roles below Admin (Senior Technician, Site Technician, and Client).
+                </p>
+              )}
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
