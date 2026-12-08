@@ -2,6 +2,7 @@ import fs from "fs";
 import path from "path";
 import { createClient } from "@supabase/supabase-js";
 import { processAlertAutomation } from "../lib/automation/engine";
+import { formatClientServiceRequests } from "../lib/client-sanitizer";
 
 const envPath = path.resolve(__dirname, "../.env.local");
 const env = Object.fromEntries(
@@ -343,6 +344,98 @@ async function main() {
     assert(
       !clientLeaked,
       "Scenario 18: Tenant/client isolation strictly enforced — client cannot read other sites' technical tickets"
+    );
+
+    // Scenario 19: Legacy auto-dispatched non-cleaning WO guard (DB trigger strips junior technician when delegated_by & created_by are null)
+    const { data: legacyWo } = await service
+      .from("work_orders")
+      .insert({
+        org_id: ORG_ID,
+        site_id: testSite.id,
+        ticket_id: festonTicketId,
+        technician_id: faisal.id,
+        title: "[TEST] Legacy Auto-Dispatched WO",
+        type: "alarm_investigation",
+        status: "scheduled",
+      })
+      .select("*")
+      .single();
+    if (legacyWo?.id) createdWoIds.push(legacyWo.id);
+    assert(
+      Boolean(legacyWo?.id && legacyWo.technician_id === null && legacyWo.status === "draft"),
+      "Scenario 19: DB trigger blocks legacy automated non-cleaning WO from assigning junior technician",
+      `tech=${legacyWo?.technician_id}, status=${legacyWo?.status}`
+    );
+
+    // Scenario 20: Client Portal sanitizer reflects Senior Tech diagnosis, review, remote vs physical resolution accurately
+    const sitesMap = new Map([[testSite.id, testSite]]);
+    const clientReqs = formatClientServiceRequests(
+      [
+        {
+          id: "t-diag",
+          site_id: testSite.id,
+          title: "Inverter Fault",
+          status: "in_progress",
+          assignee_id: umesh.id,
+          senior_owner_id: umesh.id,
+          troubleshooting_stage: "diagnosing",
+          created_at: new Date().toISOString(),
+        },
+        {
+          id: "t-rev",
+          site_id: testSite.id,
+          title: "String Disconnect",
+          status: "in_progress",
+          senior_owner_id: umesh.id,
+          delegated_technician_id: faisal.id,
+          troubleshooting_stage: "awaiting_senior_review",
+          created_at: new Date().toISOString(),
+        },
+        {
+          id: "t-rem",
+          site_id: testSite.id,
+          title: "Comm Glitch",
+          status: "resolved",
+          resolution_mode: "remote_resolved",
+          verification_notes: "Remote inverter communication restored and verified.",
+          created_at: new Date().toISOString(),
+          resolved_at: new Date().toISOString(),
+        },
+        {
+          id: "t-phys",
+          site_id: testSite.id,
+          title: "DC Switch Trip",
+          status: "resolved",
+          resolution_mode: "physically_resolved",
+          verification_notes: "DC isolator reset on site and output verified.",
+          created_at: new Date().toISOString(),
+          resolved_at: new Date().toISOString(),
+        },
+      ],
+      [
+        {
+          id: "wo-phys",
+          ticket_id: "t-phys",
+          status: "completed",
+          evidence_photos: ["https://example.com/proof.jpg"],
+        },
+      ],
+      sitesMap
+    );
+    const byId = new Map(clientReqs.map((r) => [r.id, r]));
+    assert(
+      byId.get("t-diag")?.statusLabel === "Under Engineering Diagnosis" &&
+        byId.get("t-rev")?.statusLabel === "Work Completed · Engineering Review" &&
+        byId.get("t-rem")?.statusLabel === "Resolved Remotely & Verified" &&
+        byId.get("t-phys")?.statusLabel === "Physically Resolved & Verified" &&
+        byId.get("t-phys")?.afterPhotoUrl === "https://example.com/proof.jpg",
+      "Scenario 20: Client Portal accurately displays Senior Tech diagnosis, review, remote resolution, and verified physical resolution with photos",
+      `labels=${JSON.stringify({
+        diag: byId.get("t-diag")?.statusLabel,
+        rev: byId.get("t-rev")?.statusLabel,
+        rem: byId.get("t-rem")?.statusLabel,
+        phys: byId.get("t-phys")?.statusLabel,
+      })}`
     );
 
     await Promise.all([

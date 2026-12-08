@@ -23,6 +23,7 @@ interface SitesConfigurationTableProps {
   siteStatusMap?: Record<string, "ONLINE" | "OFFLINE" | "PARTIALLY ONLINE">;
   siteAlertsMap?: Record<string, number>;
   initialStatusFilter?: "all" | "online" | "offline" | "errors" | "cleaning_only";
+  readOnly?: boolean;
 }
 
 export function SitesConfigurationTable({
@@ -32,6 +33,7 @@ export function SitesConfigurationTable({
   siteStatusMap = {},
   siteAlertsMap = {},
   initialStatusFilter = "all",
+  readOnly = false,
 }: SitesConfigurationTableProps) {
   const sb = createClient();
   const [searchQuery, setSearchQuery] = useState("");
@@ -253,14 +255,16 @@ export function SitesConfigurationTable({
 
         {/* Search, Sort & Bulk Action */}
         <div className="flex items-center gap-2">
-          <Button
-            onClick={() => setAddSiteOpen(true)}
-            size="sm"
-            className="text-xs h-8 gap-1.5 bg-primary text-primary-foreground shrink-0"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            <span>New Site</span>
-          </Button>
+          {!readOnly && (
+            <Button
+              onClick={() => setAddSiteOpen(true)}
+              size="sm"
+              className="text-xs h-8 gap-1.5 bg-primary text-primary-foreground shrink-0"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>New Site</span>
+            </Button>
+          )}
 
           <div className="relative w-full sm:w-52">
             <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
@@ -289,15 +293,17 @@ export function SitesConfigurationTable({
             </select>
           </div>
 
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => setBulkDialogOpen(true)}
-            className="text-xs h-8 gap-1.5 text-muted-foreground hover:text-foreground shrink-0"
-          >
-            <Layers className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Bulk configure</span>
-          </Button>
+          {!readOnly && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setBulkDialogOpen(true)}
+              className="text-xs h-8 gap-1.5 text-muted-foreground hover:text-foreground shrink-0"
+            >
+              <Layers className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Bulk configure</span>
+            </Button>
+          )}
         </div>
       </div>
 
@@ -406,18 +412,24 @@ export function SitesConfigurationTable({
                     )}
                   </TableCell>
                   <TableCell className="py-3.5 px-4 text-right">
-                    <Button
-                      size="sm"
-                      variant={isCustom ? "outline" : "default"}
-                      className="h-7 text-xs gap-1"
-                      onClick={() => {
-                        setSingleSite(site);
-                        setSingleDialogOpen(true);
-                      }}
-                    >
-                      <Settings className="h-3 w-3" />
-                      <span>{isCustom ? "Edit policy" : "Configure"}</span>
-                    </Button>
+                    {readOnly ? (
+                      <Button asChild size="sm" variant="outline" className="h-7 text-xs gap-1">
+                        <Link href={`/sites/${site.id}`}>View Site</Link>
+                      </Button>
+                    ) : (
+                      <Button
+                        size="sm"
+                        variant={isCustom ? "outline" : "default"}
+                        className="h-7 text-xs gap-1"
+                        onClick={() => {
+                          setSingleSite(site);
+                          setSingleDialogOpen(true);
+                        }}
+                      >
+                        <Settings className="h-3 w-3" />
+                        <span>{isCustom ? "Edit policy" : "Configure"}</span>
+                      </Button>
+                    )}
                   </TableCell>
                 </TableRow>
               );

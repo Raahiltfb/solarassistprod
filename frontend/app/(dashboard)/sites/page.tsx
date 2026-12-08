@@ -35,14 +35,24 @@ export default async function SitesPage({
   const defaultTab = tab === "table" ? "table" : tab === "grid" || normalizedStatus === "offline" ? "grid" : "table";
 
   const sb = await createClient();
+  const { data: { user } } = await sb.auth.getUser();
 
-  const [sitesRes, invertersRes, alertsRes, rulesRes, locsRes] = await Promise.all([
+  const [profileRes, sitesRes, invertersRes, alertsRes, rulesRes, locsRes] = await Promise.all([
+    user ? sb.from("profiles").select("role").eq("id", user.id).maybeSingle() : Promise.resolve({ data: null }),
     sb.from("sites").select("*").order("name"),
     sb.from("inverters").select("id, status, site_id, capacity_kw, last_seen_at"),
     sb.from("alerts").select("id, site_id").eq("status", "open"),
     sb.from("site_cleaning_rules").select("*"),
     sb.from("cleaning_locations").select("id, name"),
   ]);
+
+  const isSeniorTech = profileRes.data?.role === "senior_technician";
+  const resolvedDefaultTab =
+    tab === "table"
+      ? "table"
+      : tab === "grid" || normalizedStatus === "offline" || isSeniorTech
+      ? "grid"
+      : "table";
 
   const sites = sitesRes.data ?? [];
   const inverters = invertersRes.data ?? [];
@@ -140,10 +150,10 @@ export default async function SitesPage({
         <p className="text-sm text-muted-foreground mt-1">Solar installations, capacity specs, and technical asset configurations.</p>
       </div>
 
-      <Tabs defaultValue={defaultTab} className="space-y-6">
+      <Tabs defaultValue={resolvedDefaultTab} className="space-y-6">
         <TabsList className="bg-muted p-1">
           <TabsTrigger value="table" className="text-xs font-semibold px-4">
-            Operational Cleaning Configuration ({sites.length})
+            {isSeniorTech ? `Site Directory & Policies (${sites.length})` : `Operational Cleaning Configuration (${sites.length})`}
           </TabsTrigger>
           <TabsTrigger value="grid" className="text-xs font-semibold px-4">
             Fleet Telemetry Cards ({sites.length})
@@ -158,6 +168,7 @@ export default async function SitesPage({
             siteStatusMap={siteStatusMap}
             siteAlertsMap={siteAlertsMap}
             initialStatusFilter={initialTableFilter}
+            readOnly={isSeniorTech}
           />
         </TabsContent>
 

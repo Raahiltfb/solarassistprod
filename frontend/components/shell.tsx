@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { LayoutDashboard, Activity, Building2, Bell, Ticket, SprayCan, Wrench, Navigation, BarChart3, Users, Settings, LogOut, User as UserIcon, MoreHorizontal, Package, FileCheck2, PlusCircle } from "lucide-react";
 import { ThemeToggle } from "@/components/theme-toggle";
+import { NotificationBell } from "@/components/notification-bell";
 import { ROLE_LABELS } from "@/lib/permissions";
 import type { Profile } from "@/lib/types";
 
@@ -60,7 +61,7 @@ const NAV = [
     mobileLabel: "Operations",
     icon: Wrench,
     roles: ["super_admin", "epc_admin"],
-    subPaths: ["/tickets", "/operations/routes", "/workforce"],
+    subPaths: ["/tickets", "/operations/routes", "/workforce", "/senior-technician"],
   },
   {
     href: "/cleaning",
@@ -111,7 +112,7 @@ const NAV = [
     subPaths: ["/users"],
   },
 
-  // Senior Technician Role (Technical Troubleshooting Command Centre)
+  // Senior Technician Role (Technical Troubleshooting Command Centre + Full Assets & Monitoring)
   {
     href: "/senior-technician",
     label: "Command Centre",
@@ -130,16 +131,24 @@ const NAV = [
   },
   {
     href: "/overview",
-    label: "Fleet Monitoring",
+    label: "Fleet Overview",
     mobileLabel: "Fleet",
+    icon: Activity,
+    roles: ["senior_technician"],
+    subPaths: [],
+  },
+  {
+    href: "/sites",
+    label: "Assets",
+    mobileLabel: "Assets",
     icon: Building2,
     roles: ["senior_technician"],
-    subPaths: ["/sites", "/inverters", "/alerts"],
+    subPaths: ["/alerts", "/inverters"],
   },
   {
     href: "/diagnostics",
-    label: "Diagnostics",
-    mobileLabel: "Diag",
+    label: "Technical Intelligence",
+    mobileLabel: "Tech Intel",
     icon: Activity,
     roles: ["senior_technician"],
     subPaths: [],
@@ -253,6 +262,7 @@ export function Shell({ profile, children }: { profile: Profile; children: React
             <span className="text-[11px] sm:text-xs px-2.5 py-0.5 sm:py-1 rounded-full bg-primary/10 text-primary font-semibold">
               {ROLE_LABELS[profile.role]}
             </span>
+            {profile.role !== "client" && <NotificationBell role={profile.role} />}
             <ThemeToggle />
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
@@ -293,7 +303,10 @@ export function Shell({ profile, children }: { profile: Profile; children: React
         {/* Fixed Mobile Bottom Navigation Bar (Native Mobile PWA feel) */}
         {(() => {
           const isOverflow = items.length > 5;
-          const primaryHrefs = ["/dashboard", "/service-requests", "/cleaning", "/sites"];
+          const primaryHrefs =
+            profile.role === "senior_technician"
+              ? ["/senior-technician", "/senior-technician/queue", "/sites", "/diagnostics"]
+              : ["/dashboard", "/service-requests", "/cleaning", "/sites"];
           const primaryItems = isOverflow 
             ? items.filter((it) => primaryHrefs.includes(it.href)) 
             : items;

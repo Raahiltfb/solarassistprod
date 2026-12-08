@@ -20,6 +20,7 @@ const HUB_TABS = {
     { href: "/cleaning/policies", label: "Site Policies", icon: Settings },
   ],
   operations: [
+    { href: "/senior-technician/queue", label: "Troubleshooting Queue", icon: Wrench },
     { href: "/service-requests", label: "Technical Work Orders", icon: Wrench },
     { href: "/tickets", label: "Incidents & Tickets", icon: Ticket },
     { href: "/operations/routes", label: "Routes & Dispatch", icon: Navigation },
@@ -51,7 +52,10 @@ export function SubNav({ hub }: SubNavProps) {
   const allTabs = HUB_TABS[hub] || [];
   const tabs = allTabs.filter((tab) => {
     if (role === "technician") {
-      if (tab.href === "/inventory" || tab.href === "/workforce") return false;
+      if (tab.href === "/inventory" || tab.href === "/workforce" || tab.href === "/senior-technician/queue") return false;
+    }
+    if (role === "senior_technician") {
+      if (tab.href === "/onboarding") return false;
     }
     return true;
   });

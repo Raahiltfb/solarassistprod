@@ -126,19 +126,31 @@ export default function TicketDetailsPage({
     }
 
     if (targetTicket) {
-      let assigneeProfile = targetTicket.profiles || null;
-      if (targetTicket.assignee_id && !assigneeProfile) {
-        const { data: profData } = await supabase
+      const profileIdsToFetch = Array.from(
+        new Set(
+          [
+            targetTicket.assignee_id,
+            targetTicket.senior_owner_id,
+            targetTicket.delegated_technician_id,
+            targetTicket.verified_by,
+          ].filter(Boolean)
+        )
+      );
+      let profMap = new Map<string, any>();
+      if (profileIdsToFetch.length > 0) {
+        const { data: profRows } = await supabase
           .from("profiles")
-          .select("full_name, email")
-          .eq("id", targetTicket.assignee_id)
-          .maybeSingle();
-        assigneeProfile = profData;
+          .select("id, full_name, email, role")
+          .in("id", profileIdsToFetch);
+        for (const p of profRows ?? []) profMap.set(p.id, p);
       }
 
       const enrichedTicket = {
         ...targetTicket,
-        profiles: assigneeProfile,
+        profiles: targetTicket.assignee_id ? profMap.get(targetTicket.assignee_id) || targetTicket.profiles || null : null,
+        senior_owner: targetTicket.senior_owner_id ? profMap.get(targetTicket.senior_owner_id) || null : null,
+        delegated_technician: targetTicket.delegated_technician_id ? profMap.get(targetTicket.delegated_technician_id) || null : null,
+        verified_by_profile: targetTicket.verified_by ? profMap.get(targetTicket.verified_by) || null : null,
       };
 
       setTicket(enrichedTicket);
@@ -307,10 +319,32 @@ export default function TicketDetailsPage({
           <p className="mt-1 text-xs text-muted-foreground font-mono">ID: {ticket.id}</p>
         </div>
 
-        <div className="flex flex-wrap gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {["super_admin", "epc_admin", "senior_technician"].includes(profile?.role || "") && (
+            <Button asChild size="sm" variant="outline" className="text-xs gap-1.5 border-indigo-400 text-indigo-700 dark:text-indigo-300">
+              <Link href={`/senior-technician/issues/${ticket.id}`}>
+                Open Diagnosis Workbench <ExternalLink className="h-3.5 w-3.5" />
+              </Link>
+            </Button>
+          )}
           <Badge variant="outline" className={`text-xs px-3 py-1 font-semibold capitalize ${statusColors[ticket.status] || ""}`}>
             {ticket.status.replace("_", " ")}
           </Badge>
+          {ticket.troubleshooting_stage && (
+            <Badge
+              variant={ticket.troubleshooting_stage === "awaiting_senior_review" ? "default" : "secondary"}
+              className={`text-xs px-2.5 py-1 capitalize ${
+                ticket.troubleshooting_stage === "awaiting_senior_review" ? "bg-amber-600 text-white" : ""
+              }`}
+            >
+              Stage: {ticket.troubleshooting_stage.replace(/_/g, " ")}
+            </Badge>
+          )}
+          {ticket.resolution_mode && (
+            <Badge variant="outline" className="text-xs px-2.5 py-1 capitalize border-emerald-400 text-emerald-700 dark:text-emerald-300">
+              {ticket.resolution_mode.replace(/_/g, " ")}
+            </Badge>
+          )}
 
           <Badge variant="outline" className={`text-xs px-3 py-1 font-semibold uppercase ${priorityColors[ticket.priority] || ""}`}>
             {ticket.priority}
@@ -379,13 +413,82 @@ export default function TicketDetailsPage({
               <span className="text-muted-foreground">Alert:</span>
               <strong className="text-foreground">{ticket.alerts?.title || "No linked alert"}</strong>
             </div>
+            <div className="flex justify-between py-1 border-b">
+              <span className="text-muted-foreground">Technical Owner (Senior Tech):</span>
+              <strong className="text-foreground">{ticket.senior_owner?.full_name || ticket.profiles?.full_name || "Unassigned"}</strong>
+            </div>
+            <div className="flex justify-between py-1 border-b">
+              <span className="text-muted-foreground">Delegated Field Tech:</span>
+              <strong className="text-indigo-700 dark:text-indigo-300">{ticket.delegated_technician?.full_name || "Not delegated (Remote / Senior Tech)"}</strong>
+            </div>
             <div className="flex justify-between py-1">
-              <span className="text-muted-foreground">Assigned Technician:</span>
-              <strong className="text-foreground">{ticket.profiles?.full_name || "Unassigned"}</strong>
+              <span className="text-muted-foreground">Verified By:</span>
+              <strong className="text-foreground">{ticket.verified_by_profile?.full_name || "Pending verification"}</strong>
             </div>
           </CardContent>
         </Card>
       </div>
+
+      {/* Senior Technician Diagnosis, Delegation & Review Summary (Visible to Admins & Senior Techs) */}
+      {(ticket.diagnostic_notes || ticket.delegation_instructions || linkedWorkOrder?.execution_findings || linkedWorkOrder?.senior_review_notes) && (
+        <Card className="shadow-sm border-indigo-200 dark:border-indigo-900/60 bg-indigo-50/20 dark:bg-indigo-950/15">
+          <CardHeader className="pb-2">
+            <CardTitle className="text-sm font-semibold flex items-center gap-2 text-indigo-900 dark:text-indigo-200">
+              <UserCheck className="h-4 w-4 text-indigo-600" />
+              Senior Technician Diagnosis, Delegation &amp; Field Results
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3 text-xs">
+            {ticket.diagnostic_notes && (
+              <div className="p-3 rounded-lg bg-background border space-y-1">
+                <div className="font-semibold text-foreground">Senior Technician Diagnostic Notes</div>
+                <pre className="whitespace-pre-wrap font-sans text-muted-foreground leading-relaxed">{ticket.diagnostic_notes}</pre>
+              </div>
+            )}
+            {ticket.delegation_instructions && (
+              <div className="p-3 rounded-lg bg-background border space-y-1">
+                <div className="font-semibold text-foreground">
+                  Delegation Instructions {ticket.delegation_reason ? `(${ticket.delegation_reason})` : ""}
+                  {ticket.expected_visit_date ? ` · Expected Visit: ${ticket.expected_visit_date}` : ""}
+                </div>
+                <p className="text-muted-foreground whitespace-pre-wrap">{ticket.delegation_instructions}</p>
+              </div>
+            )}
+            {linkedWorkOrder?.execution_findings && (
+              <div className="p-3 rounded-lg bg-background border space-y-2">
+                <div className="font-semibold text-foreground">Site Technician Execution Findings &amp; Measurements</div>
+                <pre className="whitespace-pre-wrap font-sans text-muted-foreground leading-relaxed">{linkedWorkOrder.execution_findings}</pre>
+                {linkedWorkOrder.measurements_json && Object.keys(linkedWorkOrder.measurements_json).length > 0 && (
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    {Object.entries(linkedWorkOrder.measurements_json).map(([k, v]) => (
+                      <Badge key={k} variant="secondary" className="font-mono text-[10px]">
+                        {k}: {String(v)}
+                      </Badge>
+                    ))}
+                  </div>
+                )}
+                {Array.isArray(linkedWorkOrder.evidence_photos) && linkedWorkOrder.evidence_photos.length > 0 && (
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
+                    {linkedWorkOrder.evidence_photos.map((url: string, idx: number) => (
+                      <a key={idx} href={url} target="_blank" rel="noopener noreferrer" className="block rounded border overflow-hidden">
+                        <img src={url} alt={`Evidence ${idx + 1}`} className="w-full h-24 object-cover" />
+                      </a>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+            {linkedWorkOrder?.senior_review_notes && (
+              <div className="p-3 rounded-lg bg-emerald-50/60 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-900 space-y-1">
+                <div className="font-semibold text-emerald-900 dark:text-emerald-200">
+                  Senior Technician Verification ({(linkedWorkOrder.senior_review_outcome || "reviewed").replace(/_/g, " ")})
+                </div>
+                <p className="text-emerald-800 dark:text-emerald-300">{linkedWorkOrder.senior_review_notes}</p>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      )}
 
       {/* Telemetry Resolution Verification Card (Phase 6) */}
       <TelemetryVerificationCard

@@ -782,30 +782,44 @@ export function formatClientServiceRequests(
     let resolutionSummary: string | undefined = undefined;
 
     const hasCompletedWorkOrder = linkedWo && (linkedWo.status === "completed" || Boolean(linkedWo.completed_at));
+    const woEvidencePhotos: string[] = Array.isArray(linkedWo?.evidence_photos)
+      ? linkedWo.evidence_photos.filter((u: any) => typeof u === "string" && u.trim().length > 0)
+      : [];
     const hasPhysicalEvidence = Boolean(
-      ticket.before_photo_url || 
-      ticket.after_photo_url || 
-      linkedWo?.before_photo_url || 
-      linkedWo?.after_photo_url
+      ticket.before_photo_url ||
+      ticket.after_photo_url ||
+      linkedWo?.before_photo_url ||
+      linkedWo?.after_photo_url ||
+      woEvidencePhotos.length > 0
     );
-    const hasAssignedTechnician = Boolean(
-      ticket.assignee_id || 
-      linkedWo?.assigned_technician_id
+    const hasDelegatedTechnician = Boolean(
+      ticket.delegated_technician_id ||
+      (linkedWo && linkedWo.type !== "cleaning" && (linkedWo.technician_id || linkedWo.assigned_technician_id))
     );
+    const stage = String(ticket.troubleshooting_stage || "").toLowerCase();
+    const resMode = String(ticket.resolution_mode || "").toLowerCase();
 
     const isClosedOrResolved = ticket.status === "closed" || ticket.status === "resolved";
 
     if (isClosedOrResolved) {
-      if (hasCompletedWorkOrder || hasPhysicalEvidence) {
+      if (resMode === "physically_resolved" || (resMode !== "remote_resolved" && (hasCompletedWorkOrder || hasPhysicalEvidence))) {
         status = "physically_resolved";
-        statusLabel = "Physically Resolved";
+        statusLabel = "Physically Resolved & Verified";
         statusBadgeVariant = "success";
         resolutionType = "technician";
-        actionTakenLabel = "On-Site Physical Service";
+        actionTakenLabel = "On-Site Service & Senior Verification";
         explanation = ticket.post_repair_metric
-          ? `Physically resolved. Technician completed on-site work; post-service verification confirmed: ${ticket.post_repair_metric}`
-          : "Physically resolved. A field technician completed on-site service and verified operational recovery.";
-        resolutionSummary = "Technician on-site intervention completed and verified.";
+          ? `Physically resolved and verified by our senior engineering team. Post-service telemetry confirmed: ${ticket.post_repair_metric}`
+          : "Physically resolved. On-site technical service was completed and verified by our senior engineering team.";
+        resolutionSummary = "On-site physical intervention completed and verified by Solar Assist engineering.";
+      } else if (resMode === "remote_resolved") {
+        status = "auto_resolved";
+        statusLabel = "Resolved Remotely & Verified";
+        statusBadgeVariant = "success";
+        resolutionType = "automated";
+        actionTakenLabel = "Remote Engineering Resolution";
+        explanation = "Resolved remotely by Solar Assist senior engineering without requiring a site visit. Live inverter parameters confirmed normal.";
+        resolutionSummary = "Diagnosed and resolved remotely by Solar Assist senior engineering; system operating normally.";
       } else {
         // Automatically resolved without physical work
         status = "auto_resolved";
@@ -816,42 +830,59 @@ export function formatClientServiceRequests(
         explanation = "Automatically resolved. Subsequent inverter telemetry indicates that the condition has returned to normal. No physical intervention was recorded.";
         resolutionSummary = "Subsequent inverter telemetry verified condition returned to normal baseline. No physical intervention was recorded.";
       }
-    } else if (ticket.status === "escalated" || (ticket.priority === "p1" && ticket.status === "on_hold")) {
+    } else if (stage === "escalated" || ticket.status === "escalated" || (ticket.priority === "p1" && ticket.status === "on_hold")) {
       status = "escalated";
       statusLabel = "Escalated";
       statusBadgeVariant = "destructive";
       resolutionType = "none";
-      actionTakenLabel = "Engineering Escalation";
-      explanation = "Escalated to tier-2 engineering for further root-cause investigation.";
-      resolutionSummary = "Escalated to engineering.";
-    } else if (linkedWo?.status === "in_progress" || ticket.status === "in_progress") {
+      actionTakenLabel = "Senior Engineering Escalation";
+      explanation = "Escalated to senior engineering for priority root-cause investigation and corrective planning.";
+      resolutionSummary = "Escalated to senior engineering.";
+    } else if (stage === "awaiting_senior_review") {
       status = "in_progress";
-      statusLabel = "Work in Progress";
+      statusLabel = "Work Completed · Engineering Review";
       statusBadgeVariant = "warning";
       resolutionType = "technician";
-      actionTakenLabel = "Technician Active On Site";
-      explanation = "Technician is currently on site performing physical inspection and maintenance.";
-    } else if (linkedWo?.status === "dispatched" || linkedWo?.status === "en_route" || (hasAssignedTechnician && !linkedWo?.scheduled_date)) {
-      status = "dispatched";
-      statusLabel = "Technician Dispatched";
+      actionTakenLabel = "Senior Engineering Verification";
+      explanation = "On-site technical inspection is complete. Our senior engineering team is reviewing field findings and verifying full system recovery.";
+    } else if (stage === "visit_in_progress" || (hasDelegatedTechnician && linkedWo?.status === "in_progress")) {
+      status = "in_progress";
+      statusLabel = "Technician On-Site";
       statusBadgeVariant = "warning";
       resolutionType = "technician";
-      actionTakenLabel = "Field Technician Dispatched";
-      explanation = "Field technician has been assigned and dispatched for site inspection.";
-    } else if (linkedWo?.status === "scheduled" || linkedWo?.scheduled_date) {
+      actionTakenLabel = "Field Inspection In Progress";
+      explanation = "A certified Solar Assist technician is currently on site performing physical inspection and corrective checks.";
+    } else if (stage === "delegated" || (hasDelegatedTechnician && (linkedWo?.status === "scheduled" || linkedWo?.status === "en_route" || ticket.expected_visit_date))) {
       status = "scheduled";
-      statusLabel = "Inspection Scheduled";
+      statusLabel = "Site Inspection Scheduled";
       statusBadgeVariant = "warning";
       resolutionType = "technician";
-      actionTakenLabel = "Service Visit Scheduled";
-      explanation = `Field service visit scheduled for ${linkedWo.scheduled_date}.`;
-    } else if (ticket.status === "acknowledged") {
+      actionTakenLabel = "Delegated Field Inspection";
+      const visitDate = ticket.expected_visit_date || linkedWo?.scheduled_date;
+      explanation = visitDate
+        ? `Following engineering diagnosis, a physical site inspection has been scheduled for ${visitDate}.`
+        : "Following engineering diagnosis, a field technician has been assigned for physical site inspection.";
+    } else if (stage === "physical_inspection_required") {
       status = "acknowledged";
-      statusLabel = "Acknowledged";
+      statusLabel = "Physical Inspection Planned";
+      statusBadgeVariant = "warning";
+      resolutionType = "none";
+      actionTakenLabel = "Engineering Diagnosis";
+      explanation = "Our senior engineering team determined a physical site check is needed and is coordinating technician dispatch.";
+    } else if (stage === "diagnosing" || ticket.status === "in_progress") {
+      status = "acknowledged";
+      statusLabel = "Under Engineering Diagnosis";
       statusBadgeVariant = "secondary";
       resolutionType = "none";
-      actionTakenLabel = "Operator Acknowledged";
-      explanation = "Acknowledged by operations. Monitored closely under 24/7 supervision; no physical intervention scheduled.";
+      actionTakenLabel = "Remote Engineering Diagnosis";
+      explanation = "Solar Assist senior engineering team is actively analyzing live inverter and string telemetry to determine the root cause.";
+    } else if (stage === "acknowledged" || ticket.status === "acknowledged") {
+      status = "acknowledged";
+      statusLabel = "Acknowledged by Engineering";
+      statusBadgeVariant = "secondary";
+      resolutionType = "none";
+      actionTakenLabel = "Senior Engineering Queue";
+      explanation = "Acknowledged by Solar Assist engineering team and queued for technical diagnosis.";
     } else {
       status = "reported";
       statusLabel = "Detected & Monitored";
@@ -863,10 +894,26 @@ export function formatClientServiceRequests(
 
     const workflowSteps = generateWorkflowSteps(status, {
       created: ticket.created_at,
-      updated: linkedWo?.completed_at || ticket.resolved_at || ticket.created_at,
+      updated: linkedWo?.completed_at || ticket.verified_at || ticket.resolved_at || ticket.created_at,
       resolved: ticket.resolved_at,
-      scheduledDate: linkedWo?.scheduled_date,
+      scheduledDate: ticket.expected_visit_date || linkedWo?.scheduled_date,
     });
+
+    const sanitizedFindings =
+      isClosedOrResolved && (ticket.verification_notes || linkedWo?.senior_review_notes)
+        ? (ticket.verification_notes || linkedWo?.senior_review_notes)
+        : null;
+
+    const resolvedBeforePhoto =
+      ticket.before_photo_url ||
+      linkedWo?.before_photo_url ||
+      linkedWo?.tickets?.before_photo_url ||
+      (woEvidencePhotos.length > 1 ? woEvidencePhotos[0] : null);
+    const resolvedAfterPhoto =
+      ticket.after_photo_url ||
+      linkedWo?.after_photo_url ||
+      linkedWo?.tickets?.after_photo_url ||
+      (woEvidencePhotos.length > 0 ? woEvidencePhotos[woEvidencePhotos.length - 1] : null);
 
     requests.push({
       id: ticket.id,
@@ -881,16 +928,16 @@ export function formatClientServiceRequests(
       actionTakenLabel,
       explanation,
       whatIsGoingOn: macro.whatIsGoingOn,
-      whatSaIsDoing: macro.whatSaIsDoing,
+      whatSaIsDoing: explanation,
       resolutionSummary,
-      technicianFindings: ticket.verification_notes || linkedWo?.remarks || null,
+      technicianFindings: sanitizedFindings,
       preRepairMetric: ticket.pre_repair_metric || null,
       postRepairMetric: ticket.post_repair_metric || null,
       createdAt: ticket.created_at,
-      updatedAt: linkedWo?.completed_at || ticket.resolved_at || ticket.created_at,
+      updatedAt: linkedWo?.completed_at || ticket.verified_at || ticket.resolved_at || ticket.created_at,
       resolvedAt: ticket.resolved_at,
-      beforePhotoUrl: ticket.before_photo_url || linkedWo?.before_photo_url || linkedWo?.tickets?.before_photo_url || null,
-      afterPhotoUrl: ticket.after_photo_url || linkedWo?.after_photo_url || linkedWo?.tickets?.after_photo_url || null,
+      beforePhotoUrl: resolvedBeforePhoto,
+      afterPhotoUrl: resolvedAfterPhoto,
       workflowSteps,
     });
   }

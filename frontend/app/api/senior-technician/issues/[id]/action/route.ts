@@ -434,6 +434,26 @@ export async function POST(
           metadata: { work_order_id: latestWo.id, resolution_mode: "physically_resolved" },
         });
 
+        // Notify org admins that Senior Tech verified physical resolution
+        const { data: adminsToNotify } = await service
+          .from("profiles")
+          .select("id")
+          .or(`org_id.eq.${ticket.org_id},role.eq.super_admin`)
+          .in("role", ["epc_admin", "super_admin"]);
+        for (const adm of adminsToNotify ?? []) {
+          if (adm.id === user.id) continue;
+          await createUserNotification(service, {
+            orgId: ticket.org_id,
+            recipientId: adm.id,
+            actorId: user.id,
+            ticketId,
+            workOrderId: latestWo.id,
+            eventType: "senior_issue_resolved",
+            title: `Physically Resolved & Verified: ${ticket.sites?.name || "Site"}`,
+            message: `${actorName} verified field work for "${ticket.title}". ${reviewNotes}`.trim(),
+          });
+        }
+
         return NextResponse.json({
           success: true,
           message: `Delegated work verified and issue marked ${nextStatus} (Physically Resolved).`,
@@ -535,6 +555,24 @@ export async function POST(
         actorRole: profile.role,
         metadata: { resolution_mode: "remote_resolved" },
       });
+
+      const { data: adminsRemote } = await service
+        .from("profiles")
+        .select("id")
+        .or(`org_id.eq.${ticket.org_id},role.eq.super_admin`)
+        .in("role", ["epc_admin", "super_admin"]);
+      for (const adm of adminsRemote ?? []) {
+        if (adm.id === user.id) continue;
+        await createUserNotification(service, {
+          orgId: ticket.org_id,
+          recipientId: adm.id,
+          actorId: user.id,
+          ticketId,
+          eventType: "senior_issue_resolved_remote",
+          title: `Resolved Remotely: ${ticket.sites?.name || "Site"}`,
+          message: `${actorName} resolved "${ticket.title}" remotely. Notes: ${notes.slice(0, 160)}`,
+        });
+      }
 
       return NextResponse.json({ success: true, message: "Issue marked Resolved (Remote Resolution)." });
     }
