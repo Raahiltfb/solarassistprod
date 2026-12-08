@@ -422,7 +422,9 @@ export default async function SiteDetailPage({
                     const crew = isAdmin ? resolveCleaningLogCrew(c, canonicalVisits, allTeams) : null;
                     return (
                       <TableRow key={c.id}>
-                        <TableCell>{formatDate(c.performed_at)}</TableCell>
+                        <TableCell className="font-mono">
+                          {isAdmin ? formatDateTime(c.performed_at) : formatDate(c.performed_at)}
+                        </TableCell>
                         {isAdmin && crew && (
                           <TableCell>
                             <CleaningLogCrewInfo crew={crew} compact />

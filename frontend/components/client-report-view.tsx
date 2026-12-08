@@ -31,12 +31,15 @@ import {
   Clock,
   Layers,
   FileText,
-  Activity
+  Activity,
+  GitCompareArrows
 } from "lucide-react";
 import { 
   ResponsiveContainer, 
   BarChart, 
   Bar, 
+  LineChart,
+  Line,
   XAxis, 
   YAxis, 
   Tooltip, 
@@ -101,6 +104,62 @@ export interface AvailableMonthOption {
   isLatestThree?: boolean;
 }
 
+export interface ComparisonSeriesItem {
+  id: string;
+  name: string;
+  capacity_kwp: number;
+  location?: string | null;
+  total_generation_kwh: number;
+  expected_generation_kwh: number;
+  specific_yield: number;
+  performance_ratio: number | null;
+  availability_pct: number;
+  estimated_value_inr: number | null;
+  daily_generation: Record<string, number>;
+}
+
+export interface ReportInverterItem {
+  id: string;
+  site_id: string;
+  site_name: string;
+  name: string;
+  oem?: string | null;
+  model?: string | null;
+  capacity_kw: number;
+  total_generation_kwh: number;
+  specific_yield: number;
+  availability_pct: number;
+  share_of_site_pct: number;
+  daily_generation: Record<string, number>;
+}
+
+export interface ReportInverterSiteGroup {
+  site_id: string;
+  site_name: string;
+  site_capacity_kwp: number;
+  cumulative_generation_kwh: number;
+  cumulative_specific_yield: number;
+  inverters: ReportInverterItem[];
+}
+
+export interface ClientFilterOption {
+  id: string;
+  label: string;
+}
+
+const COMPARE_COLORS = [
+  "#10b981", // emerald
+  "#3b82f6", // blue
+  "#f59e0b", // amber
+  "#8b5cf6", // violet
+  "#ef4444", // rose/red
+  "#06b6d4", // cyan
+  "#f97316", // orange
+  "#6366f1", // indigo
+  "#14b8a6", // teal
+  "#ec4899", // pink
+];
+
 interface ClientReportViewProps {
   clientName: string;
   organizationName: string;
@@ -119,6 +178,13 @@ interface ClientReportViewProps {
   incidents: ReportIncident[];
   healthScore: number;
   avgTariff: number | null;
+  canCompare?: boolean;
+  canCompareInverters?: boolean;
+  isCompareMode?: boolean;
+  comparisonSeries?: ComparisonSeriesItem[];
+  inverterGroups?: ReportInverterSiteGroup[];
+  clientFilterOptions?: ClientFilterOption[];
+  selectedClientFilter?: string;
 }
 
 export function ClientReportView({
@@ -139,15 +205,28 @@ export function ClientReportView({
   incidents,
   healthScore,
   avgTariff,
+  canCompare = false,
+  canCompareInverters = false,
+  isCompareMode = false,
+  comparisonSeries = [],
+  inverterGroups = [],
+  clientFilterOptions,
+  selectedClientFilter = "all",
 }: ClientReportViewProps) {
   const [siteFilter, setSiteFilter] = useState(selectedSiteId || "all");
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [compareChartType, setCompareChartType] = useState<"line" | "bar">(
+    comparisonSeries.length > 3 ? "line" : "bar"
+  );
+
+  const isWholeScope =
+    siteFilter === "all" || siteFilter === "compare" || siteFilter === "compare_inverters";
 
   const totalCapacityKwp = sites
-    .filter((s) => siteFilter === "all" || s.id === siteFilter)
+    .filter((s) => isWholeScope || s.id === siteFilter)
     .reduce((sum, s) => sum + Number(s.capacity_kwp || 0), 0);
 
-  const selectedSite = siteFilter !== "all" ? sites.find((s) => s.id === siteFilter) : null;
+  const selectedSite = !isWholeScope ? sites.find((s) => s.id === siteFilter) : null;
 
   // Financial Savings
   const financialSavings = avgTariff ? totalGenerationKwh * avgTariff : null;
@@ -188,6 +267,18 @@ export function ClientReportView({
     window.location.href = url.toString();
   }
 
+  function handleNavigateClient(newClientId: string) {
+    const url = new URL(window.location.href);
+    if (newClientId === "all") {
+      url.searchParams.delete("client_id");
+    } else {
+      url.searchParams.set("client_id", newClientId);
+    }
+    url.searchParams.delete("site_id");
+    url.searchParams.set("month", selectedMonth);
+    window.location.href = url.toString();
+  }
+
   function handlePrint() {
     window.print();
   }
@@ -195,7 +286,7 @@ export function ClientReportView({
   // Format chart data with clean day number label
   const chartData = generationDays.map((d) => {
     const dayNum = parseInt(d.date.slice(-2), 10);
-    return {
+    const row: Record<string, any> = {
       day: `${dayNum}`,
       fullDate: d.date,
       generation: d.generation_kwh,
@@ -203,6 +294,12 @@ export function ClientReportView({
       yield: d.specific_yield,
       status: d.status,
     };
+    if (isCompareMode && comparisonSeries.length > 0) {
+      comparisonSeries.forEach((s, idx) => {
+        row[`series_${idx}`] = d.status === "upcoming" ? null : (s.daily_generation[d.date] ?? 0);
+      });
+    }
+    return row;
   });
 
   return (
@@ -210,6 +307,26 @@ export function ClientReportView({
       {/* Interactive Controls & Navigation (Hidden during Print) */}
       <div className="print:hidden flex flex-wrap items-center justify-between gap-4 p-4 bg-card border rounded-xl shadow-sm">
         <div className="flex flex-wrap items-center gap-3">
+          {clientFilterOptions && clientFilterOptions.length > 0 && (
+            <>
+              <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                Client:
+              </div>
+              <select
+                value={selectedClientFilter}
+                onChange={(e) => handleNavigateClient(e.target.value)}
+                className="text-xs font-medium border rounded-md px-2.5 py-1.5 bg-background text-foreground max-w-[200px]"
+              >
+                <option value="all">All Clients ({clientFilterOptions.length})</option>
+                {clientFilterOptions.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.label}
+                  </option>
+                ))}
+              </select>
+            </>
+          )}
+
           {/* Site Scope Filter */}
           <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
             <Filter className="h-4 w-4" /> Scope:
@@ -220,6 +337,16 @@ export function ClientReportView({
             className="text-xs font-medium border rounded-md px-2.5 py-1.5 bg-background text-foreground"
           >
             <option value="all">Entire Portfolio ({sites.length} Sites)</option>
+            {sites.length > 1 && (
+              <option value="compare">
+                Compare All Sites ({sites.length})
+              </option>
+            )}
+            {canCompareInverters && (
+              <option value="compare_inverters">
+                Compare All Inverters / Meters ({inverterGroups.reduce((s, g) => s + g.inverters.length, 0)})
+              </option>
+            )}
             {sites.map((s) => (
               <option key={s.id} value={s.id}>
                 {s.name} ({s.capacity_kwp} kWp)
@@ -293,12 +420,17 @@ export function ClientReportView({
           <div className="flex items-center justify-between gap-4">
             <div className="flex flex-wrap items-center gap-2 sm:gap-2.5">
               <span className="text-xs font-semibold uppercase tracking-wider text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 px-3 py-1 rounded-full border border-emerald-500/20 print:border-emerald-600 print:text-emerald-800">
-                Official O&M Performance Report
+                {isCompareMode ? "Side-by-Side Comparison Report" : "Official O&M Performance Report"}
               </span>
               <span className="text-xs text-muted-foreground">• {monthLabel}</span>
               <Badge variant="outline" className="text-[10px] font-mono">
                 {generationDays.length} Days Complete
               </Badge>
+              {isCompareMode && comparisonSeries.length > 0 && (
+                <Badge variant="secondary" className="text-[10px] font-mono">
+                  {comparisonSeries.length} Sites / Meters Compared
+                </Badge>
+              )}
             </div>
 
             <div className="shrink-0 flex items-center justify-end">
@@ -310,7 +442,11 @@ export function ClientReportView({
           <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pt-1">
             <div className="space-y-1">
               <h1 className="text-2xl sm:text-3xl font-display font-bold tracking-tight text-foreground print:text-black">
-                {selectedSite ? selectedSite.name : organizationName || clientName}
+                {selectedSite
+                  ? selectedSite.name
+                  : isCompareMode
+                  ? `${organizationName || clientName} — Comparison`
+                  : organizationName || clientName}
               </h1>
               <p className="text-xs text-muted-foreground print:text-gray-600">
                 Prepared by Solar Assist Supervised O&M Operating System for {clientName}
@@ -416,51 +552,227 @@ export function ClientReportView({
           </div>
         </div>
 
+        {/* Comparison Summary Table (Only in Compare Mode) */}
+        {isCompareMode && comparisonSeries.length > 0 && (
+          <div className="page-break-avoid space-y-3">
+            <div className="flex items-center justify-between border-b pb-2">
+              <div>
+                <h2 className="text-base font-bold text-foreground print:text-black flex items-center gap-2">
+                  <GitCompareArrows className="h-4 w-4 text-primary" />
+                  Site / Meter Performance Comparison ({monthLabel})
+                </h2>
+                <p className="text-xs text-muted-foreground print:text-gray-600">
+                  Individual, non-cumulative performance metrics across all {comparisonSeries.length} sites/meters
+                </p>
+              </div>
+            </div>
+
+            <div className="border rounded-xl overflow-x-auto print:border-gray-300">
+              <table className="w-full text-xs text-left">
+                <thead className="bg-muted/50 print:bg-gray-100 border-b font-medium text-muted-foreground print:text-black">
+                  <tr>
+                    <th className="p-2.5">Site / Meter</th>
+                    <th className="p-2.5 text-right">Capacity (kWp)</th>
+                    <th className="p-2.5 text-right">Generation (kWh)</th>
+                    <th className="p-2.5 text-right">Share (%)</th>
+                    <th className="p-2.5 text-right">Specific Yield</th>
+                    <th className="p-2.5 text-right">PR (%)</th>
+                    <th className="p-2.5 text-right">Availability</th>
+                    {avgTariff !== null && <th className="p-2.5 text-right">Est. Value</th>}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border print:divide-gray-200">
+                  {comparisonSeries.map((s, idx) => {
+                    const color = COMPARE_COLORS[idx % COMPARE_COLORS.length];
+                    const sharePct =
+                      totalGenerationKwh > 0
+                        ? ((s.total_generation_kwh / totalGenerationKwh) * 100).toFixed(1)
+                        : "0.0";
+                    return (
+                      <tr key={s.id} className="hover:bg-muted/20 print:hover:bg-transparent">
+                        <td className="p-2.5 font-semibold text-foreground print:text-black">
+                          <div className="flex items-center gap-2">
+                            <span
+                              className="inline-block h-2.5 w-2.5 rounded-full shrink-0"
+                              style={{ backgroundColor: color }}
+                            />
+                            <span>{s.name}</span>
+                          </div>
+                        </td>
+                        <td className="p-2.5 text-right font-mono">{s.capacity_kwp.toFixed(2)}</td>
+                        <td className="p-2.5 text-right font-mono font-semibold text-foreground print:text-black">
+                          {s.total_generation_kwh.toLocaleString("en-IN", { maximumFractionDigits: 1 })}
+                        </td>
+                        <td className="p-2.5 text-right font-mono text-muted-foreground">{sharePct}%</td>
+                        <td className="p-2.5 text-right font-mono text-emerald-600 dark:text-emerald-400 print:text-emerald-800">
+                          {s.specific_yield.toFixed(2)} <span className="text-[10px]">kWh/kWp</span>
+                        </td>
+                        <td className="p-2.5 text-right font-mono">
+                          {s.performance_ratio !== null ? `${s.performance_ratio}%` : "—"}
+                        </td>
+                        <td className="p-2.5 text-right font-mono">{s.availability_pct}%</td>
+                        {avgTariff !== null && (
+                          <td className="p-2.5 text-right font-mono">
+                            {s.estimated_value_inr !== null
+                              ? `₹${s.estimated_value_inr.toLocaleString("en-IN")}`
+                              : "—"}
+                          </td>
+                        )}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
         {/* Daily Production Summary Bar Chart (Full Month, Never Clipped) */}
         <div className="page-break-avoid space-y-3 pt-2">
-          <div className="flex items-center justify-between border-b pb-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2">
             <div>
               <h2 className="text-base font-bold text-foreground print:text-black flex items-center gap-2">
                 <Sun className="h-4 w-4 text-amber-500" />
-                Daily Solar Production Profile ({monthLabel})
+                {isCompareMode
+                  ? `Daily Generation Comparison (${monthLabel})`
+                  : `Daily Solar Production Profile (${monthLabel})`}
               </h2>
               <p className="text-xs text-muted-foreground print:text-gray-600">
-                Daily actual energy yield across all calendar days of {monthLabel}
+                {isCompareMode
+                  ? `Side-by-side daily energy yield across ${comparisonSeries.length} sites/meters (non-cumulative)`
+                  : `Daily actual energy yield across all calendar days of ${monthLabel}`}
               </p>
             </div>
-            <Badge variant="outline" className="text-xs font-mono">
-              Day 1 to {generationDays.length}
-            </Badge>
+            <div className="flex items-center gap-2">
+              {isCompareMode && comparisonSeries.length > 0 && (
+                <div className="print:hidden inline-flex items-center rounded-md border bg-muted/40 p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setCompareChartType("line")}
+                    className={cn(
+                      "px-2 py-0.5 rounded font-medium transition-colors",
+                      compareChartType === "line" ? "bg-background text-foreground shadow-sm" : "text-muted-foreground"
+                    )}
+                  >
+                    Line
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCompareChartType("bar")}
+                    className={cn(
+                      "px-2 py-0.5 rounded font-medium transition-colors",
+                      compareChartType === "bar" ? "bg-background text-foreground shadow-sm" : "text-muted-foreground"
+                    )}
+                  >
+                    Grouped Bar
+                  </button>
+                </div>
+              )}
+              <Badge variant="outline" className="text-xs font-mono">
+                Day 1 to {generationDays.length}
+              </Badge>
+            </div>
           </div>
 
           <div className="h-96 sm:h-[420px] print:h-[440px] w-full pt-1">
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={chartData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" opacity={0.2} vertical={false} />
-                <XAxis 
-                  dataKey="day" 
-                  fontSize={10} 
-                  tickLine={false} 
-                  axisLine={false}
-                  interval={chartData.length > 20 ? 2 : 1}
-                />
-                <YAxis fontSize={10} tickLine={false} axisLine={false} />
-                <Tooltip 
-                  contentStyle={{ 
-                    backgroundColor: "hsl(var(--card))", 
-                    borderColor: "hsl(var(--border))", 
-                    fontSize: "11px",
-                    borderRadius: "8px"
-                  }} 
-                  formatter={(val: any) => [`${Number(val).toFixed(1)} kWh`, "Generation"]}
-                  labelFormatter={(lbl) => `Day ${lbl} • ${monthLabel}`}
-                />
-                <Legend 
-                  wrapperStyle={{ fontSize: "11px", paddingTop: "4px" }}
-                  formatter={(value) => value === "generation" ? "Actual Generation (kWh)" : "Target Baseline (kWh)"}
-                />
-                <Bar dataKey="generation" name="generation" fill="#10b981" radius={[3, 3, 0, 0]} />
-              </BarChart>
+              {isCompareMode && comparisonSeries.length > 0 ? (
+                compareChartType === "line" ? (
+                  <LineChart data={chartData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
+                    <CartesianGrid strokeDasharray="3 3" opacity={0.2} vertical={false} />
+                    <XAxis
+                      dataKey="day"
+                      fontSize={10}
+                      tickLine={false}
+                      axisLine={false}
+                      interval={chartData.length > 20 ? 2 : 1}
+                    />
+                    <YAxis fontSize={10} tickLine={false} axisLine={false} />
+                    <Tooltip
+                      contentStyle={{
+                        backgroundColor: "hsl(var(--card))",
+                        borderColor: "hsl(var(--border))",
+                        fontSize: "11px",
+                        borderRadius: "8px",
+                      }}
+                      formatter={(val: any, name: any) => [`${Number(val).toFixed(1)} kWh`, name]}
+                      labelFormatter={(lbl) => `Day ${lbl} • ${monthLabel}`}
+                    />
+                    <Legend wrapperStyle={{ fontSize: "11px", paddingTop: "4px" }} />
+                    {comparisonSeries.map((s, idx) => (
+                      <Line
+                        key={s.id}
+                        type="monotone"
+                        dataKey={`series_${idx}`}
+                        name={s.name}
+                        stroke={COMPARE_COLORS[idx % COMPARE_COLORS.length]}
+                        strokeWidth={2}
+                        dot={false}
+                        connectNulls={false}
+                      />
+                    ))}
+                  </LineChart>
+                ) : (
+                  <BarChart data={chartData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
+                    <CartesianGrid strokeDasharray="3 3" opacity={0.2} vertical={false} />
+                    <XAxis
+                      dataKey="day"
+                      fontSize={10}
+                      tickLine={false}
+                      axisLine={false}
+                      interval={chartData.length > 20 ? 2 : 1}
+                    />
+                    <YAxis fontSize={10} tickLine={false} axisLine={false} />
+                    <Tooltip
+                      contentStyle={{
+                        backgroundColor: "hsl(var(--card))",
+                        borderColor: "hsl(var(--border))",
+                        fontSize: "11px",
+                        borderRadius: "8px",
+                      }}
+                      formatter={(val: any, name: any) => [`${Number(val).toFixed(1)} kWh`, name]}
+                      labelFormatter={(lbl) => `Day ${lbl} • ${monthLabel}`}
+                    />
+                    <Legend wrapperStyle={{ fontSize: "11px", paddingTop: "4px" }} />
+                    {comparisonSeries.map((s, idx) => (
+                      <Bar
+                        key={s.id}
+                        dataKey={`series_${idx}`}
+                        name={s.name}
+                        fill={COMPARE_COLORS[idx % COMPARE_COLORS.length]}
+                        radius={[2, 2, 0, 0]}
+                      />
+                    ))}
+                  </BarChart>
+                )
+              ) : (
+                <BarChart data={chartData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" opacity={0.2} vertical={false} />
+                  <XAxis 
+                    dataKey="day" 
+                    fontSize={10} 
+                    tickLine={false} 
+                    axisLine={false}
+                    interval={chartData.length > 20 ? 2 : 1}
+                  />
+                  <YAxis fontSize={10} tickLine={false} axisLine={false} />
+                  <Tooltip 
+                    contentStyle={{ 
+                      backgroundColor: "hsl(var(--card))", 
+                      borderColor: "hsl(var(--border))", 
+                      fontSize: "11px",
+                      borderRadius: "8px"
+                    }} 
+                    formatter={(val: any) => [`${Number(val).toFixed(1)} kWh`, "Generation"]}
+                    labelFormatter={(lbl) => `Day ${lbl} • ${monthLabel}`}
+                  />
+                  <Legend 
+                    wrapperStyle={{ fontSize: "11px", paddingTop: "4px" }}
+                    formatter={(value) => value === "generation" ? "Actual Generation (kWh)" : "Target Baseline (kWh)"}
+                  />
+                  <Bar dataKey="generation" name="generation" fill="#10b981" radius={[3, 3, 0, 0]} />
+                </BarChart>
+              )}
             </ResponsiveContainer>
           </div>
         </div>
@@ -470,7 +782,9 @@ export function ClientReportView({
           <div className="flex items-center justify-between border-b pb-2">
             <div>
               <h2 className="text-base font-bold text-foreground print:text-black">
-                Day-by-Day Telemetry Breakdown ({generationDays.length} Days)
+                {isCompareMode
+                  ? `Day-by-Day Site Comparison (${generationDays.length} Days)`
+                  : `Day-by-Day Telemetry Breakdown (${generationDays.length} Days)`}
               </h2>
               <p className="text-xs text-muted-foreground print:text-gray-600">
                 Full chronological calendar record for the complete month of {monthLabel}
@@ -482,36 +796,180 @@ export function ClientReportView({
           </div>
 
           <div className="border rounded-xl overflow-x-auto print:border-gray-300">
-            <table className="w-full text-xs text-left">
-              <thead className="bg-muted/50 print:bg-gray-100 border-b font-medium text-muted-foreground print:text-black">
-                <tr>
-                  <th className="p-2.5">Date</th>
-                  <th className="p-2.5 text-right">Energy Generated (kWh)</th>
-                  <th className="p-2.5 text-right">Specific Yield (kWh/kWp)</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-border print:divide-gray-200">
-                {generationDays.map((d, i) => {
-                  const isUpcoming = d.status === "upcoming";
+            {isCompareMode && comparisonSeries.length > 0 ? (
+              <table className="w-full text-xs text-left">
+                <thead className="bg-muted/50 print:bg-gray-100 border-b font-medium text-muted-foreground print:text-black">
+                  <tr>
+                    <th className="p-2.5 whitespace-nowrap">Date</th>
+                    {comparisonSeries.map((s, idx) => (
+                      <th key={s.id} className="p-2.5 text-right whitespace-nowrap">
+                        <span className="inline-flex items-center gap-1.5 justify-end">
+                          <span
+                            className="inline-block h-2 w-2 rounded-full shrink-0"
+                            style={{ backgroundColor: COMPARE_COLORS[idx % COMPARE_COLORS.length] }}
+                          />
+                          {s.name} (kWh)
+                        </span>
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border print:divide-gray-200">
+                  {generationDays.map((d, i) => {
+                    const isUpcoming = d.status === "upcoming";
+                    return (
+                      <tr key={i} className="hover:bg-muted/20 print:hover:bg-transparent">
+                        <td className="p-2.5 font-medium text-foreground print:text-black whitespace-nowrap">
+                          {formatDate(d.date)}
+                        </td>
+                        {comparisonSeries.map((s) => (
+                          <td
+                            key={s.id}
+                            className="p-2.5 text-right font-mono font-semibold text-foreground print:text-black"
+                          >
+                            {isUpcoming ? "—" : (s.daily_generation[d.date] ?? 0).toFixed(1)}
+                          </td>
+                        ))}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+                <tfoot className="bg-muted/40 print:bg-gray-100 border-t font-bold text-foreground print:text-black">
+                  <tr>
+                    <td className="p-2.5">Monthly Total (kWh)</td>
+                    {comparisonSeries.map((s) => (
+                      <td key={s.id} className="p-2.5 text-right font-mono">
+                        {s.total_generation_kwh.toLocaleString("en-IN", { maximumFractionDigits: 1 })}
+                      </td>
+                    ))}
+                  </tr>
+                </tfoot>
+              </table>
+            ) : (
+              <table className="w-full text-xs text-left">
+                <thead className="bg-muted/50 print:bg-gray-100 border-b font-medium text-muted-foreground print:text-black">
+                  <tr>
+                    <th className="p-2.5">Date</th>
+                    <th className="p-2.5 text-right">Energy Generated (kWh)</th>
+                    <th className="p-2.5 text-right">Specific Yield (kWh/kWp)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border print:divide-gray-200">
+                  {generationDays.map((d, i) => {
+                    const isUpcoming = d.status === "upcoming";
 
-                  return (
-                    <tr key={i} className="hover:bg-muted/20 print:hover:bg-transparent">
-                      <td className="p-2.5 font-medium text-foreground print:text-black">
-                        {formatDate(d.date)}
-                      </td>
-                      <td className="p-2.5 text-right font-mono font-semibold text-foreground print:text-black">
-                        {isUpcoming ? "—" : d.generation_kwh.toFixed(1)}
-                      </td>
-                      <td className="p-2.5 text-right font-mono text-emerald-600 dark:text-emerald-400 print:text-emerald-800">
-                        {isUpcoming ? "—" : d.specific_yield.toFixed(2)}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+                    return (
+                      <tr key={i} className="hover:bg-muted/20 print:hover:bg-transparent">
+                        <td className="p-2.5 font-medium text-foreground print:text-black">
+                          {formatDate(d.date)}
+                        </td>
+                        <td className="p-2.5 text-right font-mono font-semibold text-foreground print:text-black">
+                          {isUpcoming ? "—" : d.generation_kwh.toFixed(1)}
+                        </td>
+                        <td className="p-2.5 text-right font-mono text-emerald-600 dark:text-emerald-400 print:text-emerald-800">
+                          {isUpcoming ? "—" : d.specific_yield.toFixed(2)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
           </div>
         </div>
+
+        {/* Inverter-Level Generation & Specific Yield Breakdown */}
+        {inverterGroups.length > 0 && (
+          <div className="page-break-avoid space-y-3 pt-2">
+            <div className="flex items-center justify-between border-b pb-2">
+              <div>
+                <h2 className="text-base font-bold text-foreground print:text-black flex items-center gap-2">
+                  <Cpu className="h-4 w-4 text-primary" />
+                  Inverter-Level Generation &amp; Specific Yield ({monthLabel})
+                </h2>
+                <p className="text-xs text-muted-foreground print:text-gray-600">
+                  Individual inverter/meter generation and specific yield alongside cumulative site totals
+                </p>
+              </div>
+              <Badge variant="outline" className="text-xs font-mono">
+                {inverterGroups.reduce((s, g) => s + g.inverters.length, 0)} Inverters
+              </Badge>
+            </div>
+
+            <div className="space-y-4">
+              {inverterGroups.map((group) => (
+                <div key={group.site_id} className="border rounded-xl overflow-x-auto print:border-gray-300">
+                  <div className="bg-muted/40 print:bg-gray-100 px-3 py-2 border-b flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="font-bold text-foreground print:text-black">
+                      {group.site_name}
+                      <span className="ml-2 font-normal text-muted-foreground">
+                        ({group.inverters.length} {group.inverters.length === 1 ? "Inverter" : "Inverters"} • {group.site_capacity_kwp.toFixed(2)} kWp)
+                      </span>
+                    </div>
+                    <div className="font-mono text-[11px] text-foreground print:text-black">
+                      Cumulative: <strong>{kWh(group.cumulative_generation_kwh)}</strong> • Spec. Yield:{" "}
+                      <strong className="text-emerald-600 dark:text-emerald-400 print:text-emerald-800">
+                        {group.cumulative_specific_yield.toFixed(2)} kWh/kWp
+                      </strong>
+                    </div>
+                  </div>
+                  <table className="w-full text-xs text-left">
+                    <thead className="bg-muted/20 print:bg-gray-50 border-b font-medium text-muted-foreground print:text-black">
+                      <tr>
+                        <th className="p-2.5">Inverter / Meter</th>
+                        <th className="p-2.5">OEM / Model</th>
+                        <th className="p-2.5 text-right">Capacity (kWp)</th>
+                        <th className="p-2.5 text-right">Generation (kWh)</th>
+                        <th className="p-2.5 text-right">Specific Yield</th>
+                        <th className="p-2.5 text-right">Share of Site</th>
+                        <th className="p-2.5 text-right">Availability</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border print:divide-gray-200">
+                      {group.inverters.map((inv) => (
+                        <tr key={inv.id} className="hover:bg-muted/20 print:hover:bg-transparent">
+                          <td className="p-2.5 font-semibold font-mono text-foreground print:text-black">
+                            {inv.name}
+                          </td>
+                          <td className="p-2.5 text-muted-foreground">
+                            {[inv.oem?.toUpperCase(), inv.model].filter(Boolean).join(" • ") || "—"}
+                          </td>
+                          <td className="p-2.5 text-right font-mono">{inv.capacity_kw.toFixed(2)}</td>
+                          <td className="p-2.5 text-right font-mono font-semibold text-foreground print:text-black">
+                            {inv.total_generation_kwh.toLocaleString("en-IN", { maximumFractionDigits: 1 })}
+                          </td>
+                          <td className="p-2.5 text-right font-mono text-emerald-600 dark:text-emerald-400 print:text-emerald-800">
+                            {inv.specific_yield.toFixed(2)} <span className="text-[10px]">kWh/kWp</span>
+                          </td>
+                          <td className="p-2.5 text-right font-mono text-muted-foreground">
+                            {inv.share_of_site_pct.toFixed(1)}%
+                          </td>
+                          <td className="p-2.5 text-right font-mono">{inv.availability_pct}%</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                    <tfoot className="bg-muted/30 print:bg-gray-100 border-t font-bold text-foreground print:text-black">
+                      <tr>
+                        <td colSpan={2} className="p-2.5">
+                          {group.site_name} Cumulative ({group.inverters.length} Inverters)
+                        </td>
+                        <td className="p-2.5 text-right font-mono">{group.site_capacity_kwp.toFixed(2)}</td>
+                        <td className="p-2.5 text-right font-mono">
+                          {group.cumulative_generation_kwh.toLocaleString("en-IN", { maximumFractionDigits: 1 })}
+                        </td>
+                        <td className="p-2.5 text-right font-mono text-emerald-600 dark:text-emerald-400 print:text-emerald-800">
+                          {group.cumulative_specific_yield.toFixed(2)} <span className="text-[10px]">kWh/kWp</span>
+                        </td>
+                        <td className="p-2.5 text-right font-mono">100.0%</td>
+                        <td className="p-2.5 text-right font-mono">—</td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* Preventive Panel Cleaning Section */}
         <div className="page-break-avoid space-y-3 pt-4">

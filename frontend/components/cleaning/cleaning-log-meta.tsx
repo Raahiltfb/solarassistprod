@@ -4,7 +4,7 @@ import React from "react";
 import { Badge } from "@/components/ui/badge";
 import { MapPin, ExternalLink, Users } from "lucide-react";
 import type { CleaningLogCrew, TeamWithMembers, VisitTeamRef } from "@/lib/cleaning-log-helpers";
-export { resolveCleaningLogCrew };
+export { resolveCleaningLogCrew } from "@/lib/cleaning-log-helpers";
 export type { CleaningLogCrew, TeamWithMembers, VisitTeamRef };
 
 export function CleaningLogCrewInfo({

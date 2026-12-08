@@ -14,7 +14,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { SubNav } from "@/components/sub-nav";
-import { formatDate } from "@/lib/utils";
+import { formatDate, formatDateTime } from "@/lib/utils";
 import { CleaningEvidenceLinks } from "@/components/cleaning-evidence-links";
 import { Search, Calendar, Camera, CheckCircle2, Clock, ShieldAlert, ArrowUpRight, MapPin, Building2, Pencil, Trash2 } from "lucide-react";
 import { toast } from "sonner";
@@ -473,7 +473,11 @@ export default function CleaningVisitsPage() {
                       <div className="flex items-center justify-between">
                         <CardTitle className="text-sm font-bold">{log.sites?.name || "Solar Site"}</CardTitle>
                         <Badge variant="outline" className="text-[10px] font-mono">
-                          {log.performed_at ? formatDate(log.performed_at) : "Date N/A"}
+                          {log.performed_at
+                            ? isAdmin
+                              ? formatDateTime(log.performed_at)
+                              : formatDate(log.performed_at)
+                            : "Date N/A"}
                         </Badge>
                       </div>
                       <CardDescription className="text-[11px] break-words leading-tight mt-0.5">

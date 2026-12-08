@@ -161,6 +161,14 @@ const NAV = [
     roles: ["senior_technician"],
     subPaths: [],
   },
+  {
+    href: "/reports",
+    label: "Reports",
+    mobileLabel: "Reports",
+    icon: BarChart3,
+    roles: ["senior_technician"],
+    subPaths: [],
+  },
 
   // Technician Role
   {

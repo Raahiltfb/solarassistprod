@@ -1,85 +1,102 @@
-import { createClient } from "@/lib/supabase/server";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { KpiCard } from "@/components/kpi-card";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Zap, BarChart3, Gauge } from "lucide-react";
-import { kWh, pct } from "@/lib/utils";
-import { expectedDailyGeneration } from "@/lib/integrations/solcast";
+import { createClient, createServiceClient } from "@/lib/supabase/server";
+import { redirect } from "next/navigation";
+import { ClientReportView } from "@/components/client-report-view";
+import { buildMonthlyReportData } from "@/lib/report-builder";
 
-export default async function ReportsPage() {
+export default async function ReportsPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ site_id?: string; month?: string; client_id?: string }>;
+}) {
+  const { site_id, month, client_id } = await searchParams;
+
   const sb = await createClient();
-  const sinceIso = new Date(Date.now() - 30 * 86400_000).toISOString();
+  const serviceClient = createServiceClient();
 
-  const [sitesRes, telRes, invsRes] = await Promise.all([
-    sb.from("sites").select("*"),
-    sb.from("telemetry").select("inverter_id, ac_power_kw").gte("timestamp", sinceIso).limit(5000),
-    sb.from("inverters").select("id, site_id"),
-  ]);
+  const {
+    data: { user },
+  } = await sb.auth.getUser();
 
-  const sites = sitesRes.data ?? [];
-  const tel = telRes.data ?? [];
-  const invs = invsRes.data ?? [];
-
-  const invSite = new Map((invs ?? []).map((i) => [i.id, i.site_id]));
-  const energyBySite = new Map<string, number>();
-  for (const t of tel ?? []) {
-    const siteId = invSite.get(t.inverter_id);
-    if (!siteId) continue;
-    energyBySite.set(siteId, (energyBySite.get(siteId) ?? 0) + Number(t.ac_power_kw));
+  if (!user) {
+    redirect("/login");
   }
 
-  const rows = (sites ?? []).map((s) => {
-    const energy = energyBySite.get(s.id) ?? 0;
-    const expected = expectedDailyGeneration(Number(s.capacity_kwp), Number(s.latitude)) * 30;
-    const pr = expected > 0 ? Math.min(100, (energy / expected) * 100) : 0;
-    return { ...s, energy, expected, pr };
-  });
+  const { data: profile } = await serviceClient
+    .from("profiles")
+    .select("*")
+    .eq("id", user.id)
+    .single();
 
-  const totalEnergy = rows.reduce((s, r) => s + r.energy, 0);
-  const avgPr = rows.length ? rows.reduce((s, r) => s + r.pr, 0) / rows.length : 0;
+  if (!profile) {
+    redirect("/login");
+  }
+
+  if (profile.role === "client") {
+    redirect("/client/reports");
+  }
+
+  if (!["super_admin", "epc_admin", "senior_technician"].includes(profile.role)) {
+    redirect("/dashboard");
+  }
+
+  const [sitesRes, clientsRes, orgRes] = await Promise.all([
+    serviceClient.from("sites").select("*").order("name"),
+    serviceClient
+      .from("profiles")
+      .select("id, full_name, org_id")
+      .eq("role", "client")
+      .order("full_name"),
+    profile.org_id
+      ? serviceClient.from("organizations").select("name").eq("id", profile.org_id).maybeSingle()
+      : Promise.resolve({ data: null }),
+  ]);
+
+  const allSites = sitesRes.data ?? [];
+  const clientProfiles = clientsRes.data ?? [];
+
+  const clientFilterOptions = clientProfiles
+    .filter((c) => allSites.some((s) => s.client_id === c.id || (c.org_id && s.client_org_id === c.org_id)))
+    .map((c) => ({
+      id: c.id,
+      label: c.full_name || "Client",
+    }));
+
+  const selectedClient =
+    client_id && client_id !== "all"
+      ? clientProfiles.find((c) => c.id === client_id) ?? null
+      : null;
+
+  const scopedSites = selectedClient
+    ? allSites.filter(
+        (s) =>
+          s.client_id === selectedClient.id ||
+          (selectedClient.org_id && s.client_org_id === selectedClient.org_id)
+      )
+    : allSites;
+
+  const selectedClientFilter = selectedClient ? selectedClient.id : "all";
+  const clientName = selectedClient?.full_name || profile.full_name || "Operations Team";
+  const organizationName = selectedClient
+    ? `${selectedClient.full_name} Portfolio`
+    : orgRes.data?.name || "Solar Assist Fleet Portfolio";
+
+  const { reportProps } = await buildMonthlyReportData({
+    serviceClient,
+    sites: scopedSites,
+    siteIdParam: site_id,
+    monthParam: month,
+    clientName,
+    organizationName,
+    persistMetadata: false,
+  });
 
   return (
     <div className="space-y-6" data-testid="reports-page">
-      <div>
-        <h1 className="text-3xl font-display font-semibold">Reports</h1>
-        <p className="text-sm text-muted-foreground mt-1">Client-facing performance summary · last 30 days.</p>
-      </div>
-
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <KpiCard label="Total energy (30d)" value={kWh(totalEnergy)} icon={Zap} accent="primary" />
-        <KpiCard label="Avg performance ratio" value={pct(avgPr)} icon={Gauge} accent={avgPr > 80 ? "success" : "warning"} />
-        <KpiCard label="Sites in scope" value={rows.length} icon={BarChart3} />
-      </div>
-
-      <Card>
-        <CardHeader><CardTitle>Per-site summary</CardTitle></CardHeader>
-        <CardContent className="p-0">
-          <Table>
-            <TableHeader><TableRow>
-              <TableHead>Site</TableHead>
-              <TableHead className="text-right">Capacity</TableHead>
-              <TableHead className="text-right">Expected</TableHead>
-              <TableHead className="text-right">Actual</TableHead>
-              <TableHead className="text-right">PR</TableHead>
-              <TableHead className="text-right">Savings (₹)</TableHead>
-            </TableRow></TableHeader>
-            <TableBody>
-              {rows.map((r) => (
-                <TableRow key={r.id}>
-                  <TableCell className="font-medium">{r.name}</TableCell>
-                  <TableCell className="text-right font-mono">{Number(r.capacity_kwp).toLocaleString()} kWp</TableCell>
-                  <TableCell className="text-right font-mono text-muted-foreground">{kWh(r.expected)}</TableCell>
-                  <TableCell className="text-right font-mono">{kWh(r.energy)}</TableCell>
-                  <TableCell className="text-right">
-                    <span className={r.pr > 80 ? "text-success" : "text-warning"}>{pct(r.pr)}</span>
-                  </TableCell>
-                  <TableCell className="text-right font-mono">₹{Math.round(r.energy * 8).toLocaleString()}</TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        </CardContent>
-      </Card>
+      <ClientReportView
+        {...reportProps}
+        clientFilterOptions={clientFilterOptions}
+        selectedClientFilter={selectedClientFilter}
+      />
     </div>
   );
 }

@@ -25,7 +25,6 @@ const seniorTechnicianBlockedRoutes = [
   "/contracts",
   "/inventory",
   "/onboarding",
-  "/reports",
   "/workforce",
   "/operations",
   "/cleaning",

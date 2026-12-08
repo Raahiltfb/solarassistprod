@@ -15,7 +15,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "sonner";
 import { Camera, Plus, Calendar, CheckCircle2, AlertCircle, Wrench, Clock, ShieldAlert, Settings, Pencil, Trash2, Building2 } from "lucide-react";
-import { formatDate } from "@/lib/utils";
+import { formatDate, formatDateTime } from "@/lib/utils";
 import type { CleaningLog, Site, Profile, SiteCleaningRule } from "@/lib/types";
 import { SiteRuleDialog } from "@/components/cleaning/site-rule-dialog";
 import { BulkRuleDialog } from "@/components/cleaning/bulk-rule-dialog";
@@ -849,7 +849,7 @@ export default function CleaningPage() {
                 <TableHeader className="bg-muted/50 uppercase tracking-wider font-semibold">
                   <TableRow>
                     <TableHead className="py-3 px-6">Site</TableHead>
-                    <TableHead className="py-3 px-4">Performed Date</TableHead>
+                    <TableHead className="py-3 px-4">{isAdmin ? "Performed At" : "Performed Date"}</TableHead>
                     {isAdmin && <TableHead className="py-3 px-4">Team &amp; Technicians</TableHead>}
                     {isAdmin && <TableHead className="py-3 px-4">GPS Verification</TableHead>}
                     <TableHead className="py-3 px-4">Remarks & Evidence</TableHead>
@@ -864,7 +864,9 @@ export default function CleaningPage() {
                     return (
                       <TableRow key={l.id} className="hover:bg-muted/30">
                         <TableCell className="py-3.5 px-6 font-semibold">{l.sites?.name ?? "—"}</TableCell>
-                        <TableCell className="py-3.5 px-4 font-mono">{formatDate(l.performed_at)}</TableCell>
+                        <TableCell className="py-3.5 px-4 font-mono">
+                          {isAdmin ? formatDateTime(l.performed_at) : formatDate(l.performed_at)}
+                        </TableCell>
                         {isAdmin && crew && (
                           <TableCell className="py-3.5 px-4">
                             <CleaningLogCrewInfo crew={crew} />
