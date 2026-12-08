@@ -21,6 +21,8 @@ import { SiteRuleDialog } from "@/components/cleaning/site-rule-dialog";
 import { BulkRuleDialog } from "@/components/cleaning/bulk-rule-dialog";
 import { SubNav } from "@/components/sub-nav";
 import { CleaningEvidenceLinks } from "@/components/cleaning-evidence-links";
+import { CleaningPhotoUploader } from "@/components/cleaning-photo-uploader";
+import { serializePhotoUrls } from "@/lib/photo-evidence";
 import { syncScheduledCleaning } from "@/lib/cleaning-schedule-sync";
 
 export default function CleaningPage() {
@@ -67,7 +69,16 @@ export default function CleaningPage() {
   });
 
   // Log Cleaning Form
-  const [logForm, setLogForm] = useState({ site_id: "", remarks: "", before: "", after: "" });
+  const [logForm, setLogForm] = useState({
+    site_id: "",
+    remarks: "",
+    safety: [] as string[],
+    before: [] as string[],
+    after: [] as string[],
+    damageObserved: false,
+    damageType: "",
+    damagePhoto: [] as string[],
+  });
 
   const sb = createClient();
 
@@ -254,19 +265,6 @@ export default function CleaningPage() {
     }
   }
 
-  // Upload photo handler
-  async function uploadPhoto(file: File, kind: "before" | "after") {
-    const path = `cleaning/${crypto.randomUUID()}-${kind}-${file.name}`;
-    const { error } = await sb.storage.from("solar-uploads").upload(path, file, { upsert: true });
-    if (error) {
-      toast.error(error.message);
-      return;
-    }
-    const { data } = sb.storage.from("solar-uploads").getPublicUrl(path);
-    setLogForm((f) => ({ ...f, [kind]: data.publicUrl }));
-    toast.success(`${kind} photo uploaded`);
-  }
-
   // Submit Cleaning Log
   async function submitLog() {
     if (!logForm.site_id) return toast.error("Select a site");
@@ -283,8 +281,12 @@ export default function CleaningPage() {
       performed_at: new Date().toISOString(),
       next_due_on: nextDue,
       remarks: logForm.remarks,
-      before_photo_url: logForm.before || null,
-      after_photo_url: logForm.after || null,
+      safety_photo_url: serializePhotoUrls(logForm.safety),
+      before_photo_url: serializePhotoUrls(logForm.before),
+      after_photo_url: serializePhotoUrls(logForm.after),
+      damage_observed: logForm.damageObserved,
+      damage_type: logForm.damageObserved ? logForm.damageType || null : null,
+      damage_photo_url: logForm.damageObserved ? serializePhotoUrls(logForm.damagePhoto) : null,
     });
 
     if (error) return toast.error(error.message);
@@ -300,7 +302,16 @@ export default function CleaningPage() {
 
     toast.success("Cleaning log recorded");
     setOpenLogDialog(false);
-    setLogForm({ site_id: "", remarks: "", before: "", after: "" });
+    setLogForm({
+      site_id: "",
+      remarks: "",
+      safety: [],
+      before: [],
+      after: [],
+      damageObserved: false,
+      damageType: "",
+      damagePhoto: [],
+    });
     load();
   }
 
@@ -344,11 +355,11 @@ export default function CleaningPage() {
                 <span className="sm:hidden">Log Cleaning</span>
               </Button>
             </DialogTrigger>
-            <DialogContent>
+            <DialogContent className="max-h-[90vh] overflow-y-auto">
               <DialogHeader>
                 <DialogTitle>Log Completed Cleaning</DialogTitle>
               </DialogHeader>
-              <div className="space-y-3">
+              <div className="space-y-4">
                 <div className="space-y-1.5">
                   <Label>Site</Label>
                   <Select value={logForm.site_id} onValueChange={(v) => setLogForm({ ...logForm, site_id: v })}>
@@ -365,6 +376,86 @@ export default function CleaningPage() {
                   </Select>
                 </div>
 
+                <CleaningPhotoUploader
+                  label="Safety Gear Photos"
+                  kind="safety"
+                  photos={logForm.safety}
+                  onChange={(next) => setLogForm((f) => ({ ...f, safety: next }))}
+                  sb={sb}
+                  allowOfflineFallback={false}
+                  optionalHint="Add one or more PPE / safety verification photos"
+                />
+
+                <CleaningPhotoUploader
+                  label="Before Cleaning Photos"
+                  kind="before"
+                  photos={logForm.before}
+                  onChange={(next) => setLogForm((f) => ({ ...f, before: next }))}
+                  sb={sb}
+                  allowOfflineFallback={false}
+                  optionalHint="Add one or more pre-cleaning panel photos"
+                />
+
+                <CleaningPhotoUploader
+                  label="After Cleaning Photos"
+                  kind="after"
+                  photos={logForm.after}
+                  onChange={(next) => setLogForm((f) => ({ ...f, after: next }))}
+                  sb={sb}
+                  allowOfflineFallback={false}
+                  optionalHint="Add one or more post-cleaning panel photos"
+                />
+
+                <div className="space-y-1.5">
+                  <Label>Damage Observed?</Label>
+                  <Select
+                    value={logForm.damageObserved ? "yes" : "no"}
+                    onValueChange={(v) => setLogForm({ ...logForm, damageObserved: v === "yes" })}
+                  >
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="no">No</SelectItem>
+                      <SelectItem value="yes">Yes</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                {logForm.damageObserved && (
+                  <>
+                    <div className="space-y-1.5">
+                      <Label>Type of Damage</Label>
+                      <Select
+                        value={logForm.damageType}
+                        onValueChange={(v) => setLogForm({ ...logForm, damageType: v })}
+                      >
+                        <SelectTrigger>
+                          <SelectValue placeholder="Select issue" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="broken_panel">Broken Panel</SelectItem>
+                          <SelectItem value="broken_wire">Broken Wire</SelectItem>
+                          <SelectItem value="rusting">Rusting</SelectItem>
+                          <SelectItem value="beehive">Beehive</SelectItem>
+                          <SelectItem value="unsafe_access">Unsafe Access</SelectItem>
+                          <SelectItem value="other">Other</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+
+                    <CleaningPhotoUploader
+                      label="Damage Photos"
+                      kind="damage"
+                      photos={logForm.damagePhoto}
+                      onChange={(next) => setLogForm((f) => ({ ...f, damagePhoto: next }))}
+                      sb={sb}
+                      allowOfflineFallback={false}
+                      optionalHint="Add one or more photos of observed damage"
+                    />
+                  </>
+                )}
+
                 <div className="space-y-1.5">
                   <Label>Remarks</Label>
                   <Textarea
@@ -372,27 +463,6 @@ export default function CleaningPage() {
                     onChange={(e) => setLogForm({ ...logForm, remarks: e.target.value })}
                     placeholder="Notes on module cleanliness, water pressure, or structural damage..."
                   />
-                </div>
-
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="space-y-1.5">
-                    <Label>Before Photo</Label>
-                    <Input
-                      type="file"
-                      accept="image/*"
-                      onChange={(e) => e.target.files?.[0] && uploadPhoto(e.target.files[0], "before")}
-                    />
-                    {logForm.before && <span className="text-xs text-emerald-600 font-medium">uploaded ✓</span>}
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label>After Photo</Label>
-                    <Input
-                      type="file"
-                      accept="image/*"
-                      onChange={(e) => e.target.files?.[0] && uploadPhoto(e.target.files[0], "after")}
-                    />
-                    {logForm.after && <span className="text-xs text-emerald-600 font-medium">uploaded ✓</span>}
-                  </div>
                 </div>
               </div>
               <DialogFooter>
@@ -788,6 +858,8 @@ export default function CleaningPage() {
                           afterPhotoUrl={l.after_photo_url}
                           damagePhotoUrl={(l as any).damage_photo_url}
                           damageObserved={(l as any).damage_observed}
+                          damageType={(l as any).damage_type}
+                          remarks={l.remarks}
                           className="justify-end"
                         />
                       </TableCell>

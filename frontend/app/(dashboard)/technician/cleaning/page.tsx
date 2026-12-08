@@ -30,12 +30,14 @@ import {
 } from "@/components/ui/dialog";
 
 import { toast } from "sonner";
-import { Camera, Image as ImageIcon, AlertTriangle, ArrowLeft, Calendar, Info, CheckCircle2, Users, MapPin, Loader2, RefreshCw, Layers } from "lucide-react";
+import { Camera, AlertTriangle, Calendar, Info, CheckCircle2, Users, MapPin, Loader2, RefreshCw, Layers } from "lucide-react";
 
 import type { Site, CleaningLocation } from "@/lib/types";
 import { isValidStateTransition } from "@/lib/cleaning-domain";
 import { enqueueOfflineAction } from "@/lib/offline-sync";
 import { getTodayIST, diffCalendarDays } from "@/lib/cleaning-schedule-sync";
+import { serializePhotoUrls } from "@/lib/photo-evidence";
+import { CleaningPhotoUploader } from "@/components/cleaning-photo-uploader";
 
 function CleaningFormContent() {
   const sb = createClient();
@@ -52,12 +54,12 @@ function CleaningFormContent() {
   const [form, setForm] = useState({
     site_id: querySiteId || "",
     remarks: "",
-    safety: "",
-    before: "",
-    after: "",
+    safety: [] as string[],
+    before: [] as string[],
+    after: [] as string[],
     damageObserved: false,
     damageType: "",
-    damagePhoto: "",
+    damagePhoto: [] as string[],
   });
 
   // Multi-day cleaning progress (auto-enabled when a Location Group has estimated_duration_days > 1)
@@ -241,69 +243,28 @@ function CleaningFormContent() {
     }
   }, [open]);
 
-  const isFormValid = Boolean(form.site_id && form.safety && form.before && form.after);
-
-  async function uploadPhoto(
-    file: File,
-    kind: "safety" | "before" | "after" | "damagePhoto"
-  ) {
-    if (!navigator.onLine) {
-      // Read file as base64 for offline storage
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        const base64Url = reader.result as string;
-        setForm((f) => ({ ...f, [kind]: base64Url }));
-        toast.info(`${kind} photo saved locally (Offline Mode)`);
-      };
-      reader.readAsDataURL(file);
-      return;
-    }
-
-    try {
-      const path = `cleaning/${crypto.randomUUID()}-${kind}-${file.name}`;
-      const { error } = await sb.storage
-        .from("solar-uploads")
-        .upload(path, file, { upsert: true });
-
-      if (error) {
-        // Fallback to base64 if network fails
-        const reader = new FileReader();
-        reader.onloadend = () => {
-          setForm((f) => ({ ...f, [kind]: reader.result as string }));
-          toast.warning(`${kind} photo saved locally`);
-        };
-        reader.readAsDataURL(file);
-        return;
-      }
-
-      const { data } = sb.storage.from("solar-uploads").getPublicUrl(path);
-      setForm((f) => ({ ...f, [kind]: data.publicUrl }));
-      toast.success(`${kind} photo uploaded`);
-    } catch (err: any) {
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        setForm((f) => ({ ...f, [kind]: reader.result as string }));
-        toast.info(`${kind} photo saved locally`);
-      };
-      reader.readAsDataURL(file);
-    }
-  }
+  const isFormValid = Boolean(
+    form.site_id &&
+      form.safety.length > 0 &&
+      form.before.length > 0 &&
+      form.after.length > 0
+  );
 
   async function submit() {
     if (!form.site_id) {
       return toast.error("Site name is mandatory");
     }
 
-    if (!form.safety) {
-      return toast.error("Safety gear photo is mandatory");
+    if (form.safety.length === 0) {
+      return toast.error("At least 1 safety gear photo is mandatory");
     }
 
-    if (!form.before) {
-      return toast.error("Before cleaning photo is mandatory");
+    if (form.before.length === 0) {
+      return toast.error("At least 1 before cleaning photo is mandatory");
     }
 
-    if (!form.after) {
-      return toast.error("After cleaning photo is mandatory");
+    if (form.after.length === 0) {
+      return toast.error("At least 1 after cleaning photo is mandatory");
     }
 
     setSubmitting(true);
@@ -392,12 +353,12 @@ function CleaningFormContent() {
           day_number: effectiveDayNum,
           total_days: isMultiDay ? groupTotalDays : null,
           is_cycle_complete: effectiveCycleComplete,
-          safety_photo_url: form.safety,
-          before_photo_url: form.before,
-          after_photo_url: form.after,
+          safety_photo_url: serializePhotoUrls(form.safety),
+          before_photo_url: serializePhotoUrls(form.before),
+          after_photo_url: serializePhotoUrls(form.after),
           damage_observed: form.damageObserved,
           damage_type: form.damageObserved ? form.damageType : null,
-          damage_photo_url: form.damageObserved ? form.damagePhoto : null,
+          damage_photo_url: form.damageObserved ? serializePhotoUrls(form.damagePhoto) : null,
           latitude: gpsLocation?.latitude || null,
           longitude: gpsLocation?.longitude || null,
           gps_accuracy: gpsLocation?.accuracy || null,
@@ -562,12 +523,12 @@ function CleaningFormContent() {
       setForm({
         site_id: "",
         remarks: "",
-        safety: "",
-        before: "",
-        after: "",
+        safety: [],
+        before: [],
+        after: [],
         damageObserved: false,
         damageType: "",
-        damagePhoto: "",
+        damagePhoto: [],
       });
 
       loadSites();
@@ -825,10 +786,10 @@ function CleaningFormContent() {
                       <div className="pt-2">
                         <span className="text-muted-foreground font-medium block mb-1">Service Instructions & Evidence Requirements:</span>
                         <ul className="list-disc list-inside text-muted-foreground space-y-1 pl-1">
-                          <li>1x Safety Gear Verification Photo</li>
-                          <li>1x Pre-Cleaning Panel Condition Photo</li>
-                          <li>1x Post-Cleaning Panel Condition Photo</li>
-                          <li>Record any damage observations or module issues immediately</li>
+                          <li>1+ Safety Gear Verification Photos</li>
+                          <li>1+ Pre-Cleaning Panel Condition Photos</li>
+                          <li>1+ Post-Cleaning Panel Condition Photos</li>
+                          <li>Record any damage observations with photos immediately</li>
                         </ul>
                       </div>
                     </div>
@@ -1156,131 +1117,35 @@ function CleaningFormContent() {
               </div>
             )}
 
-            <div className="space-y-2">
-              <Label>
-                Safety Gear Photo <span className="text-red-500">*</span>
-              </Label>
-              <div className="grid grid-cols-2 gap-2">
-                <label className="flex items-center justify-center gap-1.5 px-3 py-2 bg-muted hover:bg-muted/80 rounded-lg text-xs font-medium cursor-pointer border text-foreground">
-                  <Camera className="h-4 w-4 shrink-0 text-primary" />
-                  <span>Take Photo</span>
-                  <input
-                    type="file"
-                    accept="image/*"
-                    capture="environment"
-                    className="hidden"
-                    onChange={(e) =>
-                      e.target.files?.[0] && uploadPhoto(e.target.files[0], "safety")
-                    }
-                  />
-                </label>
-                <label className="flex items-center justify-center gap-1.5 px-3 py-2 bg-muted hover:bg-muted/80 rounded-lg text-xs font-medium cursor-pointer border text-foreground">
-                  <ImageIcon className="h-4 w-4 shrink-0 text-primary" />
-                  <span>Choose Gallery</span>
-                  <input
-                    type="file"
-                    accept="image/*"
-                    className="hidden"
-                    onChange={(e) =>
-                      e.target.files?.[0] && uploadPhoto(e.target.files[0], "safety")
-                    }
-                  />
-                </label>
-              </div>
-              {form.safety ? (
-                <p className="text-xs text-green-600 font-medium">
-                  ✓ Safety gear photo uploaded
-                </p>
-              ) : (
-                <p className="text-xs text-amber-600">
-                  Required: Upload photo of safety gear
-                </p>
-              )}
-            </div>
+            <CleaningPhotoUploader
+              label="Safety Gear Photos"
+              required
+              kind="safety"
+              photos={form.safety}
+              onChange={(next) => setForm((f) => ({ ...f, safety: next }))}
+              sb={sb}
+              requiredHint="Required: Upload at least 1 photo of safety gear (multiple allowed)"
+            />
 
-            <div className="space-y-2">
-              <Label>
-                Before Cleaning Photo <span className="text-red-500">*</span>
-              </Label>
-              <div className="grid grid-cols-2 gap-2">
-                <label className="flex items-center justify-center gap-1.5 px-3 py-2 bg-muted hover:bg-muted/80 rounded-lg text-xs font-medium cursor-pointer border text-foreground">
-                  <Camera className="h-4 w-4 shrink-0 text-primary" />
-                  <span>Take Photo</span>
-                  <input
-                    type="file"
-                    accept="image/*"
-                    capture="environment"
-                    className="hidden"
-                    onChange={(e) =>
-                      e.target.files?.[0] && uploadPhoto(e.target.files[0], "before")
-                    }
-                  />
-                </label>
-                <label className="flex items-center justify-center gap-1.5 px-3 py-2 bg-muted hover:bg-muted/80 rounded-lg text-xs font-medium cursor-pointer border text-foreground">
-                  <ImageIcon className="h-4 w-4 shrink-0 text-primary" />
-                  <span>Choose Gallery</span>
-                  <input
-                    type="file"
-                    accept="image/*"
-                    className="hidden"
-                    onChange={(e) =>
-                      e.target.files?.[0] && uploadPhoto(e.target.files[0], "before")
-                    }
-                  />
-                </label>
-              </div>
-              {form.before ? (
-                <p className="text-xs text-green-600 font-medium">
-                  ✓ Before cleaning photo uploaded
-                </p>
-              ) : (
-                <p className="text-xs text-amber-600">
-                  Required: Upload photo of panels before cleaning
-                </p>
-              )}
-            </div>
+            <CleaningPhotoUploader
+              label="Before Cleaning Photos"
+              required
+              kind="before"
+              photos={form.before}
+              onChange={(next) => setForm((f) => ({ ...f, before: next }))}
+              sb={sb}
+              requiredHint="Required: Upload at least 1 photo of panels before cleaning (multiple allowed)"
+            />
 
-            <div className="space-y-2">
-              <Label>
-                After Cleaning Photo <span className="text-red-500">*</span>
-              </Label>
-              <div className="grid grid-cols-2 gap-2">
-                <label className="flex items-center justify-center gap-1.5 px-3 py-2 bg-muted hover:bg-muted/80 rounded-lg text-xs font-medium cursor-pointer border text-foreground">
-                  <Camera className="h-4 w-4 shrink-0 text-primary" />
-                  <span>Take Photo</span>
-                  <input
-                    type="file"
-                    accept="image/*"
-                    capture="environment"
-                    className="hidden"
-                    onChange={(e) =>
-                      e.target.files?.[0] && uploadPhoto(e.target.files[0], "after")
-                    }
-                  />
-                </label>
-                <label className="flex items-center justify-center gap-1.5 px-3 py-2 bg-muted hover:bg-muted/80 rounded-lg text-xs font-medium cursor-pointer border text-foreground">
-                  <ImageIcon className="h-4 w-4 shrink-0 text-primary" />
-                  <span>Choose Gallery</span>
-                  <input
-                    type="file"
-                    accept="image/*"
-                    className="hidden"
-                    onChange={(e) =>
-                      e.target.files?.[0] && uploadPhoto(e.target.files[0], "after")
-                    }
-                  />
-                </label>
-              </div>
-              {form.after ? (
-                <p className="text-xs text-green-600 font-medium">
-                  ✓ After cleaning photo uploaded
-                </p>
-              ) : (
-                <p className="text-xs text-amber-600">
-                  Required: Upload photo of panels after cleaning
-                </p>
-              )}
-            </div>
+            <CleaningPhotoUploader
+              label="After Cleaning Photos"
+              required
+              kind="after"
+              photos={form.after}
+              onChange={(next) => setForm((f) => ({ ...f, after: next }))}
+              sb={sb}
+              requiredHint="Required: Upload at least 1 photo of panels after cleaning (multiple allowed)"
+            />
 
             <div className="space-y-2">
               <Label>
@@ -1363,44 +1228,14 @@ function CleaningFormContent() {
                   </Select>
                 </div>
 
-                <div className="space-y-2">
-                  <Label>
-                    Damage Photo
-                  </Label>
-                  <div className="grid grid-cols-2 gap-2">
-                    <label className="flex items-center justify-center gap-1.5 px-3 py-2 bg-muted hover:bg-muted/80 rounded-lg text-xs font-medium cursor-pointer border text-foreground">
-                      <Camera className="h-4 w-4 shrink-0 text-primary" />
-                      <span>Take Photo</span>
-                      <input
-                        type="file"
-                        accept="image/*"
-                        capture="environment"
-                        className="hidden"
-                        onChange={(e) =>
-                          e.target.files?.[0] && uploadPhoto(e.target.files[0], "damagePhoto")
-                        }
-                      />
-                    </label>
-                    <label className="flex items-center justify-center gap-1.5 px-3 py-2 bg-muted hover:bg-muted/80 rounded-lg text-xs font-medium cursor-pointer border text-foreground">
-                      <ImageIcon className="h-4 w-4 shrink-0 text-primary" />
-                      <span>Choose Gallery</span>
-                      <input
-                        type="file"
-                        accept="image/*"
-                        className="hidden"
-                        onChange={(e) =>
-                          e.target.files?.[0] && uploadPhoto(e.target.files[0], "damagePhoto")
-                        }
-                      />
-                    </label>
-                  </div>
-
-                  {form.damagePhoto && (
-                    <p className="text-xs text-green-600 font-medium">
-                      ✓ Damage photo uploaded
-                    </p>
-                  )}
-                </div>
+                <CleaningPhotoUploader
+                  label="Damage Photos"
+                  kind="damage"
+                  photos={form.damagePhoto}
+                  onChange={(next) => setForm((f) => ({ ...f, damagePhoto: next }))}
+                  sb={sb}
+                  optionalHint="Optional: Upload one or more photos of observed damage"
+                />
               </>
             )}
 
@@ -1430,7 +1265,7 @@ function CleaningFormContent() {
             </Button>
             {!isFormValid && (
               <p className="text-xs text-center text-muted-foreground">
-                Site selection and all 3 photos (Safety, Before, After) are mandatory to enable submission.
+                Site selection and at least 1 photo in each category (Safety, Before, After) are mandatory to enable submission.
               </p>
             )}
           </DialogFooter>

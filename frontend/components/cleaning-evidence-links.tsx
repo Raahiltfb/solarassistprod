@@ -4,6 +4,8 @@ import React from "react";
 import { ClientEvidenceViewer } from "@/components/client-evidence-viewer";
 
 interface CleaningEvidenceLinksProps {
+  title?: string;
+  subtitle?: string;
   safetyPhotoUrl?: string | null;
   beforePhotoUrl?: string | null;
   afterPhotoUrl?: string | null;
@@ -12,9 +14,12 @@ interface CleaningEvidenceLinksProps {
   damageType?: string | null;
   remarks?: string | null;
   className?: string;
+  showPreviewGrid?: boolean;
 }
 
 export function CleaningEvidenceLinks({
+  title,
+  subtitle,
   safetyPhotoUrl,
   beforePhotoUrl,
   afterPhotoUrl,
@@ -23,9 +28,12 @@ export function CleaningEvidenceLinks({
   damageType,
   remarks,
   className = "",
+  showPreviewGrid = false,
 }: CleaningEvidenceLinksProps) {
   return (
     <ClientEvidenceViewer
+      title={title}
+      subtitle={subtitle}
       safetyPhotoUrl={safetyPhotoUrl}
       beforePhotoUrl={beforePhotoUrl}
       afterPhotoUrl={afterPhotoUrl}
@@ -34,6 +42,7 @@ export function CleaningEvidenceLinks({
       damageType={damageType}
       remarks={remarks}
       className={className}
+      showPreviewGrid={showPreviewGrid}
     />
   );
 }

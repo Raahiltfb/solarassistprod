@@ -1,5 +1,6 @@
 import { SupabaseClient } from "@supabase/supabase-js";
 import { isValidStateTransition } from "./cleaning-domain";
+import { parsePhotoUrls, serializePhotoUrls } from "./photo-evidence";
 
 export interface QueuedOfflineAction {
   id: string;
@@ -194,27 +195,34 @@ export async function processOfflineQueue(sb: SupabaseClient): Promise<{
       } else if (action.type === "cleaning_submission") {
         const p = action.payload;
 
-        // Upload photos if they are base64 strings
-        const uploadPhotoIfNeeded = async (photoVal: string, kind: string) => {
-          if (!photoVal) return null;
-          if (photoVal.startsWith("http")) return photoVal;
-          if (photoVal.startsWith("data:")) {
-            const blob = dataURLtoBlob(photoVal);
-            const path = `cleaning/offline-${crypto.randomUUID()}-${kind}.jpg`;
-            const { error: upErr } = await sb.storage
-              .from("solar-uploads")
-              .upload(path, blob, { upsert: true, contentType: "image/jpeg" });
-            if (upErr) throw upErr;
-            const { data: pubData } = sb.storage.from("solar-uploads").getPublicUrl(path);
-            return pubData.publicUrl;
+        // Upload photos if they are base64 strings (supports single string or string[] arrays)
+        const uploadPhotosIfNeeded = async (photoVal: string | string[] | null | undefined, kind: string) => {
+          const urls = parsePhotoUrls(photoVal);
+          if (urls.length === 0) return null;
+          const resolved: string[] = [];
+          for (const item of urls) {
+            if (item.startsWith("http")) {
+              resolved.push(item);
+            } else if (item.startsWith("data:")) {
+              const blob = dataURLtoBlob(item);
+              const path = `cleaning/offline-${crypto.randomUUID()}-${kind}.jpg`;
+              const { error: upErr } = await sb.storage
+                .from("solar-uploads")
+                .upload(path, blob, { upsert: true, contentType: "image/jpeg" });
+              if (upErr) throw upErr;
+              const { data: pubData } = sb.storage.from("solar-uploads").getPublicUrl(path);
+              resolved.push(pubData.publicUrl);
+            } else {
+              resolved.push(item);
+            }
           }
-          return photoVal;
+          return serializePhotoUrls(resolved);
         };
 
-        const safetyUrl = await uploadPhotoIfNeeded(p.safety, "safety");
-        const beforeUrl = await uploadPhotoIfNeeded(p.before, "before");
-        const afterUrl = await uploadPhotoIfNeeded(p.after, "after");
-        const damageUrl = p.damageObserved ? await uploadPhotoIfNeeded(p.damagePhoto, "damage") : null;
+        const safetyUrl = await uploadPhotosIfNeeded(p.safety, "safety");
+        const beforeUrl = await uploadPhotosIfNeeded(p.before, "before");
+        const afterUrl = await uploadPhotosIfNeeded(p.after, "after");
+        const damageUrl = p.damageObserved ? await uploadPhotosIfNeeded(p.damagePhoto, "damage") : null;
 
         const completedAtIso = p.completedAt || new Date().toISOString();
         const targetSiteIds: string[] =

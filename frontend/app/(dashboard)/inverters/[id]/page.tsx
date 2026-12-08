@@ -395,6 +395,8 @@ export default async function InverterDetailsPage({ params }: { params: Promise<
                           afterPhotoUrl={c.after_photo_url}
                           damagePhotoUrl={(c as any).damage_photo_url}
                           damageObserved={(c as any).damage_observed}
+                          damageType={(c as any).damage_type}
+                          remarks={c.remarks}
                           className="justify-end"
                         />
                       </TableCell>

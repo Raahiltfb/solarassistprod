@@ -5,6 +5,7 @@
  * Reflects Phase 6 Telemetry Verification lifecycle transparently.
  */
 import { getTodayIST, toDateIST, isWithinAdvanceWindow, diffCalendarDays } from "./cleaning-schedule-sync";
+import { parsePhotoUrls } from "./photo-evidence";
 
 export interface ClientInverterStatus {
   badgeText: string;
@@ -562,7 +563,12 @@ export function sanitizeServiceEvents(
     const siteName = cl.sites?.name || "your site";
     const clLocId = cl.sites?.cleaning_location_id || siteById.get(cl.site_id)?.cleaning_location_id || null;
     const { noticeMode, societyName } = resolveNoticeMode(clLocId, false);
-    const photos = [cl.safety_photo_url, cl.before_photo_url, cl.after_photo_url, cl.damage_photo_url].filter(Boolean) as string[];
+    const photos = [
+      ...parsePhotoUrls(cl.safety_photo_url),
+      ...parsePhotoUrls(cl.before_photo_url),
+      ...parsePhotoUrls(cl.after_photo_url),
+      ...parsePhotoUrls(cl.damage_photo_url),
+    ];
     let desc = `Comprehensive solar panel cleaning completed at ${siteName} to maximize output.`;
     if (cl.damage_observed) {
       desc += ` Roof & panel condition note: ${cl.damage_type || 'minor surface observation recorded'}.`;

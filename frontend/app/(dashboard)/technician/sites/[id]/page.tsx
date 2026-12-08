@@ -296,6 +296,8 @@ export default async function TechnicianSiteDetailPage({
                       afterPhotoUrl={log.after_photo_url}
                       damagePhotoUrl={log.damage_photo_url}
                       damageObserved={log.damage_observed}
+                      damageType={log.damage_type}
+                      remarks={log.remarks}
                     />
                   </div>
                 </div>

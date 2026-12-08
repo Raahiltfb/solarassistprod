@@ -76,6 +76,7 @@ export interface ReportCleaningLog {
   safety_photo_url?: string | null;
   before_photo_url?: string | null;
   after_photo_url?: string | null;
+  damage_photo_url?: string | null;
   damage_observed?: boolean | null;
   damage_type?: string | null;
   remarks?: string | null;
@@ -564,6 +565,7 @@ export function ClientReportView({
                           safetyPhotoUrl={c.safety_photo_url}
                           beforePhotoUrl={c.before_photo_url}
                           afterPhotoUrl={c.after_photo_url}
+                          damagePhotoUrl={c.damage_photo_url}
                           damageObserved={c.damage_observed}
                           damageType={c.damage_type}
                           remarks={c.remarks}

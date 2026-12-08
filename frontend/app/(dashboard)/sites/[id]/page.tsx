@@ -415,6 +415,8 @@ export default async function SiteDetailPage({
                           afterPhotoUrl={c.after_photo_url}
                           damagePhotoUrl={c.damage_photo_url}
                           damageObserved={c.damage_observed}
+                          damageType={c.damage_type}
+                          remarks={c.remarks}
                           className="justify-end"
                         />
                       </TableCell>

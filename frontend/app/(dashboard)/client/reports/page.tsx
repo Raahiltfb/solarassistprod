@@ -386,6 +386,7 @@ export default async function ClientReportsPage({
     safety_photo_url: c.safety_photo_url,
     before_photo_url: c.before_photo_url,
     after_photo_url: c.after_photo_url,
+    damage_photo_url: c.damage_photo_url,
     damage_observed: c.damage_observed,
     damage_type: c.damage_type,
     remarks: c.remarks,

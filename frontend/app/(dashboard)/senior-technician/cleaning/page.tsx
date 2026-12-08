@@ -216,6 +216,9 @@ export default function SeniorTechnicianCleaningReadOnlyPage() {
                             beforePhotoUrl={l.before_photo_url}
                             afterPhotoUrl={l.after_photo_url}
                             damagePhotoUrl={l.damage_photo_url}
+                            damageObserved={l.damage_observed}
+                            damageType={l.damage_type}
+                            remarks={l.remarks}
                           />
                         </TableCell>
                       </TableRow>

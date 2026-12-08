@@ -223,6 +223,8 @@ export function ClientGlobalPopups({ events }: { events: any[] }) {
                 afterPhotoUrl={currentEvent.after_photo_url}
                 damagePhotoUrl={currentEvent.damage_photo_url}
                 damageObserved={currentEvent.actionableContext?.damage_observed}
+                damageType={currentEvent.actionableContext?.damage_type}
+                remarks={currentEvent.actionableContext?.remarks}
               />
             </div>
           )}

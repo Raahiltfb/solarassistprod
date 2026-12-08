@@ -840,6 +840,9 @@ export default function SeniorTechnicianIssueDetailPage({
                             beforePhotoUrl={c.before_photo_url}
                             afterPhotoUrl={c.after_photo_url}
                             damagePhotoUrl={c.damage_photo_url}
+                            damageObserved={c.damage_observed}
+                            damageType={c.damage_type}
+                            remarks={c.remarks}
                           />
                         </TableCell>
                       </TableRow>
