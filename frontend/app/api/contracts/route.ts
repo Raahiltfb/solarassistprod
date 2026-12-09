@@ -6,6 +6,7 @@ import {
 } from "@/lib/contracts/contracts-engine";
 import { generateDefaultSlaPolicy } from "@/lib/onboarding/onboarding-engine";
 import { Contract } from "@/lib/types";
+import { DEMO_ORG_ID } from "@/lib/demo-seed";
 
 export const dynamic = "force-dynamic";
 
@@ -37,8 +38,16 @@ export async function GET(req: NextRequest) {
     // Contracts query
     let query = serviceClient
       .from("contracts")
-      .select("*, sites(id, name, capacity_kwp, location), sla_policies(*)")
+      .select("*, sites!inner(id, name, capacity_kwp, location, org_id), sla_policies(*)")
       .order("created_at", { ascending: false });
+
+    if (profile.org_id === DEMO_ORG_ID) {
+      query = query.eq("sites.org_id", DEMO_ORG_ID);
+    } else if (profile.role !== "super_admin" && profile.org_id) {
+      query = query.eq("sites.org_id", profile.org_id);
+    } else {
+      query = query.neq("sites.org_id", DEMO_ORG_ID);
+    }
 
     if (siteId) {
       query = query.eq("site_id", siteId);
@@ -139,6 +148,7 @@ export async function POST(req: NextRequest) {
       annual_escalation_pct = 0,
       sla_tier = "standard",
       payment_terms_days = 30,
+      contracted_cleanings_count = 24,
       auto_renew = false,
       terms_notes,
       penalty_per_hour_breach_inr,
@@ -166,6 +176,7 @@ export async function POST(req: NextRequest) {
         annual_escalation_pct: Number(annual_escalation_pct || 0),
         sla_tier,
         payment_terms_days: Number(payment_terms_days || 30),
+        contracted_cleanings_count: Math.max(0, Number(contracted_cleanings_count ?? 24)),
         auto_renew: Boolean(auto_renew),
         terms_notes: terms_notes || null,
       })
@@ -238,6 +249,7 @@ export async function PATCH(req: NextRequest) {
       annual_escalation_pct,
       sla_tier,
       payment_terms_days,
+      contracted_cleanings_count,
       auto_renew,
       terms_notes,
     } = body;
@@ -261,6 +273,7 @@ export async function PATCH(req: NextRequest) {
     if (annual_escalation_pct !== undefined) updatePayload.annual_escalation_pct = Number(annual_escalation_pct || 0);
     if (sla_tier !== undefined) updatePayload.sla_tier = sla_tier;
     if (payment_terms_days !== undefined) updatePayload.payment_terms_days = Number(payment_terms_days || 30);
+    if (contracted_cleanings_count !== undefined) updatePayload.contracted_cleanings_count = Math.max(0, Number(contracted_cleanings_count || 0));
     if (auto_renew !== undefined) updatePayload.auto_renew = Boolean(auto_renew);
     if (terms_notes !== undefined) updatePayload.terms_notes = terms_notes || null;
 

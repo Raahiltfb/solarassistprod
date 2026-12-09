@@ -493,6 +493,7 @@ export interface Contract {
   annual_escalation_pct?: number;
   sla_tier: SlaTier;
   payment_terms_days: number;
+  contracted_cleanings_count?: number | null;
   auto_renew: boolean;
   terms_notes?: string | null;
   created_at: string;

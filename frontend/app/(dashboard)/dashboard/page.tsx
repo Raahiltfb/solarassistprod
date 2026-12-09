@@ -22,6 +22,7 @@ import {
 import { TodaysOperationsTracker } from "@/components/command-center/todays-operations-tracker";
 import { FleetActivityFeed } from "@/components/command-center/fleet-activity-feed";
 import { FleetSiteMatrix } from "@/components/command-center/fleet-site-matrix";
+import { ClientVisitRequestsPanel } from "@/components/client-visit-requests-panel";
 import { PerformanceAnalyticsSection } from "@/components/performance-analytics-section";
 
 export default async function DashboardPage() {
@@ -752,6 +753,9 @@ export default async function DashboardPage() {
           </p>
         </div>
       </div>
+
+      {/* Client Technician / Visit Requests (Direct from Client Portal) */}
+      <ClientVisitRequestsPanel />
 
       {/* 1. Fleet Executive Status Banner & 4 Core Pillar Cards */}
       <FleetStatusBanner

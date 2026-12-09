@@ -29,9 +29,11 @@ import {
   BillingFrequency,
 } from "@/lib/types";
 import { SlaPerformanceReport } from "@/lib/contracts/contracts-engine";
+import type { ContractCleaningQuota } from "@/lib/contracts/cleaning-quota";
 
 interface ContractWithPerformance extends Contract {
   slaPerformance?: SlaPerformanceReport;
+  cleaningQuota?: ContractCleaningQuota;
 }
 
 interface ContractsBillingViewProps {
@@ -86,6 +88,7 @@ export function ContractsBillingView({
   const [cCycleAmount, setCCycleAmount] = useState<number | "">("");
   const [cEscalationPct, setCEscalationPct] = useState<number | "">(0);
   const [cPaymentTerms, setCPaymentTerms] = useState<number | "">(30);
+  const [cCleaningsCount, setCCleaningsCount] = useState<number | "">(24);
   const [cAutoRenew, setCAutoRenew] = useState(false);
   const [cTermsNotes, setCTermsNotes] = useState("");
   const [savingContract, setSavingContract] = useState(false);
@@ -137,6 +140,7 @@ export function ContractsBillingView({
     setCCycleAmount("");
     setCEscalationPct(0);
     setCPaymentTerms(30);
+    setCCleaningsCount(24);
     setCAutoRenew(false);
     setCTermsNotes("");
     setIsContractModalOpen(true);
@@ -154,6 +158,7 @@ export function ContractsBillingView({
     setCCycleAmount(Number(c.billing_amount_per_cycle_inr || 0));
     setCEscalationPct(Number(c.annual_escalation_pct || 0));
     setCPaymentTerms(c.payment_terms_days || 30);
+    setCCleaningsCount(c.contracted_cleanings_count ?? 24);
     setCAutoRenew(Boolean(c.auto_renew));
     setCTermsNotes(c.terms_notes || "");
     setIsContractModalOpen(true);
@@ -201,6 +206,7 @@ export function ContractsBillingView({
           billing_amount_per_cycle_inr: Number(cCycleAmount) || 0,
           annual_escalation_pct: Number(cEscalationPct) || 0,
           payment_terms_days: Number(cPaymentTerms) || 30,
+          contracted_cleanings_count: Number(cCleaningsCount) || 0,
           auto_renew: cAutoRenew,
           terms_notes: cTermsNotes.trim() || null,
         }),
@@ -441,6 +447,7 @@ export function ContractsBillingView({
                   <th className="p-3">Contract #</th>
                   <th className="p-3">Solar Plant</th>
                   <th className="p-3">Agreement Type</th>
+                  <th className="p-3">Cleanings (Cycle)</th>
                   <th className="p-3 text-right">Annual Value</th>
                   <th className="p-3 text-right">Cycle Billing</th>
                   <th className="p-3 text-center">Escalation</th>
@@ -468,6 +475,33 @@ export function ContractsBillingView({
                       >
                         {CONTRACT_TYPE_LABELS[c.contract_type] || c.contract_type.replace(/_/g, " ")}
                       </Badge>
+                    </td>
+                    <td className="p-3 min-w-[150px]">
+                      {(() => {
+                        const q = c.cleaningQuota;
+                        const contracted = q?.contracted ?? Number(c.contracted_cleanings_count ?? 24);
+                        const completed = q?.completed ?? 0;
+                        const pending = q?.pending ?? Math.max(0, contracted - completed);
+                        const pct = contracted > 0 ? Math.min(100, Math.round((completed / contracted) * 100)) : 0;
+                        return (
+                          <div className="space-y-1">
+                            <div className="flex items-center justify-between text-[11px] font-mono">
+                              <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                                {completed}/{contracted} done
+                              </span>
+                              <span className="text-amber-700 dark:text-amber-400 font-semibold">
+                                {pending} pending
+                              </span>
+                            </div>
+                            <div className="h-1.5 w-full rounded-full bg-muted overflow-hidden">
+                              <div
+                                className="h-full bg-emerald-500 rounded-full"
+                                style={{ width: `${pct}%` }}
+                              />
+                            </div>
+                          </div>
+                        );
+                      })()}
                     </td>
                     <td className="p-3 text-right font-mono font-bold text-foreground">
                       ₹{Number(c.contract_value_inr).toLocaleString("en-IN")}
@@ -514,7 +548,7 @@ export function ContractsBillingView({
 
                 {filteredContracts.length === 0 && (
                   <tr>
-                    <td colSpan={9} className="p-10 text-center space-y-3">
+                    <td colSpan={10} className="p-10 text-center space-y-3">
                       <FileCheck2 className="h-8 w-8 text-muted-foreground/60 mx-auto" />
                       <div className="text-sm font-semibold text-foreground">No AMC Contracts Added Yet</div>
                       <p className="text-xs text-muted-foreground max-w-md mx-auto">
@@ -851,6 +885,16 @@ export function ContractsBillingView({
 
               <div className="grid grid-cols-2 gap-3 items-center">
                 <div className="space-y-1">
+                  <label className="font-medium">No. of Cleanings in Contract Cycle *</label>
+                  <Input
+                    type="number"
+                    min={0}
+                    placeholder="e.g. 24"
+                    value={cCleaningsCount}
+                    onChange={(e) => setCCleaningsCount(e.target.value === "" ? "" : Number(e.target.value))}
+                  />
+                </div>
+                <div className="space-y-1">
                   <label className="font-medium">Payment Terms (Days)</label>
                   <Input
                     type="number"
@@ -858,16 +902,17 @@ export function ContractsBillingView({
                     onChange={(e) => setCPaymentTerms(e.target.value === "" ? "" : Number(e.target.value))}
                   />
                 </div>
-                <label className="flex items-center gap-2 pt-4 cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={cAutoRenew}
-                    onChange={(e) => setCAutoRenew(e.target.checked)}
-                    className="rounded border-input"
-                  />
-                  <span className="font-medium">Auto-renew agreement</span>
-                </label>
               </div>
+
+              <label className="flex items-center gap-2 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={cAutoRenew}
+                  onChange={(e) => setCAutoRenew(e.target.checked)}
+                  className="rounded border-input"
+                />
+                <span className="font-medium">Auto-renew agreement</span>
+              </label>
 
               <div className="space-y-1">
                 <label className="font-medium">Scope / Terms Notes</label>

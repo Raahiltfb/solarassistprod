@@ -2,6 +2,8 @@ import { redirect } from "next/navigation";
 import { createClient, createServiceClient } from "@/lib/supabase/server";
 import { ContractsBillingView } from "@/components/contracts/contracts-billing-view";
 import { calculateSlaPerformance } from "@/lib/contracts/contracts-engine";
+import { computeContractCleaningQuota } from "@/lib/contracts/cleaning-quota";
+import { DEMO_ORG_ID } from "@/lib/demo-seed";
 import { getInverterStatus } from "@/lib/status-utils";
 import { FileCheck2, ShieldCheck } from "lucide-react";
 import { Contract } from "@/lib/types";
@@ -31,6 +33,10 @@ export default async function ContractsPage() {
 
   const orgId = profile.org_id || "ac763745-aed5-469d-9956-459fb00a337e";
 
+  const isDemoOrg = profile.org_id === DEMO_ORG_ID;
+  let sitesQ = serviceClient.from("sites").select("id, name, capacity_kwp, service_tier").order("name");
+  sitesQ = isDemoOrg ? sitesQ.eq("org_id", DEMO_ORG_ID) : sitesQ.neq("org_id", DEMO_ORG_ID);
+
   const [contractsRes, invoicesRes, sitesRes] = await Promise.all([
     serviceClient
       .from("contracts")
@@ -42,7 +48,7 @@ export default async function ContractsPage() {
       .select("*, sites(name, capacity_kwp), contracts(contract_number, contract_type, sla_tier)")
       .eq("org_id", orgId)
       .order("invoice_date", { ascending: false }),
-    serviceClient.from("sites").select("id, name, capacity_kwp, service_tier").order("name"),
+    sitesQ,
   ]);
 
   const rawContracts = contractsRes.data ?? [];
@@ -50,11 +56,12 @@ export default async function ContractsPage() {
 
   let allTickets: any[] = [];
   let allCleaningVisits: any[] = [];
+  let allCleaningLogs: any[] = [];
   let allInverters: any[] = [];
   const latestTelMap = new Map<string, any>();
 
   if (siteIds.length > 0) {
-    const [ticketsRes, visitsRes, invsRes] = await Promise.all([
+    const [ticketsRes, visitsRes, logsRes, invsRes] = await Promise.all([
       serviceClient
         .from("tickets")
         .select("id, site_id, priority, status, created_at, resolved_at, sla_due_at")
@@ -64,6 +71,10 @@ export default async function ContractsPage() {
         .select("id, site_id, status, target_due_date, scheduled_date, completed_at")
         .in("site_id", siteIds),
       serviceClient
+        .from("cleaning_logs")
+        .select("id, site_id, performed_at, attempt_status, is_cycle_complete")
+        .in("site_id", siteIds),
+      serviceClient
         .from("inverters")
         .select("id, site_id, status, last_seen_at")
         .in("site_id", siteIds),
@@ -71,6 +82,7 @@ export default async function ContractsPage() {
 
     allTickets = ticketsRes.data ?? [];
     allCleaningVisits = visitsRes.data ?? [];
+    allCleaningLogs = logsRes.data ?? [];
     allInverters = invsRes.data ?? [];
 
     const invIds = allInverters.map((i) => i.id);
@@ -117,9 +129,12 @@ export default async function ContractsPage() {
       cleaningVisits: siteVisits,
     });
 
+    const cleaningQuota = computeContractCleaningQuota(contract, allCleaningLogs);
+
     return {
       ...contract,
       slaPerformance,
+      cleaningQuota,
     };
   });
 

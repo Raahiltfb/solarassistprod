@@ -35,7 +35,9 @@ import { calculateFinancialSavings, sanitizeServiceEvents, formatClientServiceRe
 import { ClientGlobalPopups } from "@/components/client-global-popups";
 import { ClientHealthBreakdownModal } from "@/components/client-health-breakdown-modal";
 import { ClientServiceRequestsSection } from "@/components/client-service-requests-section";
+import { ClientVisitRequestCard } from "@/components/client-visit-request-card";
 import { ClientEvidenceViewer } from "@/components/client-evidence-viewer";
+import { computeContractCleaningQuota } from "@/lib/contracts/cleaning-quota";
 import { getSiteStatus, getInverterStatus } from "@/lib/status-utils";
 import { kWh, formatDateTime, formatDate } from "@/lib/utils";
 import { resolveSiteCleaning, getTodayIST } from "@/lib/cleaning-schedule-sync";
@@ -131,6 +133,9 @@ export default async function ClientPortfolioPage() {
   let workOrders: any[] = [];
   let tickets: any[] = [];
   let rawVisits: any[] = [];
+  let activeContracts: any[] = [];
+  let allCycleCleaningLogs: any[] = [];
+  let clientVisitRequests: any[] = [];
 
   const todayStr = getTodayIST();
 
@@ -148,13 +153,30 @@ export default async function ClientPortfolioPage() {
       visitsQuery = visitsQuery.in("site_id", siteIds);
     }
 
-    const [invRes, altRes, clnRes, woRes, tktRes, visRes] = await Promise.all([
+    const [invRes, altRes, clnRes, woRes, tktRes, visRes, contractsRes, allClnRes, visitReqRes] = await Promise.all([
       serviceClient.from("inverters").select("*").in("site_id", siteIds),
       serviceClient.from("alerts").select("*").in("site_id", siteIds).order("triggered_at", { ascending: false }).limit(100),
       serviceClient.from("cleaning_logs").select("*, sites(name)").in("site_id", siteIds).order("performed_at", { ascending: false }).limit(25),
       serviceClient.from("work_orders").select("*, sites(name, cleaning_location_id), tickets(id, status, title)").in("site_id", siteIds).order("created_at", { ascending: false }).limit(50),
       serviceClient.from("tickets").select("*").in("site_id", siteIds).order("created_at", { ascending: false }).limit(25),
       visitsQuery,
+      serviceClient
+        .from("contracts")
+        .select("id, site_id, contract_type, status, start_date, end_date, contracted_cleanings_count, sites(name)")
+        .in("site_id", siteIds)
+        .eq("status", "active")
+        .order("end_date", { ascending: true }),
+      serviceClient
+        .from("cleaning_logs")
+        .select("id, site_id, performed_at, attempt_status, is_cycle_complete")
+        .in("site_id", siteIds),
+      serviceClient
+        .from("tickets")
+        .select("id, site_id, title, description, status, priority, troubleshooting_stage, resolution_mode, requested_visit_type, requested_preferred_date, requester_phone, created_at, resolved_at, sites(name)")
+        .in("site_id", siteIds)
+        .eq("request_source", "client_portal")
+        .order("created_at", { ascending: false })
+        .limit(20),
     ]);
 
     inverters = invRes.data ?? [];
@@ -163,7 +185,20 @@ export default async function ClientPortfolioPage() {
     workOrders = woRes.data ?? [];
     tickets = tktRes.data ?? [];
     rawVisits = visRes.data ?? [];
+    activeContracts = contractsRes.data ?? [];
+    allCycleCleaningLogs = allClnRes.data ?? [];
+    clientVisitRequests = visitReqRes.data ?? [];
   }
+
+  const contractCleaningQuotas = activeContracts.map((c) => ({
+    id: c.id,
+    site_id: c.site_id,
+    site_name: c.sites?.name || sitesMap.get(c.site_id)?.name || "Solar Installation",
+    contract_type: c.contract_type,
+    start_date: c.start_date,
+    end_date: c.end_date,
+    ...computeContractCleaningQuota(c, allCycleCleaningLogs),
+  }));
 
   // Authoritative cleaning resolution per site using resolveSiteCleaning:
   // Hierarchy: 1. Published cleaning_visit -> 2. Cleaning work_order -> 3. sites.next_cleaning_date -> 4. Projected interval
@@ -848,6 +883,12 @@ export default async function ClientPortfolioPage() {
             })()}
           </div>
         )}
+
+        {/* Client-Initiated Technician / Visit Request */}
+        <ClientVisitRequestCard
+          sites={sites.map((s) => ({ id: s.id, name: s.name }))}
+          initialRequests={clientVisitRequests}
+        />
       </section>
 
       {/* QUESTION 3: When is the next cleaning, and when was the last one completed? */}
@@ -865,6 +906,74 @@ export default async function ClientPortfolioPage() {
             </p>
           </div>
         </div>
+
+        {/* Contract Cleaning Cycle Tracker (Completed vs Pending) */}
+        {contractCleaningQuotas.length > 0 && (
+          <Card className="border shadow-sm">
+            <CardHeader className="pb-3 border-b bg-card">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <CardTitle className="text-base font-semibold flex items-center gap-2">
+                    <CheckCircle2 className="h-4 w-4 text-emerald-600" /> Contract Cleaning Cycle Summary
+                  </CardTitle>
+                  <CardDescription className="text-xs">
+                    Track completed solar module cleanings vs. pending cleanings remaining in your active O&amp;M contract cycle.
+                  </CardDescription>
+                </div>
+                <Badge variant="outline" className="text-xs font-mono">
+                  {contractCleaningQuotas.reduce((acc, q) => acc + q.completed, 0)} Done ·{" "}
+                  {contractCleaningQuotas.reduce((acc, q) => acc + q.pending, 0)} Pending
+                </Badge>
+              </div>
+            </CardHeader>
+            <CardContent className="pt-4 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
+              {contractCleaningQuotas.map((cq) => (
+                <div
+                  key={cq.id}
+                  className="rounded-xl border border-border/70 bg-muted/20 p-3.5 space-y-2.5"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-semibold text-sm text-foreground truncate">{cq.site_name}</div>
+                      <div className="text-[11px] text-muted-foreground font-mono">
+                        Cycle: {formatDate(cq.start_date)} – {formatDate(cq.end_date)}
+                      </div>
+                    </div>
+                    <Badge variant="secondary" className="text-[10px] font-mono shrink-0">
+                      {cq.pct}%
+                    </Badge>
+                  </div>
+                  <div className="w-full h-2 rounded-full bg-muted overflow-hidden">
+                    <div
+                      className={`h-full rounded-full transition-all ${
+                        cq.pending === 0 ? "bg-emerald-500" : "bg-primary"
+                      }`}
+                      style={{ width: `${Math.min(100, cq.pct)}%` }}
+                    />
+                  </div>
+                  <div className="grid grid-cols-3 gap-2 pt-1 text-center">
+                    <div className="rounded-lg bg-background border px-2 py-1.5">
+                      <div className="text-[10px] text-muted-foreground">Contracted</div>
+                      <div className="font-mono font-bold text-sm text-foreground">{cq.contracted}</div>
+                    </div>
+                    <div className="rounded-lg bg-emerald-500/10 border border-emerald-500/20 px-2 py-1.5">
+                      <div className="text-[10px] text-emerald-700 dark:text-emerald-400">Completed</div>
+                      <div className="font-mono font-bold text-sm text-emerald-700 dark:text-emerald-400">
+                        {cq.completed}
+                      </div>
+                    </div>
+                    <div className="rounded-lg bg-amber-500/10 border border-amber-500/20 px-2 py-1.5">
+                      <div className="text-[10px] text-amber-700 dark:text-amber-400">Pending</div>
+                      <div className="font-mono font-bold text-sm text-amber-700 dark:text-amber-400">
+                        {cq.pending}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </CardContent>
+          </Card>
+        )}
 
         {/* Comprehensive Cleaning Schedule Matrix */}
         <Card className="border shadow-sm overflow-hidden">

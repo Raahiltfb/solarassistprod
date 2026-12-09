@@ -22,6 +22,7 @@ export default function SeniorTechnicianCleaningReadOnlyPage() {
   const [sites, setSites] = useState<any[]>([]);
   const [visits, setVisits] = useState<any[]>([]);
   const [logs, setLogs] = useState<any[]>([]);
+  const [contractQuotas, setContractQuotas] = useState<any[]>([]);
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(true);
 
@@ -36,6 +37,7 @@ export default function SeniorTechnicianCleaningReadOnlyPage() {
           setSites(json.sites ?? []);
           setVisits(json.visits ?? []);
           setLogs(json.logs ?? []);
+          setContractQuotas(json.contractQuotas ?? []);
         }
       } catch (err: any) {
         toast.error(err?.message || "Network error");
@@ -79,6 +81,17 @@ export default function SeniorTechnicianCleaningReadOnlyPage() {
     [logs, q]
   );
 
+  const filteredQuotas = useMemo(
+    () =>
+      contractQuotas.filter(
+        (c) =>
+          !q ||
+          (c.site_name || "").toLowerCase().includes(q) ||
+          (c.site_location || "").toLowerCase().includes(q)
+      ),
+    [contractQuotas, q]
+  );
+
   return (
     <div className="space-y-6 pb-10" data-testid="senior-tech-cleaning-readonly">
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -101,6 +114,48 @@ export default function SeniorTechnicianCleaningReadOnlyPage() {
           />
         </div>
       </div>
+
+      {filteredQuotas.length > 0 && (
+        <Card>
+          <CardHeader className="pb-3">
+            <CardTitle className="text-base">Contract Cleaning Cycle Progress</CardTitle>
+            <CardDescription className="text-xs">
+              Completed cleanings vs. pending cleanings remaining in each active AMC contract cycle.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            {filteredQuotas.map((cq) => (
+              <div key={cq.id} className="rounded-lg border p-3.5 space-y-2 bg-card">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-semibold text-sm truncate">{cq.site_name}</div>
+                    <div className="text-[11px] text-muted-foreground font-mono">
+                      {formatDate(cq.start_date)} – {formatDate(cq.end_date)}
+                    </div>
+                  </div>
+                  <Badge variant="outline" className="text-[10px] font-mono shrink-0">
+                    {cq.pct}%
+                  </Badge>
+                </div>
+                <div className="w-full h-2 rounded-full bg-muted overflow-hidden">
+                  <div
+                    className={`h-full rounded-full ${cq.pending === 0 ? "bg-emerald-500" : "bg-primary"}`}
+                    style={{ width: `${Math.min(100, cq.pct)}%` }}
+                  />
+                </div>
+                <div className="flex items-center justify-between text-xs pt-0.5">
+                  <span className="text-emerald-700 dark:text-emerald-400 font-medium">
+                    {cq.completed} / {cq.contracted} completed
+                  </span>
+                  <span className="font-semibold text-amber-700 dark:text-amber-400">
+                    {cq.pending} pending
+                  </span>
+                </div>
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+      )}
 
       <Tabs defaultValue="schedules">
         <TabsList>

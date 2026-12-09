@@ -34,6 +34,7 @@ import {
 } from "lucide-react";
 import { formatDate, formatDateTime } from "@/lib/utils";
 import { toast } from "sonner";
+import { ClientVisitRequestsPanel } from "@/components/client-visit-requests-panel";
 
 const PRIORITY_STYLES: Record<string, string> = {
   p1: "bg-red-100 text-red-800 border-red-300 dark:bg-red-950/60 dark:text-red-300",
@@ -247,6 +248,9 @@ export default function SeniorTechnicianCommandCentrePage() {
           </CardContent>
         </Card>
       )}
+
+      {/* CLIENT VISIT / TECHNICIAN REQUESTS */}
+      <ClientVisitRequestsPanel />
 
       {/* SECTION 1: FLEET HEALTH */}
       <div className="space-y-3">
