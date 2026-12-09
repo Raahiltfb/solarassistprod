@@ -65,12 +65,13 @@ export default async function TechnicalIntelligencePage({
   }
 
   // 2. Fetch inverters, tickets, active alerts, telemetry, and fleet-wide string telemetry in parallel with safe chunking
+  const stringTelemetrySinceIso = new Date(Date.now() - 3 * 86400_000).toISOString();
   const [allInverters, allResolvedTickets, activeAlerts, telemetryRes, fleetStringTelemetryRes] = await Promise.all([
     fetchChunkedIn<any>("inverters", "site_id", siteIds),
     fetchChunkedIn<any>("tickets", "site_id", siteIds, "*", (q) => q.eq("status", "resolved").order("created_at", { ascending: false }).limit(100)),
     fetchChunkedIn<any>("alerts", "site_id", siteIds, "*, inverters(serial_number)", (q) => q.in("status", ["open", "acknowledged"]).order("triggered_at", { ascending: false })),
     sb.from("telemetry").select("*").order("timestamp", { ascending: false }).limit(500),
-    sb.from("string_telemetry").select("string_id, timestamp, voltage_v, current_a, power_kw, status").order("timestamp", { ascending: false }).limit(3000),
+    sb.from("string_telemetry").select("string_id, timestamp, voltage_v, current_a, power_kw, status").gte("timestamp", stringTelemetrySinceIso).order("timestamp", { ascending: false }).limit(3000),
   ]);
 
   const allInverterIds = allInverters.map((i) => i.id);
@@ -103,6 +104,7 @@ export default async function TechnicalIntelligencePage({
       .from("string_telemetry")
       .select("string_id, timestamp, voltage_v, current_a, power_kw, status")
       .in("string_id", activeSiteStringIds)
+      .gte("timestamp", stringTelemetrySinceIso)
       .order("timestamp", { ascending: false })
       .limit(1500);
 

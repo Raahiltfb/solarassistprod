@@ -414,30 +414,85 @@ export async function ensureAndResetDemoData(serviceClient: SupabaseClient<any, 
     .select("id, inverter_id, string_index, capacity_kw, status");
   if (strErr) throw new Error(`Demo strings insert failed: ${strErr.message}`);
 
+  // Intraday solar bell-curve timestamps (IST 07:30 -> 15:30 = UTC 02:00 -> 10:00, 10 slots)
+  // Kept to 2 days (~500 rows total) so all 3 demo sites fit cleanly inside PostgREST's 1000-row page limit
+  const intradaySlots = [
+    { utc: "02:00:00", frac: 0.24 },
+    { utc: "02:45:00", frac: 0.42 },
+    { utc: "03:30:00", frac: 0.62 },
+    { utc: "04:15:00", frac: 0.78 },
+    { utc: "05:00:00", frac: 0.92 },
+    { utc: "05:45:00", frac: 0.99 },
+    { utc: "06:30:00", frac: 0.97 },
+    { utc: "07:15:00", frac: 0.90 },
+    { utc: "08:15:00", frac: 0.74 },
+    { utc: "09:15:00", frac: 0.50 },
+  ];
+
   const strTelRows: any[] = [];
-  for (let dayOffset = 6; dayOffset >= 0; dayOffset--) {
+  // Seed 2 days of intraday curves: day 1 ago = healthy historical baseline; day 0 (today) = active anomalies
+  for (let dayOffset = 1; dayOffset >= 0; dayOffset--) {
     const d = new Date(today.getTime() - dayOffset * 86400_000);
     const ymd = d.toISOString().slice(0, 10);
-    for (const s of createdStrings ?? []) {
-      const isFault = s.status === "fault";
-      const isUnder = s.status === "underperforming";
-      const baseV = 625 + (s.string_index % 3) * 4;
-      const baseA = isFault ? 2.9 : isUnder ? 7.6 : 11.8 + (dayOffset % 2) * 0.2;
-      const v = isFault ? 578 : baseV;
-      const kw = Number(((v * baseA) / 1000).toFixed(3));
-      strTelRows.push({
-        string_id: s.id,
-        timestamp: `${ymd}T07:00:00.000Z`,
-        voltage_v: v,
-        current_a: Number(baseA.toFixed(2)),
-        power_kw: kw,
-        status: s.status,
-      });
+    const isToday = dayOffset === 0;
+
+    for (const slot of intradaySlots) {
+      const tsIso = `${ymd}T${slot.utc}.000Z`;
+      // Don't seed future timestamps for today beyond now + 30m
+      if (isToday && new Date(tsIso).getTime() > today.getTime() + 30 * 60_000) {
+        continue;
+      }
+
+      for (const s of createdStrings ?? []) {
+        const isWingBFault = s.inverter_id === DEMO_INVERTERS[3].id && s.string_index === 3;
+        const isGreenTechUnder = s.inverter_id === DEMO_INVERTERS[5].id && s.string_index === 6;
+        const isWingAVoltageDroop = s.inverter_id === DEMO_INVERTERS[1].id && s.string_index === 2;
+
+        // Small realistic per-string offset so sibling curves are visually distinct
+        const jitterA = ((s.string_index % 4) - 1.5) * 0.14;
+        const jitterV = ((s.string_index % 3) - 1) * 3;
+        const nominalPeakA = 12.2;
+        const healthyA = Math.max(0.5, nominalPeakA * slot.frac + jitterA);
+        const healthyV = 618 + Math.round(slot.frac * 18) + jitterV;
+
+        let curA = healthyA;
+        let curV = healthyV;
+        let ptStatus: string = "ok";
+
+        if (isToday) {
+          if (isWingBFault) {
+            // Severe sustained drop / near-open-circuit fault (-80% current)
+            curA = Number((healthyA * 0.18).toFixed(2));
+            curV = 576;
+            ptStatus = "fault";
+          } else if (isGreenTechUnder) {
+            // Blown DC fuse / disconnected string (0.0A vs ~10A sibling strings)
+            curA = 0.0;
+            curV = 590;
+            ptStatus = "fault";
+          } else if (isWingAVoltageDroop) {
+            // Bypass diode / module substring failure (-16% voltage droop)
+            curA = Number((healthyA * 0.96).toFixed(2));
+            curV = Math.round(healthyV * 0.84);
+            ptStatus = "underperforming";
+          }
+        }
+
+        const kw = Number(((curV * curA) / 1000).toFixed(3));
+        strTelRows.push({
+          string_id: s.id,
+          timestamp: tsIso,
+          voltage_v: Number(curV.toFixed(1)),
+          current_a: Number(curA.toFixed(2)),
+          power_kw: kw,
+          status: ptStatus,
+        });
+      }
     }
   }
 
-  for (let i = 0; i < strTelRows.length; i += 100) {
-    const { error: stErr } = await serviceClient.from("string_telemetry").insert(strTelRows.slice(i, i + 100));
+  for (let i = 0; i < strTelRows.length; i += 200) {
+    const { error: stErr } = await serviceClient.from("string_telemetry").insert(strTelRows.slice(i, i + 200));
     if (stErr) throw new Error(`Demo string_telemetry insert failed: ${stErr.message}`);
   }
 
