@@ -292,6 +292,8 @@ export interface CleaningLog {
   damage_observed: boolean;
   damage_type: string | null;
   damage_photo_url: string | null;
+  attempt_status?: "completed" | "attempted_not_completed" | null;
+  not_done_reason?: string | null;
   latitude?: number | null;
   longitude?: number | null;
   gps_accuracy?: number | null;

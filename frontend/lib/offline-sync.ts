@@ -246,6 +246,11 @@ export async function processOfflineQueue(sb: SupabaseClient): Promise<{
           }
         }
 
+        const isNotDone = p.attemptStatus === "attempted_not_completed";
+        const attemptEvidenceUrl = isNotDone
+          ? serializePhotoUrls(p.attemptEvidence || p.before)
+          : beforeUrl;
+
         if (!executionLogId && targetSiteIds.length > 0) {
           const logRows = targetSiteIds.map((siteId) => {
             const cycleDays = Number(targetSiteCycles[siteId]) || 15;
@@ -257,14 +262,17 @@ export async function processOfflineQueue(sb: SupabaseClient): Promise<{
               work_order_id: p.work_order_id || null,
               performed_by: p.performed_by || null,
               performed_at: completedAtIso,
-              next_due_on: nextDue,
+              next_due_on: isNotDone ? null : nextDue,
               remarks: p.remarks || null,
-              safety_photo_url: safetyUrl,
-              before_photo_url: beforeUrl,
-              after_photo_url: afterUrl,
-              damage_observed: Boolean(p.damageObserved),
-              damage_type: p.damageObserved ? p.damageType : null,
-              damage_photo_url: damageUrl,
+              attempt_status: isNotDone ? "attempted_not_completed" : "completed",
+              not_done_reason: isNotDone ? p.notDoneReason || null : null,
+              is_cycle_complete: isNotDone ? false : true,
+              safety_photo_url: isNotDone ? null : safetyUrl,
+              before_photo_url: attemptEvidenceUrl,
+              after_photo_url: isNotDone ? null : afterUrl,
+              damage_observed: isNotDone ? false : Boolean(p.damageObserved),
+              damage_type: !isNotDone && p.damageObserved ? p.damageType : null,
+              damage_photo_url: !isNotDone && p.damageObserved ? damageUrl : null,
               latitude: p.latitude || null,
               longitude: p.longitude || null,
               gps_accuracy: p.gps_accuracy || null,
@@ -282,10 +290,12 @@ export async function processOfflineQueue(sb: SupabaseClient): Promise<{
         }
 
         if (targetSiteIds.length > 0) {
-          await sb
-            .from("sites")
-            .update({ last_cleaned_on: completedAtIso.slice(0, 10) })
-            .in("id", targetSiteIds);
+          if (!isNotDone) {
+            await sb
+              .from("sites")
+              .update({ last_cleaned_on: completedAtIso.slice(0, 10) })
+              .in("id", targetSiteIds);
+          }
 
           const { data: activeVisits } = await sb
             .from("cleaning_visits")
@@ -295,7 +305,19 @@ export async function processOfflineQueue(sb: SupabaseClient): Promise<{
             .order("target_due_date", { ascending: false });
 
           for (const activeVisit of activeVisits || []) {
-            if (isValidStateTransition(activeVisit.status, "completed")) {
+            if (isNotDone) {
+              if (isValidStateTransition(activeVisit.status, "missed")) {
+                await sb
+                  .from("cleaning_visits")
+                  .update({
+                    status: "missed",
+                    execution_log_id: executionLogId,
+                    planner_rationale: `Attempted — Not Completed: ${p.notDoneReason || "See remarks"}`,
+                    updated_at: completedAtIso,
+                  })
+                  .eq("id", activeVisit.id);
+              }
+            } else if (isValidStateTransition(activeVisit.status, "completed")) {
               await sb
                 .from("cleaning_visits")
                 .update({

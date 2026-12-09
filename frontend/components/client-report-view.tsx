@@ -82,6 +82,8 @@ export interface ReportCleaningLog {
   damage_photo_url?: string | null;
   damage_observed?: boolean | null;
   damage_type?: string | null;
+  attempt_status?: "completed" | "attempted_not_completed" | null;
+  not_done_reason?: string | null;
   remarks?: string | null;
 }
 
@@ -1186,12 +1188,22 @@ export function ClientReportView({
                       <td className="p-2.5 font-semibold text-foreground print:text-black">{c.site_name}</td>
                       <td className="p-2.5 text-muted-foreground print:text-gray-600">{formatDateTime(c.performed_at)}</td>
                       <td className="p-2.5">
-                        <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-medium print:text-emerald-800">
-                          <CheckCircle2 className="h-3 w-3" /> Certified Cleaned
-                        </span>
+                        {c.attempt_status === "attempted_not_completed" ? (
+                          <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-400 font-semibold print:text-amber-800">
+                            Attempted — Not Complete
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-medium print:text-emerald-800">
+                            <CheckCircle2 className="h-3 w-3" /> Certified Cleaned
+                          </span>
+                        )}
                       </td>
                       <td className="p-2.5 text-muted-foreground print:text-gray-600">
-                        {c.damage_observed ? `Condition noted: ${c.damage_type || "minor note"}` : "Modules clean & verified"}
+                        {c.attempt_status === "attempted_not_completed"
+                          ? `Reason: ${c.not_done_reason || "See remarks"}`
+                          : c.damage_observed
+                          ? `Condition noted: ${c.damage_type || "minor note"}`
+                          : "Modules clean & verified"}
                         {c.remarks ? ` • Note: ${c.remarks}` : ""}
                       </td>
                       <td className="p-2.5 text-right print:hidden">

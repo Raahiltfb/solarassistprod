@@ -2,7 +2,7 @@
 
 import React from "react";
 import { Badge } from "@/components/ui/badge";
-import { MapPin, ExternalLink, Users } from "lucide-react";
+import { MapPin, ExternalLink, Users, AlertTriangle } from "lucide-react";
 import type { CleaningLogCrew, TeamWithMembers, VisitTeamRef } from "@/lib/cleaning-log-helpers";
 export { resolveCleaningLogCrew } from "@/lib/cleaning-log-helpers";
 export type { CleaningLogCrew, TeamWithMembers, VisitTeamRef };
@@ -94,5 +94,34 @@ export function CleaningLogGpsLink({
       )}
       <ExternalLink className="h-2.5 w-2.5 shrink-0 opacity-70" />
     </a>
+  );
+}
+
+export function CleaningAttemptStatusBadge({
+  attemptStatus,
+  notDoneReason,
+}: {
+  attemptStatus?: string | null;
+  notDoneReason?: string | null;
+}) {
+  if (attemptStatus !== "attempted_not_completed") {
+    return null;
+  }
+
+  return (
+    <div className="space-y-1">
+      <Badge
+        variant="outline"
+        className="text-[10px] font-semibold border-amber-500/50 bg-amber-500/15 text-amber-800 dark:text-amber-300 gap-1"
+      >
+        <AlertTriangle className="h-2.5 w-2.5 shrink-0" />
+        Cleaning Attempted — Not Complete
+      </Badge>
+      {notDoneReason && (
+        <div className="text-[11px] font-medium text-amber-800 dark:text-amber-300">
+          Reason: {notDoneReason}
+        </div>
+      )}
+    </div>
   );
 }

@@ -20,6 +20,7 @@ import { Search, Calendar, Camera, CheckCircle2, Clock, ShieldAlert, ArrowUpRigh
 import { toast } from "sonner";
 import type { CleaningVisit, CleaningLog, Site, TechnicianTeam } from "@/lib/types";
 import {
+  CleaningAttemptStatusBadge,
   CleaningLogCrewInfo,
   CleaningLogGpsLink,
   resolveCleaningLogCrew,
@@ -486,6 +487,10 @@ export default function CleaningVisitsPage() {
                     </CardHeader>
 
                     <CardContent className="p-4 space-y-3.5">
+                      <CleaningAttemptStatusBadge
+                        attemptStatus={log.attempt_status}
+                        notDoneReason={log.not_done_reason}
+                      />
                       {/* Multi-Photo Preview Grid & Lightbox Trigger Links */}
                       <CleaningEvidenceLinks
                         title={`Cleaning Evidence • ${log.sites?.name || "Solar Site"}`}

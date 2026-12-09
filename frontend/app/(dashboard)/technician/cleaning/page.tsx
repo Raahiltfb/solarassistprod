@@ -53,6 +53,9 @@ function CleaningFormContent() {
 
   const [form, setForm] = useState({
     site_id: querySiteId || "",
+    attemptStatus: "completed" as "completed" | "attempted_not_completed",
+    notDoneReason: "",
+    attemptEvidence: [] as string[],
     remarks: "",
     safety: [] as string[],
     before: [] as string[],
@@ -243,28 +246,49 @@ function CleaningFormContent() {
     }
   }, [open]);
 
-  const isFormValid = Boolean(
-    form.site_id &&
-      form.safety.length > 0 &&
-      form.before.length > 0 &&
-      form.after.length > 0
-  );
+  const isNotDone = form.attemptStatus === "attempted_not_completed";
+
+  const isFormValid = isNotDone
+    ? Boolean(
+        form.site_id &&
+          form.notDoneReason &&
+          form.attemptEvidence.length > 0 &&
+          form.remarks.trim().length > 0
+      )
+    : Boolean(
+        form.site_id &&
+          form.safety.length > 0 &&
+          form.before.length > 0 &&
+          form.after.length > 0
+      );
 
   async function submit() {
     if (!form.site_id) {
       return toast.error("Site name is mandatory");
     }
 
-    if (form.safety.length === 0) {
-      return toast.error("At least 1 safety gear photo is mandatory");
-    }
+    if (isNotDone) {
+      if (!form.notDoneReason) {
+        return toast.error("Please select the reason cleaning could not be completed");
+      }
+      if (form.attemptEvidence.length === 0) {
+        return toast.error("At least 1 evidence photo is mandatory when cleaning is not done");
+      }
+      if (!form.remarks.trim()) {
+        return toast.error("Please enter remarks explaining why cleaning could not be completed");
+      }
+    } else {
+      if (form.safety.length === 0) {
+        return toast.error("At least 1 safety gear photo is mandatory");
+      }
 
-    if (form.before.length === 0) {
-      return toast.error("At least 1 before cleaning photo is mandatory");
-    }
+      if (form.before.length === 0) {
+        return toast.error("At least 1 before cleaning photo is mandatory");
+      }
 
-    if (form.after.length === 0) {
-      return toast.error("At least 1 after cleaning photo is mandatory");
+      if (form.after.length === 0) {
+        return toast.error("At least 1 after cleaning photo is mandatory");
+      }
     }
 
     setSubmitting(true);
@@ -287,10 +311,13 @@ function CleaningFormContent() {
     const groupTotalDays = selectedGroup
       ? Math.ceil(Number(selectedGroup.estimated_duration_days ?? 1))
       : 1;
-    const isMultiDay = groupTotalDays > 1;
-    const effectiveCycleComplete = isMultiDay ? isCycleComplete : true;
+    const isMultiDay = !isNotDone && groupTotalDays > 1;
+    const effectiveCycleComplete = isNotDone ? false : isMultiDay ? isCycleComplete : true;
     const effectiveDayNum = isMultiDay ? Math.max(1, dayNumber) : null;
 
+    const attemptPrefix = isNotDone
+      ? `[Attempted — Not Completed: ${form.notDoneReason}] `
+      : "";
     const groupRemark = selectedGroup ? ` [Group: ${selectedGroup.name}]` : "";
     const multiDayRemark = isMultiDay
       ? ` [Day ${effectiveDayNum}/${groupTotalDays} — ${effectiveCycleComplete ? "Completed" : "In Progress"}]`
@@ -299,7 +326,7 @@ function CleaningFormContent() {
       ? ` [GPS: ${gpsLocation.latitude.toFixed(5)}, ${gpsLocation.longitude.toFixed(5)} (±${Math.round(gpsLocation.accuracy)}m)]`
       : "";
     const metaSuffix = `${groupRemark}${multiDayRemark}${gpsRemark}`;
-    const finalRemarks = form.remarks ? `${form.remarks}${metaSuffix}` : metaSuffix.trim();
+    const finalRemarks = `${attemptPrefix}${form.remarks ? form.remarks : ""}${metaSuffix}`.trim();
     const targetSiteIds = targetSites.map((s) => s.id);
     const targetSiteCycles: Record<string, number> = {};
     targetSites.forEach((s) => {
@@ -348,17 +375,21 @@ function CleaningFormContent() {
           work_order_id: queryWoId || null,
           performed_by: user?.id ?? null,
           performed_at: completedAtIso,
-          next_due_on: nextDue,
+          next_due_on: isNotDone ? null : nextDue,
           remarks: finalRemarks,
+          attempt_status: form.attemptStatus,
+          not_done_reason: isNotDone ? form.notDoneReason : null,
           day_number: effectiveDayNum,
           total_days: isMultiDay ? groupTotalDays : null,
           is_cycle_complete: effectiveCycleComplete,
-          safety_photo_url: serializePhotoUrls(form.safety),
-          before_photo_url: serializePhotoUrls(form.before),
-          after_photo_url: serializePhotoUrls(form.after),
-          damage_observed: form.damageObserved,
-          damage_type: form.damageObserved ? form.damageType : null,
-          damage_photo_url: form.damageObserved ? serializePhotoUrls(form.damagePhoto) : null,
+          safety_photo_url: isNotDone ? null : serializePhotoUrls(form.safety),
+          before_photo_url: isNotDone
+            ? serializePhotoUrls(form.attemptEvidence)
+            : serializePhotoUrls(form.before),
+          after_photo_url: isNotDone ? null : serializePhotoUrls(form.after),
+          damage_observed: isNotDone ? false : form.damageObserved,
+          damage_type: !isNotDone && form.damageObserved ? form.damageType : null,
+          damage_photo_url: !isNotDone && form.damageObserved ? serializePhotoUrls(form.damagePhoto) : null,
           latitude: gpsLocation?.latitude || null,
           longitude: gpsLocation?.longitude || null,
           gps_accuracy: gpsLocation?.accuracy || null,
@@ -474,7 +505,19 @@ function CleaningFormContent() {
         .order("target_due_date", { ascending: false });
 
       for (const activeVisit of activeVisits || []) {
-        if (effectiveCycleComplete) {
+        if (isNotDone) {
+          if (isValidStateTransition(activeVisit.status, "missed")) {
+            await sb
+              .from("cleaning_visits")
+              .update({
+                status: "missed",
+                execution_log_id: logBySiteId.get(activeVisit.site_id) || insertedLogs[0].id,
+                planner_rationale: `Attempted — Not Completed: ${form.notDoneReason}`,
+                updated_at: completedAtIso,
+              })
+              .eq("id", activeVisit.id);
+          }
+        } else if (effectiveCycleComplete) {
           if (isValidStateTransition(activeVisit.status, "completed")) {
             await sb
               .from("cleaning_visits")
@@ -512,7 +555,9 @@ function CleaningFormContent() {
       }
 
       toast.success(
-        isMultiDay && !effectiveCycleComplete
+        isNotDone
+          ? `Logged as Cleaning Attempted — Not Complete (${form.notDoneReason})`
+          : isMultiDay && !effectiveCycleComplete
           ? `Day ${effectiveDayNum} of ${groupTotalDays} photo proof saved for ${selectedGroup?.name || "site"} (Cycle In Progress)`
           : selectedGroup
           ? `Cleaning completed for ${selectedGroup.name} (${targetSites.length} sites)`
@@ -522,6 +567,9 @@ function CleaningFormContent() {
       setOpen(false);
       setForm({
         site_id: "",
+        attemptStatus: "completed",
+        notDoneReason: "",
+        attemptEvidence: [],
         remarks: "",
         safety: [],
         before: [],
@@ -1117,35 +1165,109 @@ function CleaningFormContent() {
               </div>
             )}
 
-            <CleaningPhotoUploader
-              label="Safety Gear Photos"
-              required
-              kind="safety"
-              photos={form.safety}
-              onChange={(next) => setForm((f) => ({ ...f, safety: next }))}
-              sb={sb}
-              requiredHint="Required: Upload at least 1 photo of safety gear (multiple allowed)"
-            />
+            {/* Cleaning Outcome Toggle: Completed vs Attempted / Not Done */}
+            <div className="space-y-2">
+              <Label>Cleaning Outcome <span className="text-red-500">*</span></Label>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setForm((f) => ({ ...f, attemptStatus: "completed" }))}
+                  className={`p-2.5 rounded-lg border text-left transition-colors ${
+                    !isNotDone
+                      ? "bg-emerald-600 text-white border-emerald-600 font-semibold"
+                      : "bg-background text-foreground hover:bg-muted"
+                  }`}
+                >
+                  <div className="text-xs">Cleaning Completed</div>
+                  <div className={`text-[10px] ${!isNotDone ? "text-emerald-100" : "text-muted-foreground"}`}>
+                    Safety, Before &amp; After photos
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setForm((f) => ({ ...f, attemptStatus: "attempted_not_completed" }))}
+                  className={`p-2.5 rounded-lg border text-left transition-colors ${
+                    isNotDone
+                      ? "bg-amber-600 text-white border-amber-600 font-semibold"
+                      : "bg-background text-foreground hover:bg-muted"
+                  }`}
+                >
+                  <div className="text-xs">Not Done (Attempted)</div>
+                  <div className={`text-[10px] ${isNotDone ? "text-amber-100" : "text-muted-foreground"}`}>
+                    Log reason + site photo proof
+                  </div>
+                </button>
+              </div>
+            </div>
 
-            <CleaningPhotoUploader
-              label="Before Cleaning Photos"
-              required
-              kind="before"
-              photos={form.before}
-              onChange={(next) => setForm((f) => ({ ...f, before: next }))}
-              sb={sb}
-              requiredHint="Required: Upload at least 1 photo of panels before cleaning (multiple allowed)"
-            />
+            {isNotDone ? (
+              <>
+                <div className="space-y-2">
+                  <Label>
+                    Reason Cleaning Could Not Be Done <span className="text-red-500">*</span>
+                  </Label>
+                  <Select
+                    value={form.notDoneReason}
+                    onValueChange={(v) => setForm((f) => ({ ...f, notDoneReason: v }))}
+                  >
+                    <SelectTrigger>
+                      <SelectValue placeholder="Select reason" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="Roof Access Locked / Denied">Roof Access Locked / Denied</SelectItem>
+                      <SelectItem value="No Water Supply Available">No Water Supply Available</SelectItem>
+                      <SelectItem value="Heavy Rain / Unsafe Weather">Heavy Rain / Unsafe Weather</SelectItem>
+                      <SelectItem value="Client Requested Reschedule">Client Requested Reschedule</SelectItem>
+                      <SelectItem value="Site Under Maintenance / Construction">Site Under Maintenance / Construction</SelectItem>
+                      <SelectItem value="Electrical / Safety Hazard">Electrical / Safety Hazard</SelectItem>
+                      <SelectItem value="Other">Other</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
 
-            <CleaningPhotoUploader
-              label="After Cleaning Photos"
-              required
-              kind="after"
-              photos={form.after}
-              onChange={(next) => setForm((f) => ({ ...f, after: next }))}
-              sb={sb}
-              requiredHint="Required: Upload at least 1 photo of panels after cleaning (multiple allowed)"
-            />
+                <CleaningPhotoUploader
+                  label="Evidence Photos (Site / Reason Proof)"
+                  required
+                  kind="before"
+                  photos={form.attemptEvidence}
+                  onChange={(next) => setForm((f) => ({ ...f, attemptEvidence: next }))}
+                  sb={sb}
+                  requiredHint="Required: Upload at least 1 photo showing why cleaning could not be performed"
+                />
+              </>
+            ) : (
+              <>
+                <CleaningPhotoUploader
+                  label="Safety Gear Photos"
+                  required
+                  kind="safety"
+                  photos={form.safety}
+                  onChange={(next) => setForm((f) => ({ ...f, safety: next }))}
+                  sb={sb}
+                  requiredHint="Required: Upload at least 1 photo of safety gear (multiple allowed)"
+                />
+
+                <CleaningPhotoUploader
+                  label="Before Cleaning Photos"
+                  required
+                  kind="before"
+                  photos={form.before}
+                  onChange={(next) => setForm((f) => ({ ...f, before: next }))}
+                  sb={sb}
+                  requiredHint="Required: Upload at least 1 photo of panels before cleaning (multiple allowed)"
+                />
+
+                <CleaningPhotoUploader
+                  label="After Cleaning Photos"
+                  required
+                  kind="after"
+                  photos={form.after}
+                  onChange={(next) => setForm((f) => ({ ...f, after: next }))}
+                  sb={sb}
+                  requiredHint="Required: Upload at least 1 photo of panels after cleaning (multiple allowed)"
+                />
+              </>
+            )}
 
             <div className="space-y-2">
               <Label>
@@ -1240,10 +1362,16 @@ function CleaningFormContent() {
             )}
 
             <div className="space-y-2">
-              <Label>Remarks</Label>
+              <Label>
+                Remarks {isNotDone && <span className="text-red-500">*</span>}
+              </Label>
 
               <Textarea
-                placeholder="Add site observations..."
+                placeholder={
+                  isNotDone
+                    ? "Explain clearly why cleaning could not be completed (e.g., terrace gate locked, security contact unavailable)..."
+                    : "Add site observations..."
+                }
                 value={form.remarks}
                 onChange={(e) =>
                   setForm({
@@ -1259,13 +1387,19 @@ function CleaningFormContent() {
             <Button
               onClick={submit}
               disabled={!isFormValid || submitting}
-              className="w-full"
+              className={`w-full ${isNotDone ? "bg-amber-600 hover:bg-amber-700 text-white" : ""}`}
             >
-              {submitting ? "Submitting..." : "Log Cleaning"}
+              {submitting
+                ? "Submitting..."
+                : isNotDone
+                ? "Log Cleaning Attempted (Not Complete)"
+                : "Log Cleaning"}
             </Button>
             {!isFormValid && (
               <p className="text-xs text-center text-muted-foreground">
-                Site selection and at least 1 photo in each category (Safety, Before, After) are mandatory to enable submission.
+                {isNotDone
+                  ? "Site selection, reason, remarks, and at least 1 evidence photo are mandatory."
+                  : "Site selection and at least 1 photo in each category (Safety, Before, After) are mandatory to enable submission."}
               </p>
             )}
           </DialogFooter>

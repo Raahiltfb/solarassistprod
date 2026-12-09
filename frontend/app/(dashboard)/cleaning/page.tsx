@@ -25,6 +25,7 @@ import { CleaningPhotoUploader } from "@/components/cleaning-photo-uploader";
 import { serializePhotoUrls } from "@/lib/photo-evidence";
 import { syncScheduledCleaning } from "@/lib/cleaning-schedule-sync";
 import {
+  CleaningAttemptStatusBadge,
   CleaningLogCrewInfo,
   CleaningLogGpsLink,
   resolveCleaningLogCrew,
@@ -883,6 +884,10 @@ export default function CleaningPage() {
                         )}
                         <TableCell className="py-3.5 px-4 text-muted-foreground max-w-sm">
                           <div className="space-y-1">
+                            <CleaningAttemptStatusBadge
+                              attemptStatus={(l as any).attempt_status}
+                              notDoneReason={(l as any).not_done_reason}
+                            />
                             <p>{l.remarks ?? "Cleaned as per schedule."}</p>
                             {(l as any).damage_observed && (
                               <p className="text-destructive font-medium text-[10px]">

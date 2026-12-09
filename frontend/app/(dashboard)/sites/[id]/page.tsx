@@ -14,7 +14,7 @@ import { getInverterStatus } from "@/lib/status-utils";
 import { expectedDailyGeneration } from "@/lib/integrations/solcast";
 import { SiteCleaningConfigButton } from "@/components/sites/site-cleaning-config-button";
 import { CleaningEvidenceLinks } from "@/components/cleaning-evidence-links";
-import { CleaningLogCrewInfo, CleaningLogGpsLink } from "@/components/cleaning/cleaning-log-meta";
+import { CleaningAttemptStatusBadge, CleaningLogCrewInfo, CleaningLogGpsLink } from "@/components/cleaning/cleaning-log-meta";
 import { resolveCleaningLogCrew, type TeamWithMembers } from "@/lib/cleaning-log-helpers";
 
 export default async function SiteDetailPage({
@@ -439,7 +439,15 @@ export default async function SiteDetailPage({
                             />
                           </TableCell>
                         )}
-                        <TableCell className="text-sm">{c.remarks ?? "—"}</TableCell>
+                        <TableCell className="text-sm">
+                          <div className="space-y-1">
+                            <CleaningAttemptStatusBadge
+                              attemptStatus={c.attempt_status}
+                              notDoneReason={c.not_done_reason}
+                            />
+                            <div>{c.remarks ?? "—"}</div>
+                          </div>
+                        </TableCell>
                         <TableCell className="text-right">
                           <CleaningEvidenceLinks
                             safetyPhotoUrl={c.safety_photo_url}

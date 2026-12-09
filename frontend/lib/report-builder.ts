@@ -656,6 +656,8 @@ export async function buildMonthlyReportData({
     damage_photo_url: c.damage_photo_url,
     damage_observed: c.damage_observed,
     damage_type: c.damage_type,
+    attempt_status: c.attempt_status,
+    not_done_reason: c.not_done_reason,
     remarks: c.remarks,
   }));
 
