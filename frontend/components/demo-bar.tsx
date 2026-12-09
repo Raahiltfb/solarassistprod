@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { ShieldCheck, Wrench, HardHat, Building2, RotateCcw, Sparkles, ChevronDown, ChevronUp } from "lucide-react";
+import { ShieldCheck, Wrench, HardHat, Building2, RotateCcw, ChevronDown, ChevronUp } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { toast } from "sonner";
@@ -57,7 +57,7 @@ export function DemoBar({
   const [isDemo, setIsDemo] = useState(false);
   const [switching, setSwitching] = useState<string | null>(null);
   const [resetting, setResetting] = useState(false);
-  const [showPitch, setShowPitch] = useState(true);
+  const [showPitch, setShowPitch] = useState(false);
 
   useEffect(() => {
     const cookieMatch =
@@ -113,17 +113,16 @@ export function DemoBar({
 
   return (
     <div
-      className="print:hidden border-b bg-gradient-to-r from-emerald-950 via-slate-900 to-slate-900 text-white px-3 sm:px-5 py-2"
+      className="print:hidden border-b bg-muted/40 text-foreground px-4 md:px-6 py-1.5"
       data-testid="demo-control-bar"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <Badge className="bg-emerald-500/20 text-emerald-300 border border-emerald-400/30 text-[10px] font-bold uppercase tracking-wider gap-1">
-            <Sparkles className="h-3 w-3" />
-            Demo Mode
+        <div className="flex flex-wrap items-center gap-2.5">
+          <Badge variant="outline" className="text-[10px] font-semibold uppercase tracking-wider bg-background">
+            Demo
           </Badge>
 
-          <div className="inline-flex flex-wrap items-center rounded-lg bg-white/10 p-0.5 gap-0.5">
+          <div className="inline-flex flex-wrap items-center rounded-lg border bg-muted p-0.5 gap-0.5">
             {DEMO_ROLES.map((item) => {
               const Icon = item.icon;
               const active = currentRole === item.key;
@@ -135,10 +134,10 @@ export function DemoBar({
                   disabled={Boolean(switching)}
                   onClick={() => handleSwitch(item.key)}
                   className={cn(
-                    "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-semibold transition-all",
+                    "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-all",
                     active
-                      ? "bg-emerald-500 text-slate-950 shadow-sm"
-                      : "text-slate-200 hover:bg-white/10 hover:text-white",
+                      ? "bg-background text-foreground shadow-sm"
+                      : "text-muted-foreground hover:text-foreground",
                     switching && !loadingThis && "opacity-60"
                   )}
                 >
@@ -161,8 +160,7 @@ export function DemoBar({
             size="sm"
             variant="ghost"
             onClick={() => setShowPitch((p) => !p)}
-            className="h-7 px-2 text-[11px] text-slate-300 hover:text-white hover:bg-white/10 gap-1"
-            title="Toggle pitch talking points"
+            className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground gap-1"
           >
             <span>Pitch Guide</span>
             {showPitch ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
@@ -173,7 +171,7 @@ export function DemoBar({
             variant="outline"
             disabled={resetting}
             onClick={handleReset}
-            className="h-7 px-2.5 text-[11px] bg-white/10 border-white/20 text-white hover:bg-white/20 hover:text-white gap-1"
+            className="h-7 px-2.5 text-xs gap-1"
           >
             <RotateCcw className={cn("h-3 w-3", resetting && "animate-spin")} />
             <span>{resetting ? "Resetting..." : "Reset Demo"}</span>
@@ -182,8 +180,8 @@ export function DemoBar({
       </div>
 
       {showPitch && (
-        <div className="mt-1.5 text-[11px] text-emerald-200/90 flex items-center gap-1.5">
-          <span className="font-semibold text-emerald-300">{activeConfig.label} View:</span>
+        <div className="mt-1.5 pt-1.5 border-t border-border/60 text-xs text-muted-foreground flex items-center gap-1.5">
+          <span className="font-semibold text-foreground">{activeConfig.label} View:</span>
           <span>{activeConfig.pitch}</span>
         </div>
       )}
