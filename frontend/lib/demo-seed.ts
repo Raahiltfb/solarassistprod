@@ -140,6 +140,7 @@ const DEMO_INVERTERS = [
 
 const DEMO_TEAM_ID = "d3000000-0000-4000-a000-000000000001";
 const DEMO_TEAM_2_ID = "d3000000-0000-4000-a000-000000000002";
+const DEMO_LOCATION_ID = "d4000000-0000-4000-a000-000000000001";
 
 const DEMO_PHOTOS = {
   safety: "/demo/safety-ppe.jpg",
@@ -209,14 +210,37 @@ export async function ensureAndResetDemoData(serviceClient: SupabaseClient<any, 
   const lastCleanedStr = new Date(today.getTime() - 4 * 86400_000).toISOString().slice(0, 10);
   const nextCleanStr = new Date(today.getTime() + 5 * 86400_000).toISOString().slice(0, 10);
 
+  // 2b. Upsert Demo Cleaning Location (Site Group for Horizon Towers Wing A & B)
+  await serviceClient.from("cleaning_locations").upsert(
+    {
+      id: DEMO_LOCATION_ID,
+      org_id: DEMO_ORG_ID,
+      name: "Horizon Towers Society",
+      address: "Thane West, Maharashtra",
+      latitude: 19.2186,
+      longitude: 72.9784,
+      required_technicians: 2,
+      estimated_duration_days: 1,
+      cleaning_cycle_days: 15,
+      allowed_weekdays: [1, 2, 3, 4, 5],
+      preferred_time_window: "08:00 AM – 11:30 AM",
+      water_source_notes: "Terrace overhead tank valve near Wing A lift lobby",
+      equipment_requirements: "30m hose pipe, soft nylon brushes, full safety harness",
+      notes: "Collect rooftop key from main security gate before ascent.",
+    },
+    { onConflict: "id" }
+  );
+
   // 3. Upsert Demo Sites
-  for (const s of DEMO_SITES) {
+  for (let i = 0; i < DEMO_SITES.length; i++) {
+    const s = DEMO_SITES[i];
     await serviceClient.from("sites").upsert(
       {
         ...s,
         org_id: DEMO_ORG_ID,
         client_id: userIds.client,
         client_org_id: DEMO_ORG_ID,
+        cleaning_location_id: i < 2 ? DEMO_LOCATION_ID : null,
         commissioned_on: sixMonthsAgo,
         last_cleaned_on: lastCleanedStr,
         next_cleaning_date: nextCleanStr,
@@ -274,20 +298,24 @@ export async function ensureAndResetDemoData(serviceClient: SupabaseClient<any, 
     { team_id: DEMO_TEAM_2_ID, technician_id: userIds.technician_2 },
   ]);
 
-  // 5b. Upsert Site Cleaning Rules for all 3 Demo Sites
+  // 5b. Upsert Site Cleaning Rules for all 3 Demo Sites (marked fully configured!)
   for (let i = 0; i < DEMO_SITES.length; i++) {
-    await serviceClient.from("site_cleaning_rules").upsert(
+    const { error: ruleErr } = await serviceClient.from("site_cleaning_rules").upsert(
       {
         site_id: DEMO_SITES[i].id,
         normal_interval_days: 15,
         monsoon_interval_days: 30,
+        monsoon_start_md: "06-01",
+        monsoon_end_md: "09-30",
         allowed_weekdays: [1, 2, 3, 4, 5],
-        estimated_cleaning_mins: 90,
-        preferred_team_id: i < 2 ? DEMO_TEAM_ID : DEMO_TEAM_2_ID,
+        estimated_cleaning_mins: i === 2 ? 120 : 90,
+        required_teams: 1,
+        is_configured: true,
         is_override: false,
       },
       { onConflict: "site_id" }
     );
+    if (ruleErr) throw new Error(`Demo site_cleaning_rules upsert failed: ${ruleErr.message}`);
   }
 
   // 6. Clean up previous operational demo rows so Reset Demo restores a pristine state
