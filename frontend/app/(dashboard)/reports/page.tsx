@@ -110,6 +110,7 @@ export default async function ReportsPage({
         {...reportProps}
         clientFilterOptions={clientFilterOptions}
         selectedClientFilter={selectedClientFilter}
+        collapsible
       />
     </div>
   );

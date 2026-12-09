@@ -26,6 +26,8 @@ import {
   Filter,
   ChevronLeft,
   ChevronRight,
+  ChevronDown,
+  ChevronsUpDown,
   Archive,
   Cpu,
   Clock,
@@ -201,6 +203,7 @@ interface ClientReportViewProps {
   monthlyBreakdown?: ReportMonthlySummary[];
   clientFilterOptions?: ClientFilterOption[];
   selectedClientFilter?: string;
+  collapsible?: boolean;
 }
 
 export function ClientReportView({
@@ -230,12 +233,61 @@ export function ClientReportView({
   monthlyBreakdown = [],
   clientFilterOptions,
   selectedClientFilter = "all",
+  collapsible = false,
 }: ClientReportViewProps) {
   const [siteFilter, setSiteFilter] = useState(selectedSiteId || "all");
   const [historyOpen, setHistoryOpen] = useState(false);
   const [compareChartType, setCompareChartType] = useState<"line" | "bar">(
     comparisonSeries.length > 3 ? "line" : "bar"
   );
+
+  type ReportSectionKey =
+    | "comparison"
+    | "chart"
+    | "monthly"
+    | "daily"
+    | "inverters"
+    | "cleanings"
+    | "incidents";
+
+  const ALL_SECTIONS: ReportSectionKey[] = [
+    "comparison",
+    "chart",
+    "monthly",
+    "daily",
+    "inverters",
+    "cleanings",
+    "incidents",
+  ];
+
+  const [openSections, setOpenSections] = useState<Record<ReportSectionKey, boolean>>(() => ({
+    comparison: true,
+    chart: true,
+    monthly: !collapsible,
+    daily: !collapsible,
+    inverters: !collapsible,
+    cleanings: !collapsible,
+    incidents: !collapsible,
+  }));
+
+  function toggleSection(key: ReportSectionKey) {
+    if (!collapsible) return;
+    setOpenSections((prev) => ({ ...prev, [key]: !prev[key] }));
+  }
+
+  const allExpanded = ALL_SECTIONS.every((k) => openSections[k]);
+  function toggleAllSections() {
+    const nextVal = !allExpanded;
+    setOpenSections({
+      comparison: nextVal,
+      chart: nextVal,
+      monthly: nextVal,
+      daily: nextVal,
+      inverters: nextVal,
+      cleanings: nextVal,
+      incidents: nextVal,
+    });
+  }
 
   const isWholeScope =
     siteFilter === "all" || siteFilter === "compare" || siteFilter === "compare_inverters";
@@ -429,8 +481,20 @@ export function ClientReportView({
           </div>
         </div>
 
-        {/* Action Buttons: Print/PDF & Archive Drawer */}
+        {/* Action Buttons: Expand/Collapse, Print/PDF & Archive Drawer */}
         <div className="flex items-center gap-2 flex-wrap">
+          {collapsible && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={toggleAllSections}
+              className="gap-1.5 text-xs h-8"
+            >
+              <ChevronsUpDown className="h-3.5 w-3.5" />
+              <span>{allExpanded ? "Collapse All" : "Expand All"}</span>
+            </Button>
+          )}
+
           <Button
             variant="outline"
             size="sm"
@@ -598,19 +662,33 @@ export function ClientReportView({
         {/* Comparison Summary Table (Only in Compare Mode) */}
         {isCompareMode && comparisonSeries.length > 0 && (
           <div className="page-break-avoid space-y-3">
-            <div className="flex items-center justify-between border-b pb-2">
-              <div>
+            <div
+              onClick={() => toggleSection("comparison")}
+              className={cn(
+                "flex items-center justify-between border-b pb-2 gap-2",
+                collapsible && "cursor-pointer select-none hover:bg-muted/30 -mx-2 px-2 py-1.5 rounded-lg transition-colors"
+              )}
+            >
+              <div className="min-w-0">
                 <h2 className="text-base font-bold text-foreground print:text-black flex items-center gap-2">
-                  <GitCompareArrows className="h-4 w-4 text-primary" />
-                  Site / Meter Performance Comparison ({monthLabel})
+                  <GitCompareArrows className="h-4 w-4 text-primary shrink-0" />
+                  <span>Site / Meter Performance Comparison ({monthLabel})</span>
                 </h2>
                 <p className="text-xs text-muted-foreground print:text-gray-600">
                   Individual, non-cumulative performance metrics across all {comparisonSeries.length} sites/meters
                 </p>
               </div>
+              {collapsible && (
+                <ChevronDown
+                  className={cn(
+                    "h-4 w-4 text-muted-foreground shrink-0 transition-transform print:hidden",
+                    !openSections.comparison && "-rotate-90"
+                  )}
+                />
+              )}
             </div>
 
-            <div className="border rounded-xl overflow-x-auto print:border-gray-300">
+            <div className={cn("border rounded-xl overflow-x-auto print:border-gray-300", !openSections.comparison && "hidden print:block")}>
               <table className="w-full text-xs text-left">
                 <thead className="bg-muted/50 print:bg-gray-100 border-b font-medium text-muted-foreground print:text-black">
                   <tr>
@@ -672,7 +750,13 @@ export function ClientReportView({
 
         {/* Daily / Monthly Production Summary Chart */}
         <div className="page-break-avoid space-y-3 pt-2">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2">
+          <div
+            onClick={() => toggleSection("chart")}
+            className={cn(
+              "flex flex-wrap items-center justify-between gap-2 border-b pb-2",
+              collapsible && "cursor-pointer select-none hover:bg-muted/30 -mx-2 px-2 py-1.5 rounded-lg transition-colors"
+            )}
+          >
             <div>
               <h2 className="text-base font-bold text-foreground print:text-black flex items-center gap-2">
                 <Sun className="h-4 w-4 text-amber-500" />
@@ -694,7 +778,7 @@ export function ClientReportView({
                   : `Daily actual energy yield across all calendar days of ${monthLabel}`}
               </p>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
               {isCompareMode && comparisonSeries.length > 0 && (
                 <div className="print:hidden inline-flex items-center rounded-md border bg-muted/40 p-0.5 text-[11px]">
                   <button
@@ -722,10 +806,22 @@ export function ClientReportView({
               <Badge variant="outline" className="text-xs font-mono">
                 {isAllMonths ? `${monthlyBreakdown.length} Months` : `Day 1 to ${generationDays.length}`}
               </Badge>
+              {collapsible && (
+                <button
+                  type="button"
+                  onClick={() => toggleSection("chart")}
+                  className="p-1 text-muted-foreground hover:text-foreground print:hidden"
+                  aria-label="Toggle Production Chart"
+                >
+                  <ChevronDown
+                    className={cn("h-4 w-4 transition-transform", !openSections.chart && "-rotate-90")}
+                  />
+                </button>
+              )}
             </div>
           </div>
 
-          <div className="h-96 sm:h-[420px] print:h-[440px] w-full pt-1">
+          <div className={cn("h-96 sm:h-[420px] print:h-[440px] w-full pt-1", !openSections.chart && "hidden print:block")}>
             <ResponsiveContainer width="100%" height="100%">
               {isCompareMode && comparisonSeries.length > 0 ? (
                 compareChartType === "line" ? (
@@ -831,7 +927,13 @@ export function ClientReportView({
         {/* Month-by-Month Consolidated Breakdown (Only when All Months is selected) */}
         {isAllMonths && monthlyBreakdown.length > 0 && (
           <div className="page-break-avoid space-y-3 pt-2">
-            <div className="flex items-center justify-between border-b pb-2">
+            <div
+              onClick={() => toggleSection("monthly")}
+              className={cn(
+                "flex items-center justify-between border-b pb-2 gap-2",
+                collapsible && "cursor-pointer select-none hover:bg-muted/30 -mx-2 px-2 py-1.5 rounded-lg transition-colors"
+              )}
+            >
               <div>
                 <h2 className="text-base font-bold text-foreground print:text-black flex items-center gap-2">
                   <Calendar className="h-4 w-4 text-primary" />
@@ -841,9 +943,17 @@ export function ClientReportView({
                   Monthly generation totals across the entire available reporting period
                 </p>
               </div>
+              {collapsible && (
+                <ChevronDown
+                  className={cn(
+                    "h-4 w-4 text-muted-foreground shrink-0 transition-transform print:hidden",
+                    !openSections.monthly && "-rotate-90"
+                  )}
+                />
+              )}
             </div>
 
-            <div className="border rounded-xl overflow-x-auto print:border-gray-300">
+            <div className={cn("border rounded-xl overflow-x-auto print:border-gray-300", !openSections.monthly && "hidden print:block")}>
               {isCompareMode && comparisonSeries.length > 0 ? (
                 <table className="w-full text-xs text-left">
                   <thead className="bg-muted/50 print:bg-gray-100 border-b font-medium text-muted-foreground print:text-black">
@@ -958,7 +1068,13 @@ export function ClientReportView({
 
         {/* Day-by-Day Generation Table (Full Month 1 to 31, No 15-Day Clipping) */}
         <div className="page-break-avoid space-y-3 pt-2">
-          <div className="flex items-center justify-between border-b pb-2">
+          <div
+            onClick={() => toggleSection("daily")}
+            className={cn(
+              "flex items-center justify-between border-b pb-2 gap-2",
+              collapsible && "cursor-pointer select-none hover:bg-muted/30 -mx-2 px-2 py-1.5 rounded-lg transition-colors"
+            )}
+          >
             <div>
               <h2 className="text-base font-bold text-foreground print:text-black">
                 {isCompareMode
@@ -969,12 +1085,22 @@ export function ClientReportView({
                 Full chronological calendar record for the complete month of {monthLabel}
               </p>
             </div>
-            <span className="text-xs text-muted-foreground font-mono">
-              Complete Calendar Month
-            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="text-xs text-muted-foreground font-mono">
+                Complete Calendar Month
+              </span>
+              {collapsible && (
+                <ChevronDown
+                  className={cn(
+                    "h-4 w-4 text-muted-foreground transition-transform print:hidden",
+                    !openSections.daily && "-rotate-90"
+                  )}
+                />
+              )}
+            </div>
           </div>
 
-          <div className="border rounded-xl overflow-x-auto print:border-gray-300">
+          <div className={cn("border rounded-xl overflow-x-auto print:border-gray-300", !openSections.daily && "hidden print:block")}>
             {isCompareMode && comparisonSeries.length > 0 ? (
               <table className="w-full text-xs text-left">
                 <thead className="bg-muted/50 print:bg-gray-100 border-b font-medium text-muted-foreground print:text-black">
@@ -1060,7 +1186,13 @@ export function ClientReportView({
         {/* Inverter-Level Generation & Specific Yield Breakdown */}
         {inverterGroups.length > 0 && (
           <div className="page-break-avoid space-y-3 pt-2">
-            <div className="flex items-center justify-between border-b pb-2">
+            <div
+              onClick={() => toggleSection("inverters")}
+              className={cn(
+                "flex items-center justify-between border-b pb-2 gap-2",
+                collapsible && "cursor-pointer select-none hover:bg-muted/30 -mx-2 px-2 py-1.5 rounded-lg transition-colors"
+              )}
+            >
               <div>
                 <h2 className="text-base font-bold text-foreground print:text-black flex items-center gap-2">
                   <Cpu className="h-4 w-4 text-primary" />
@@ -1070,12 +1202,22 @@ export function ClientReportView({
                   Individual inverter/meter generation and specific yield alongside cumulative site totals
                 </p>
               </div>
-              <Badge variant="outline" className="text-xs font-mono">
-                {inverterGroups.reduce((s, g) => s + g.inverters.length, 0)} Inverters
-              </Badge>
+              <div className="flex items-center gap-2 shrink-0">
+                <Badge variant="outline" className="text-xs font-mono">
+                  {inverterGroups.reduce((s, g) => s + g.inverters.length, 0)} Inverters
+                </Badge>
+                {collapsible && (
+                  <ChevronDown
+                    className={cn(
+                      "h-4 w-4 text-muted-foreground transition-transform print:hidden",
+                      !openSections.inverters && "-rotate-90"
+                    )}
+                  />
+                )}
+              </div>
             </div>
 
-            <div className="space-y-4">
+            <div className={cn("space-y-4", !openSections.inverters && "hidden print:block")}>
               {inverterGroups.map((group) => (
                 <div key={group.site_id} className="border rounded-xl overflow-x-auto print:border-gray-300">
                   <div className="bg-muted/40 print:bg-gray-100 px-3 py-2 border-b flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -1152,7 +1294,13 @@ export function ClientReportView({
 
         {/* Preventive Panel Cleaning Section */}
         <div className="page-break-avoid space-y-3 pt-4">
-          <div className="flex items-center justify-between border-b pb-2">
+          <div
+            onClick={() => toggleSection("cleanings")}
+            className={cn(
+              "flex items-center justify-between border-b pb-2 gap-2",
+              collapsible && "cursor-pointer select-none hover:bg-muted/30 -mx-2 px-2 py-1.5 rounded-lg transition-colors"
+            )}
+          >
             <div>
               <h2 className="text-base font-bold text-foreground print:text-black flex items-center gap-2">
                 <SprayCan className="h-4 w-4 text-primary" /> Preventive Panel Cleaning Log
@@ -1161,11 +1309,22 @@ export function ClientReportView({
                 Module washing cycles completed during {monthLabel}
               </p>
             </div>
-            <Badge variant="outline" className="text-xs font-mono">
-              {cleanings.length} Cleanings Recorded
-            </Badge>
+            <div className="flex items-center gap-2 shrink-0">
+              <Badge variant="outline" className="text-xs font-mono">
+                {cleanings.length} Cleanings Recorded
+              </Badge>
+              {collapsible && (
+                <ChevronDown
+                  className={cn(
+                    "h-4 w-4 text-muted-foreground transition-transform print:hidden",
+                    !openSections.cleanings && "-rotate-90"
+                  )}
+                />
+              )}
+            </div>
           </div>
 
+          <div className={cn(!openSections.cleanings && "hidden print:block")}>
           {cleanings.length === 0 ? (
             <div className="p-6 text-center border rounded-xl bg-accent/20 print:bg-gray-50 text-xs text-muted-foreground print:text-gray-600">
               No module washing cycles were scheduled or logged in {monthLabel}. Washing is performed according to the cycle policy.
@@ -1224,11 +1383,18 @@ export function ClientReportView({
               </table>
             </div>
           )}
+          </div>
         </div>
 
         {/* Service Requests & Incident Verification Section */}
         <div className="page-break-avoid space-y-3 pt-4">
-          <div className="flex items-center justify-between border-b pb-2">
+          <div
+            onClick={() => toggleSection("incidents")}
+            className={cn(
+              "flex items-center justify-between border-b pb-2 gap-2",
+              collapsible && "cursor-pointer select-none hover:bg-muted/30 -mx-2 px-2 py-1.5 rounded-lg transition-colors"
+            )}
+          >
             <div>
               <h2 className="text-base font-bold text-foreground print:text-black flex items-center gap-2">
                 <Wrench className="h-4 w-4 text-primary" /> Technical Intelligence & Service Records
@@ -1237,11 +1403,22 @@ export function ClientReportView({
                 Operational incidents and verified resolutions logged during {monthLabel}
               </p>
             </div>
-            <Badge variant="outline" className="text-xs font-mono">
-              {incidents.length} Records
-            </Badge>
+            <div className="flex items-center gap-2 shrink-0">
+              <Badge variant="outline" className="text-xs font-mono">
+                {incidents.length} Records
+              </Badge>
+              {collapsible && (
+                <ChevronDown
+                  className={cn(
+                    "h-4 w-4 text-muted-foreground transition-transform print:hidden",
+                    !openSections.incidents && "-rotate-90"
+                  )}
+                />
+              )}
+            </div>
           </div>
 
+          <div className={cn(!openSections.incidents && "hidden print:block")}>
           {incidents.length === 0 ? (
             <div className="p-6 text-center border rounded-xl bg-accent/20 print:bg-gray-50 text-xs text-muted-foreground print:text-gray-600">
               Zero unscheduled downtime or critical hardware faults recorded during this period.
@@ -1313,6 +1490,7 @@ export function ClientReportView({
               </table>
             </div>
           )}
+          </div>
         </div>
 
         {/* Certificate / Sign-off Footer */}
