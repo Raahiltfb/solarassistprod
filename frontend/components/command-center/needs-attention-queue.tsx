@@ -979,9 +979,18 @@ export function NeedsAttentionQueue({
                           {CATEGORY_LABEL[item.category]}
                         </Badge>
                       )}
-                      <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                        {item.siteName}
-                      </span>
+                      {item.siteId ? (
+                        <Link
+                          href={`/sites/${item.siteId}`}
+                          className="text-xs font-semibold uppercase tracking-wider text-muted-foreground hover:text-foreground hover:underline"
+                        >
+                          {item.siteName}
+                        </Link>
+                      ) : (
+                        <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                          {item.siteName}
+                        </span>
+                      )}
                       <Badge
                         variant={item.badgeVariant}
                         className="text-[10px] px-2 py-0 font-bold uppercase"

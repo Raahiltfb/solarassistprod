@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   FileCheck2,
@@ -461,7 +462,13 @@ export function ContractsBillingView({
                   <tr key={c.id} className="hover:bg-muted/20 transition-colors">
                     <td className="p-3 font-mono font-semibold text-foreground">{c.contract_number}</td>
                     <td className="p-3">
-                      <div className="font-medium text-foreground">{c.sites?.name || "Solar Site"}</div>
+                      {c.site_id ? (
+                        <Link href={`/sites/${c.site_id}`} className="font-medium text-foreground hover:underline block">
+                          {c.sites?.name || "Solar Site"}
+                        </Link>
+                      ) : (
+                        <div className="font-medium text-foreground">{c.sites?.name || "Solar Site"}</div>
+                      )}
                       <div className="text-[11px] text-muted-foreground font-mono">{c.sites?.capacity_kwp} kWp</div>
                     </td>
                     <td className="p-3">

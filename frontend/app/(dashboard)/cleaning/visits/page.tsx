@@ -370,7 +370,13 @@ export default function CleaningVisitsPage() {
                               </div>
                             ) : (
                               <div>
-                                <div className="text-foreground">{cv.sites?.name || "Solar Site"}</div>
+                                {cv.site_id ? (
+                                  <Link href={`/sites/${cv.site_id}`} className="text-foreground hover:underline">
+                                    {cv.sites?.name || "Solar Site"}
+                                  </Link>
+                                ) : (
+                                  <div className="text-foreground">{cv.sites?.name || "Solar Site"}</div>
+                                )}
                                 <div className="text-[10px] text-muted-foreground flex items-center gap-1">
                                   <MapPin className="h-3 w-3 shrink-0" />
                                   {cv.sites?.location || "Maharashtra"}
@@ -478,7 +484,15 @@ export default function CleaningVisitsPage() {
                   <div>
                     <CardHeader className="p-4 pb-2.5 border-b bg-muted/20">
                       <div className="flex items-center justify-between">
-                        <CardTitle className="text-sm font-bold">{log.sites?.name || "Solar Site"}</CardTitle>
+                        <CardTitle className="text-sm font-bold">
+                          {log.site_id ? (
+                            <Link href={`/sites/${log.site_id}`} className="hover:underline">
+                              {log.sites?.name || "Solar Site"}
+                            </Link>
+                          ) : (
+                            log.sites?.name || "Solar Site"
+                          )}
+                        </CardTitle>
                         <Badge variant="outline" className="text-[10px] font-mono">
                           {log.performed_at
                             ? isAdmin

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
@@ -145,7 +146,9 @@ export default function SeniorTechnicianCleaningReadOnlyPage() {
               <div key={cq.id} className="rounded-lg border p-3.5 space-y-2 bg-card">
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <div className="font-semibold text-sm truncate">{cq.site_name}</div>
+                    <Link href={`/sites/${cq.site_id}`} className="font-semibold text-sm truncate block hover:underline">
+                      {cq.site_name}
+                    </Link>
                     <div className="text-[11px] text-muted-foreground font-mono">
                       {formatDate(cq.start_date)} – {formatDate(cq.end_date)}
                     </div>
@@ -213,7 +216,9 @@ export default function SeniorTechnicianCleaningReadOnlyPage() {
                       .map(({ site: s, metrics }) => (
                         <TableRow key={s.id}>
                           <TableCell className="font-medium">
-                            <div>{s.name}</div>
+                            <Link href={`/sites/${s.id}`} className="hover:underline text-foreground">
+                              {s.name}
+                            </Link>
                             {s.location && <div className="text-[11px] text-muted-foreground font-normal">{s.location}</div>}
                           </TableCell>
                           <TableCell>
@@ -292,7 +297,15 @@ export default function SeniorTechnicianCleaningReadOnlyPage() {
                       <TableRow key={v.id}>
                         <TableCell className="font-mono">{v.scheduled_date ? formatDate(v.scheduled_date) : "—"}</TableCell>
                         <TableCell className="font-medium">
-                          {v.cleaning_locations?.name || v.sites?.name || "—"}
+                          {v.cleaning_locations?.name ? (
+                            v.cleaning_locations.name
+                          ) : v.site_id ? (
+                            <Link href={`/sites/${v.site_id}`} className="hover:underline text-foreground">
+                              {v.sites?.name || "—"}
+                            </Link>
+                          ) : (
+                            v.sites?.name || "—"
+                          )}
                         </TableCell>
                         <TableCell className="text-muted-foreground">{v.technician_teams?.name || "—"}</TableCell>
                         <TableCell>
@@ -328,7 +341,13 @@ export default function SeniorTechnicianCleaningReadOnlyPage() {
                         <TableCell className="font-mono whitespace-nowrap">{formatDateTime(l.performed_at)}</TableCell>
                         <TableCell className="font-medium">
                           <div className="flex flex-col gap-1">
-                            <span>{l.sites?.name || "—"}</span>
+                            {l.site_id ? (
+                              <Link href={`/sites/${l.site_id}`} className="hover:underline text-foreground">
+                                {l.sites?.name || "—"}
+                              </Link>
+                            ) : (
+                              <span>{l.sites?.name || "—"}</span>
+                            )}
                             <CleaningAttemptStatusBadge
                               attemptStatus={l.attempt_status}
                               notDoneReason={l.not_done_reason}

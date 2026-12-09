@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import Link from "next/link";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -167,9 +168,15 @@ export function ClientVisitRequestsPanel() {
             >
               <div className="space-y-1 min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-semibold text-sm text-foreground">
-                    {req.sites?.name || "Solar Site"}
-                  </span>
+                  {req.site_id ? (
+                    <Link href={`/sites/${req.site_id}`} className="font-semibold text-sm text-foreground hover:underline">
+                      {req.sites?.name || "Solar Site"}
+                    </Link>
+                  ) : (
+                    <span className="font-semibold text-sm text-foreground">
+                      {req.sites?.name || "Solar Site"}
+                    </span>
+                  )}
                   <Badge variant="outline" className="text-[10px]">
                     {req.requested_visit_type || "Site Visit"}
                   </Badge>

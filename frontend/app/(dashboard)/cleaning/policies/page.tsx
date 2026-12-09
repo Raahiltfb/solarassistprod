@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { createClient } from "@/lib/supabase/client";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -210,7 +211,9 @@ export default function CleaningPoliciesPage() {
                     <TableRow key={site.id} className="hover:bg-muted/30">
                       <TableCell className="py-3.5 px-6 font-semibold">
                         <div>
-                          <div className="text-foreground">{site.name}</div>
+                          <Link href={`/sites/${site.id}`} className="text-foreground hover:underline">
+                            {site.name}
+                          </Link>
                           <div className="text-[10px] text-muted-foreground flex items-center gap-1 mt-0.5">
                             <MapPin className="h-3 w-3 shrink-0" />
                             {site.location || "Fleet Installation"}

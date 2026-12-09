@@ -373,6 +373,10 @@ export default function CleaningPage() {
             <span className="hidden sm:inline">Current Month Scheduled Visits ({canonicalVisits.length})</span>
             <span className="sm:hidden">Scheduled Visits ({canonicalVisits.length})</span>
           </TabsTrigger>
+          <TabsTrigger value="overdue" className="text-xs font-semibold px-3 sm:px-4 shrink-0 whitespace-nowrap">
+            <span className="hidden sm:inline">Overdue &amp; Missed Tracker</span>
+            <span className="sm:hidden">Overdue Tracker</span>
+          </TabsTrigger>
           <TabsTrigger value="schedules" className="text-xs font-semibold px-3 sm:px-4 shrink-0 whitespace-nowrap">
             <span className="hidden sm:inline">Site Policy Quick View ({sites.length})</span>
             <span className="sm:hidden">Policy Quick View ({sites.length})</span>
@@ -435,12 +439,22 @@ export default function CleaningPage() {
                       <TableRow key={cv.id} className="hover:bg-muted/30">
                         <TableCell className="py-3.5 px-6 font-semibold">
                           {cv.cleaning_locations ? (
-                            <span className="inline-flex items-center gap-1.5">
+                            <Link
+                              href="/cleaning/locations"
+                              className="inline-flex items-center gap-1.5 hover:underline text-foreground"
+                            >
                               <Building2 className="h-3.5 w-3.5 text-primary shrink-0" />
                               {cv.cleaning_locations.name}
-                            </span>
+                            </Link>
+                          ) : cv.site_id ? (
+                            <Link
+                              href={`/sites/${cv.site_id}`}
+                              className="hover:underline text-foreground"
+                            >
+                              {cv.sites?.name || "Solar Site"}
+                            </Link>
                           ) : (
-                            cv.sites?.name || cv.site_id || "Solar Site"
+                            cv.sites?.name || "Solar Site"
                           )}
                         </TableCell>
                         <TableCell className="py-3.5 px-4 font-mono">
@@ -528,9 +542,8 @@ export default function CleaningPage() {
           </Card>
         </TabsContent>
 
-        {/* Tab 1: Schedules & Service Requests */}
-        <TabsContent value="schedules" className="space-y-6">
-          {/* Site Group Overdue & Missed Cleanings Quick Tracker */}
+        {/* Tab 1: Site Cleaning Overdue & Missed Cycle Tracker (Grouped by Site Groups) */}
+        <TabsContent value="overdue" className="space-y-6">
           {(() => {
             const sitesByLocation = new Map<string, Site[]>();
             for (const s of sites) {
@@ -552,6 +565,8 @@ export default function CleaningPage() {
             type ComplianceRow = {
               key: string;
               label: string;
+              siteId: string | null;
+              memberSites: Array<{ id: string; name: string }>;
               subtitle: string | null;
               isGroup: boolean;
               siteCount: number;
@@ -562,7 +577,7 @@ export default function CleaningPage() {
             const activeLocIds = new Set<string>();
 
             for (const loc of locations) {
-              const members = sitesByLocation.get(loc.id) || [];
+              const members = (sitesByLocation.get(loc.id) || []).sort((a, b) => a.name.localeCompare(b.name));
               if (members.length === 0) continue;
               activeLocIds.add(loc.id);
 
@@ -573,7 +588,6 @@ export default function CleaningPage() {
                 });
               });
 
-              // Pick the most urgent / overdue member's metrics to represent the group cleanly
               memberMetrics.sort((a, b) => {
                 if (b.daysOverdue !== a.daysOverdue) return b.daysOverdue - a.daysOverdue;
                 if (b.missedCleanings !== a.missedCleanings) return b.missedCleanings - a.missedCleanings;
@@ -582,24 +596,26 @@ export default function CleaningPage() {
                 return 0;
               });
 
-              const memberNames = members.map((m) => m.name).sort((a, b) => a.localeCompare(b));
               groupedRows.push({
                 key: `group-${loc.id}`,
                 label: loc.name,
-                subtitle: `${members.length} ${members.length === 1 ? "site" : "sites"} · ${memberNames.join(", ")}`,
+                siteId: null,
+                memberSites: members.map((m) => ({ id: m.id, name: m.name })),
+                subtitle: null,
                 isGroup: true,
                 siteCount: members.length,
                 metrics: memberMetrics[0],
               });
             }
 
-            // Include ungrouped standalone sites so nothing is hidden
             for (const site of sites) {
               if (site.cleaning_location_id && activeLocIds.has(site.cleaning_location_id)) continue;
               const rule = rules.find((r) => r.site_id === site.id);
               groupedRows.push({
                 key: `site-${site.id}`,
                 label: site.name,
+                siteId: site.id,
+                memberSites: [],
                 subtitle: site.location || null,
                 isGroup: false,
                 siteCount: 1,
@@ -693,14 +709,45 @@ export default function CleaningPage() {
                             </TableCell>
                           </TableRow>
                         ) : (
-                          visibleRows.map(({ key, label, subtitle, isGroup, metrics }) => (
+                          visibleRows.map(({ key, label, siteId, memberSites, subtitle, isGroup, metrics }) => (
                             <TableRow key={key} className="hover:bg-muted/30">
                               <TableCell className="py-3.5 px-6 font-medium text-foreground">
                                 <div className="flex items-center gap-1.5">
-                                  {isGroup && <Building2 className="h-3.5 w-3.5 text-primary shrink-0" />}
-                                  <span className="font-semibold">{label}</span>
+                                  {isGroup ? (
+                                    <Link
+                                      href="/cleaning/locations"
+                                      className="inline-flex items-center gap-1.5 font-semibold hover:underline"
+                                    >
+                                      <Building2 className="h-3.5 w-3.5 text-primary shrink-0" />
+                                      <span>{label}</span>
+                                    </Link>
+                                  ) : siteId ? (
+                                    <Link href={`/sites/${siteId}`} className="font-semibold hover:underline">
+                                      {label}
+                                    </Link>
+                                  ) : (
+                                    <span className="font-semibold">{label}</span>
+                                  )}
                                 </div>
-                                {subtitle && (
+                                {isGroup && memberSites.length > 0 && (
+                                  <div className="text-[11px] text-muted-foreground font-normal mt-0.5 flex flex-wrap items-center gap-x-1 gap-y-0.5">
+                                    <span>
+                                      {memberSites.length} {memberSites.length === 1 ? "site" : "sites"}:
+                                    </span>
+                                    {memberSites.map((ms, idx) => (
+                                      <span key={ms.id}>
+                                        <Link
+                                          href={`/sites/${ms.id}`}
+                                          className="hover:underline hover:text-foreground"
+                                        >
+                                          {ms.name}
+                                        </Link>
+                                        {idx < memberSites.length - 1 ? "," : ""}
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
+                                {!isGroup && subtitle && (
                                   <div className="text-[11px] text-muted-foreground font-normal mt-0.5 line-clamp-1">
                                     {subtitle}
                                   </div>
@@ -770,7 +817,10 @@ export default function CleaningPage() {
               </Card>
             );
           })()}
+        </TabsContent>
 
+        {/* Tab 2: Fleet Site Cleaning Schedules & Policies */}
+        <TabsContent value="schedules" className="space-y-6">
           <Card className="border shadow-sm">
             <CardHeader className="p-6 pb-4">
               <div className="flex flex-wrap items-center justify-between gap-4">
@@ -802,7 +852,9 @@ export default function CleaningPage() {
                         <TableRow key={site.id} className="hover:bg-muted/30">
                           <TableCell className="py-3.5 px-6 font-semibold">
                             <div className="space-y-0.5">
-                              <div className="text-foreground">{site.name}</div>
+                              <Link href={`/sites/${site.id}`} className="text-foreground hover:underline">
+                                {site.name}
+                              </Link>
                               <div className="text-muted-foreground text-[11px] font-normal">{site.location}</div>
                             </div>
                           </TableCell>
@@ -941,7 +993,15 @@ export default function CleaningPage() {
                       : null;
                     return (
                       <TableRow key={l.id} className="hover:bg-muted/30">
-                        <TableCell className="py-3.5 px-6 font-semibold">{l.sites?.name ?? "—"}</TableCell>
+                        <TableCell className="py-3.5 px-6 font-semibold">
+                          {l.site_id ? (
+                            <Link href={`/sites/${l.site_id}`} className="hover:underline text-foreground">
+                              {l.sites?.name ?? "—"}
+                            </Link>
+                          ) : (
+                            l.sites?.name ?? "—"
+                          )}
+                        </TableCell>
                         <TableCell className="py-3.5 px-4 font-mono">
                           {isAdmin ? formatDateTime(l.performed_at) : formatDate(l.performed_at)}
                         </TableCell>

@@ -43,6 +43,7 @@ export function FleetActivityFeed({
       type: "alert" as const,
       timestamp: new Date(a.triggered_at).getTime(),
       timestampStr: a.triggered_at,
+      siteId: a.site_id,
       siteName: a.sites?.name || "Site",
       title: `Alert Triggered: ${a.code.replace(/_/g, " ")}`,
       description: a.title,
@@ -56,6 +57,7 @@ export function FleetActivityFeed({
       type: "ticket" as const,
       timestamp: new Date(t.created_at).getTime(),
       timestampStr: t.created_at,
+      siteId: t.site_id,
       siteName: t.sites?.name || "Site",
       title: `Incident Ticket Created (${t.priority.toUpperCase()})`,
       description: t.title,
@@ -69,6 +71,7 @@ export function FleetActivityFeed({
       type: "work_order" as const,
       timestamp: new Date(wo.created_at).getTime(),
       timestampStr: wo.created_at,
+      siteId: wo.site_id,
       siteName: wo.sites?.name || "Site",
       title: `Service Request ${wo.status === "completed" ? "Completed" : "Scheduled"}`,
       description: `${wo.title} (${wo.type}) ${wo.profiles?.full_name ? `· Tech: ${wo.profiles.full_name}` : ""}`,
@@ -82,6 +85,7 @@ export function FleetActivityFeed({
       type: "cleaning" as const,
       timestamp: new Date(cl.performed_at).getTime(),
       timestampStr: cl.performed_at,
+      siteId: cl.site_id,
       siteName: cl.sites?.name || "Site",
       title:
         cl.attempt_status === "attempted_not_completed"
@@ -152,12 +156,23 @@ export function FleetActivityFeed({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <Badge
-                        variant="outline"
-                        className="text-[10px] font-medium px-2 py-0.5 rounded-md whitespace-nowrap max-w-full truncate bg-background"
-                      >
-                        {event.siteName}
-                      </Badge>
+                      {event.siteId ? (
+                        <Link href={`/sites/${event.siteId}`}>
+                          <Badge
+                            variant="outline"
+                            className="text-[10px] font-medium px-2 py-0.5 rounded-md whitespace-nowrap max-w-full truncate bg-background hover:bg-muted transition-colors"
+                          >
+                            {event.siteName}
+                          </Badge>
+                        </Link>
+                      ) : (
+                        <Badge
+                          variant="outline"
+                          className="text-[10px] font-medium px-2 py-0.5 rounded-md whitespace-nowrap max-w-full truncate bg-background"
+                        >
+                          {event.siteName}
+                        </Badge>
+                      )}
                     </div>
 
                     <p className="text-muted-foreground text-xs leading-relaxed break-words">

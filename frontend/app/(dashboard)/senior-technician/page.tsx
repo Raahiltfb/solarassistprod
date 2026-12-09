@@ -583,7 +583,9 @@ export default function SeniorTechnicianCommandCentrePage() {
                     className="p-2.5 rounded-lg border bg-muted/20 flex items-center justify-between gap-2 text-xs"
                   >
                     <div className="min-w-0">
-                      <div className="font-medium text-foreground truncate">{mc.siteName}</div>
+                      <Link href={`/sites/${mc.siteId}`} className="font-medium text-foreground truncate block hover:underline">
+                        {mc.siteName}
+                      </Link>
                       <div className="text-[10px] text-muted-foreground">
                         Last cleaned: {mc.lastCleanedOn ? formatDate(mc.lastCleanedOn) : "—"} · Due {formatDate(mc.dueDate)}
                       </div>
