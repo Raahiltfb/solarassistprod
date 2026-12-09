@@ -8,6 +8,7 @@ import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuIte
 import { LayoutDashboard, Activity, Building2, Bell, Ticket, SprayCan, Wrench, Navigation, BarChart3, Users, Settings, LogOut, User as UserIcon, MoreHorizontal, Package, FileCheck2, PlusCircle } from "lucide-react";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { NotificationBell } from "@/components/notification-bell";
+import { DemoBar } from "@/components/demo-bar";
 import { ROLE_LABELS } from "@/lib/permissions";
 import type { Profile } from "@/lib/types";
 
@@ -203,6 +204,7 @@ export function Shell({ profile, children }: { profile: Profile; children: React
 
   async function signOut() {
     document.cookie = "user-role=; path=/; max-age=0; expires=Thu, 01 Jan 1970 00:00:00 GMT";
+    document.cookie = "demo-mode=; path=/; max-age=0; expires=Thu, 01 Jan 1970 00:00:00 GMT";
     try {
       localStorage.removeItem("user-role");
     } catch (e) {}
@@ -259,6 +261,7 @@ export function Shell({ profile, children }: { profile: Profile; children: React
       </aside>
 
       <div className="flex-1 flex flex-col min-w-0">
+        <DemoBar currentRole={profile.role} username={profile.username} email={profile.email} />
         {/* Mobile Header */}
         <header className="h-16 md:h-20 border-b bg-card/80 backdrop-blur flex items-center px-4 md:px-6 sticky top-0 z-30">
           <Link href={homeHref} className="md:hidden flex items-center gap-2 transition-opacity hover:opacity-90">

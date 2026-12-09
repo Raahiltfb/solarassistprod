@@ -2,6 +2,7 @@ import { createClient, createServiceClient } from "@/lib/supabase/server";
 import { redirect } from "next/navigation";
 import { ClientReportView } from "@/components/client-report-view";
 import { buildMonthlyReportData } from "@/lib/report-builder";
+import { DEMO_ORG_ID } from "@/lib/demo-seed";
 
 export default async function ReportsPage({
   searchParams,
@@ -39,13 +40,23 @@ export default async function ReportsPage({
     redirect("/dashboard");
   }
 
+  const isDemoOrg = profile.org_id === DEMO_ORG_ID;
+
+  let sitesQuery = serviceClient.from("sites").select("*").order("name");
+  let clientsQuery = serviceClient
+    .from("profiles")
+    .select("id, full_name, org_id")
+    .eq("role", "client")
+    .order("full_name");
+
+  if (isDemoOrg) {
+    sitesQuery = sitesQuery.eq("org_id", DEMO_ORG_ID);
+    clientsQuery = clientsQuery.eq("org_id", DEMO_ORG_ID);
+  }
+
   const [sitesRes, clientsRes, orgRes] = await Promise.all([
-    serviceClient.from("sites").select("*").order("name"),
-    serviceClient
-      .from("profiles")
-      .select("id, full_name, org_id")
-      .eq("role", "client")
-      .order("full_name"),
+    sitesQuery,
+    clientsQuery,
     profile.org_id
       ? serviceClient.from("organizations").select("name").eq("id", profile.org_id).maybeSingle()
       : Promise.resolve({ data: null }),

@@ -121,11 +121,13 @@ export async function POST(req: Request) {
     // Verify if a profile exists by username (supports any newly created technician username dynamically)
     const { data: matchedProfile } = await adminClient
       .from("profiles")
-      .select("id, username")
+      .select("id, username, email")
       .ilike("username", canonicalUsername)
       .maybeSingle();
 
-    if (matchedProfile?.username) {
+    if (matchedProfile?.email) {
+      targetEmail = matchedProfile.email.toLowerCase();
+    } else if (matchedProfile?.username) {
       targetEmail = `${matchedProfile.username.toLowerCase()}@${INTERNAL_AUTH_DOMAIN}`;
     }
 
@@ -185,6 +187,15 @@ export async function POST(req: Request) {
 
     const role = profile?.role || (authData.user.user_metadata?.role as string) || "epc_admin";
     response.cookies.set("user-role", role, { path: "/", maxAge: 60 * 60 * 24 * 7 });
+
+    const isDemoUser =
+      Boolean(authData.user.user_metadata?.is_demo) ||
+      (authData.user.email || "").toLowerCase().startsWith("demo.");
+    if (isDemoUser) {
+      response.cookies.set("demo-mode", "1", { path: "/", maxAge: 60 * 60 * 24 * 7 });
+    } else {
+      response.cookies.set("demo-mode", "", { path: "/", maxAge: 0 });
+    }
 
     let redirectUrl = "/dashboard";
     if (role === "client") {

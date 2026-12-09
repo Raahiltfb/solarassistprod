@@ -1,0 +1,95 @@
+import { NextResponse } from "next/server";
+import { createServerClient } from "@supabase/ssr";
+import { cookies } from "next/headers";
+import { DEMO_PASSWORD, DEMO_USERS } from "@/lib/demo-seed";
+
+const PROD_URL = "https://ylnmjvgnjootrkywbcsj.supabase.co";
+const PROD_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Inlsbm1qdmduam9vdHJreXdiY3NqIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzgwNjk1ODcsImV4cCI6MjA5MzY0NTU4N30.d9VUDRLSsruy7QSXf6GigVaIijkmmSdhP8nObWatB_8";
+
+const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL || PROD_URL;
+const SUPABASE_ANON_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || PROD_ANON_KEY;
+
+type DemoRoleKey = keyof typeof DEMO_USERS;
+
+const REDIRECT_BY_ROLE: Record<DemoRoleKey, string> = {
+  epc_admin: "/dashboard",
+  senior_technician: "/senior-technician",
+  technician: "/technician/route",
+  client: "/client",
+};
+
+export async function POST(req: Request) {
+  try {
+    const body = await req.json();
+    const targetRole = body.targetRole as DemoRoleKey;
+
+    if (!targetRole || !(targetRole in DEMO_USERS)) {
+      return NextResponse.json({ error: "Invalid demo role" }, { status: 400 });
+    }
+
+    const cookieStore = await cookies();
+    const response = NextResponse.json({ success: true });
+
+    const supabaseServer = createServerClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+      cookies: {
+        getAll() {
+          return cookieStore.getAll();
+        },
+        setAll(cookiesToSet: Array<{ name: string; value: string; options?: any }>) {
+          cookiesToSet.forEach(({ name, value, options }) => {
+            try {
+              cookieStore.set(name, value, options);
+            } catch {}
+            response.cookies.set(name, value, options);
+          });
+        },
+      },
+    });
+
+    // Verify caller is currently in an active Demo session
+    const {
+      data: { user },
+    } = await supabaseServer.auth.getUser();
+
+    const isDemoSession =
+      Boolean(user?.user_metadata?.is_demo) ||
+      Boolean(user?.email?.toLowerCase().startsWith("demo."));
+
+    if (!user || !isDemoSession) {
+      return NextResponse.json(
+        { error: "Demo role switching is only available inside a Demo session." },
+        { status: 403 }
+      );
+    }
+
+    const targetCfg = DEMO_USERS[targetRole];
+    const { error: signErr } = await supabaseServer.auth.signInWithPassword({
+      email: targetCfg.email,
+      password: DEMO_PASSWORD,
+    });
+
+    if (signErr) {
+      return NextResponse.json(
+        { error: signErr.message || "Failed to switch demo role" },
+        { status: 500 }
+      );
+    }
+
+    response.cookies.set("user-role", targetRole, { path: "/", maxAge: 60 * 60 * 24 * 7 });
+    response.cookies.set("demo-mode", "1", { path: "/", maxAge: 60 * 60 * 24 * 7 });
+
+    return NextResponse.json(
+      {
+        success: true,
+        role: targetRole,
+        redirectUrl: REDIRECT_BY_ROLE[targetRole],
+      },
+      { headers: response.headers }
+    );
+  } catch (err: any) {
+    return NextResponse.json(
+      { error: err?.message || "Failed to switch demo role" },
+      { status: 500 }
+    );
+  }
+}
