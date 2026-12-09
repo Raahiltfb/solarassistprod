@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
+import { createClient } from "@/lib/supabase/client";
 import type { Role } from "@/lib/types";
 
 const DEMO_ROLES: Array<{
@@ -85,9 +86,15 @@ export function DemoBar({
       if (!res.ok || !data.success) {
         throw new Error(data.error || "Failed to switch demo role");
       }
+      if (data.access_token && data.refresh_token) {
+        await createClient().auth.setSession({
+          access_token: data.access_token,
+          refresh_token: data.refresh_token,
+        });
+      }
       document.cookie = `user-role=${targetRole}; path=/; max-age=${60 * 60 * 24 * 7}`;
       document.cookie = `demo-mode=1; path=/; max-age=${60 * 60 * 24 * 7}`;
-      window.location.href = data.redirectUrl || "/dashboard";
+      window.location.assign(data.redirectUrl || "/dashboard");
     } catch (err: any) {
       toast.error(err?.message || "Failed to switch role");
       setSwitching(null);

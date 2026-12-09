@@ -22,6 +22,12 @@ export const DEMO_USERS = {
     full_name: "Demo Field Tech",
     role: "technician" as const,
   },
+  technician_2: {
+    email: "demo.tech2@solarassist.co.in",
+    username: "demo_tech2",
+    full_name: "Demo Field Tech 2",
+    role: "technician" as const,
+  },
   client: {
     email: "demo.client@solarassist.co.in",
     username: "demo_client",
@@ -133,6 +139,7 @@ const DEMO_INVERTERS = [
 ];
 
 const DEMO_TEAM_ID = "d3000000-0000-4000-a000-000000000001";
+const DEMO_TEAM_2_ID = "d3000000-0000-4000-a000-000000000002";
 
 export async function ensureAndResetDemoData(serviceClient: SupabaseClient<any, "public", any>) {
   // 1. Upsert Demo Organization
@@ -227,26 +234,54 @@ export async function ensureAndResetDemoData(serviceClient: SupabaseClient<any, 
     );
   }
 
-  // 5. Upsert Demo Team & Member
+  // 5. Upsert Demo Teams & Members (2 Crews, 2 Demo Technicians)
   await serviceClient.from("technician_teams").upsert(
-    {
-      id: DEMO_TEAM_ID,
-      org_id: DEMO_ORG_ID,
-      name: "Demo Alpha Crew",
-      base_latitude: 19.2183,
-      base_longitude: 72.9781,
-      base_address: "Thane West Hub",
-      color_code: "#10b981",
-      is_active: true,
-    },
+    [
+      {
+        id: DEMO_TEAM_ID,
+        org_id: DEMO_ORG_ID,
+        name: "Demo Alpha Crew",
+        base_latitude: 19.2183,
+        base_longitude: 72.9781,
+        base_address: "Thane West Hub",
+        color_code: "#10b981",
+        is_active: true,
+      },
+      {
+        id: DEMO_TEAM_2_ID,
+        org_id: DEMO_ORG_ID,
+        name: "Demo Beta Crew",
+        base_latitude: 19.2967,
+        base_longitude: 73.0631,
+        base_address: "Bhiwandi Hub",
+        color_code: "#3b82f6",
+        is_active: true,
+      },
+    ],
     { onConflict: "id" }
   );
 
-  await serviceClient.from("technician_team_members").delete().eq("team_id", DEMO_TEAM_ID);
-  await serviceClient.from("technician_team_members").insert({
-    team_id: DEMO_TEAM_ID,
-    technician_id: userIds.technician,
-  });
+  await serviceClient.from("technician_team_members").delete().in("team_id", [DEMO_TEAM_ID, DEMO_TEAM_2_ID]);
+  await serviceClient.from("technician_team_members").insert([
+    { team_id: DEMO_TEAM_ID, technician_id: userIds.technician },
+    { team_id: DEMO_TEAM_2_ID, technician_id: userIds.technician_2 },
+  ]);
+
+  // 5b. Upsert Site Cleaning Rules for all 3 Demo Sites
+  for (let i = 0; i < DEMO_SITES.length; i++) {
+    await serviceClient.from("site_cleaning_rules").upsert(
+      {
+        site_id: DEMO_SITES[i].id,
+        normal_interval_days: 15,
+        monsoon_interval_days: 30,
+        allowed_weekdays: [1, 2, 3, 4, 5],
+        estimated_cleaning_mins: 90,
+        preferred_team_id: i < 2 ? DEMO_TEAM_ID : DEMO_TEAM_2_ID,
+        is_override: false,
+      },
+      { onConflict: "site_id" }
+    );
+  }
 
   // 6. Clean up previous operational demo rows so Reset Demo restores a pristine state
   const demoSiteIds = DEMO_SITES.map((s) => s.id);
@@ -255,6 +290,7 @@ export async function ensureAndResetDemoData(serviceClient: SupabaseClient<any, 
   await Promise.all([
     serviceClient.from("cleaning_logs").delete().in("site_id", demoSiteIds),
     serviceClient.from("cleaning_visits").delete().in("site_id", demoSiteIds),
+    serviceClient.from("cleaning_plans").delete().eq("org_id", DEMO_ORG_ID),
     serviceClient.from("work_orders").delete().in("site_id", demoSiteIds),
     serviceClient.from("tickets").delete().in("site_id", demoSiteIds),
     serviceClient.from("alerts").delete().in("site_id", demoSiteIds),
@@ -320,45 +356,215 @@ export async function ensureAndResetDemoData(serviceClient: SupabaseClient<any, 
     assigned_to: userIds.senior_technician,
   });
 
-  // 9. Seed Scheduled Cleaning Visit & Work Order for Today (for Technician Route)
+  // 9. Populate Monthly Cleaning Scheduler (Plan, Assignments, Visits, Work Orders & Completed Logs)
   const currentPeriod = todayStr.slice(0, 7);
-  await serviceClient.from("cleaning_visits").insert({
-    org_id: DEMO_ORG_ID,
-    site_id: DEMO_SITES[0].id,
-    cycle_period: currentPeriod,
-    visit_sequence_in_month: 1,
-    target_due_date: todayStr,
-    scheduled_date: todayStr,
-    status: "published",
-    assigned_team_id: DEMO_TEAM_ID,
-    assigned_technician_id: userIds.technician,
-    planner_rationale: "Scheduled 15-day preventive cleaning cycle (Demo).",
-  });
+  const yearNum = today.getFullYear();
+  const monthNum = today.getMonth() + 1;
+  const daysInCurrMonth = new Date(yearNum, monthNum, 0).getDate();
+  const dateInMonth = (day: number) => {
+    const clamped = Math.max(1, Math.min(daysInCurrMonth, day));
+    return `${currentPeriod}-${String(clamped).padStart(2, "0")}`;
+  };
 
-  await serviceClient.from("work_orders").insert({
-    org_id: DEMO_ORG_ID,
-    site_id: DEMO_SITES[0].id,
-    type: "cleaning",
-    status: "scheduled",
-    scheduled_date: todayStr,
-    assigned_to: userIds.technician,
-    assigned_team_id: DEMO_TEAM_ID,
-    notes: "Demo preventive panel cleaning for Horizon Towers — Wing A.",
-  });
+  // Seed completed cleaning logs from earlier in the month
+  const completedLogDate1 = dateInMonth(Math.max(1, today.getDate() - 6));
+  const completedLogDate2 = dateInMonth(Math.max(1, today.getDate() - 4));
 
-  // 10. Seed Historical Cleaning Log (with GPS & Crew)
-  await serviceClient.from("cleaning_logs").insert({
-    site_id: DEMO_SITES[2].id,
-    performed_by: userIds.technician,
-    performed_at: new Date(today.getTime() - 4 * 86400_000).toISOString(),
-    next_due_on: new Date(today.getTime() + 11 * 86400_000).toISOString().slice(0, 10),
-    remarks: "Completed full array wash and checked junction box seals.",
-    latitude: 19.29672,
-    longitude: 73.06314,
-    gps_accuracy: 8.5,
-    geo_tagged_at: new Date(today.getTime() - 4 * 86400_000).toISOString(),
-    damage_observed: false,
-  });
+  const { data: insertedLogs } = await serviceClient
+    .from("cleaning_logs")
+    .insert([
+      {
+        site_id: DEMO_SITES[1].id,
+        performed_by: userIds.technician,
+        performed_at: `${completedLogDate1}T10:15:00+05:30`,
+        next_due_on: dateInMonth(Math.min(daysInCurrMonth, today.getDate() + 9)),
+        remarks: "Completed full array wash on Wing B; checked MC4 connectors.",
+        latitude: 19.21892,
+        longitude: 72.97864,
+        gps_accuracy: 6.2,
+        geo_tagged_at: `${completedLogDate1}T10:15:00+05:30`,
+        damage_observed: false,
+      },
+      {
+        site_id: DEMO_SITES[2].id,
+        performed_by: userIds.technician_2,
+        performed_at: `${completedLogDate2}T11:30:00+05:30`,
+        next_due_on: dateInMonth(Math.min(daysInCurrMonth, today.getDate() + 11)),
+        remarks: "Completed full array wash at GreenTech Logistics Park and checked junction box seals.",
+        latitude: 19.29672,
+        longitude: 73.06314,
+        gps_accuracy: 8.5,
+        geo_tagged_at: `${completedLogDate2}T11:30:00+05:30`,
+        damage_observed: false,
+      },
+    ])
+    .select("id, site_id");
+
+  const logBySite = new Map((insertedLogs ?? []).map((l: any) => [l.site_id, l.id]));
+
+  // Create published Monthly Cleaning Plan for the current month
+  const { data: planRow } = await serviceClient
+    .from("cleaning_plans")
+    .insert({
+      org_id: DEMO_ORG_ID,
+      year: yearNum,
+      month: monthNum,
+      status: "published",
+      planning_capacity_mins: 480,
+      scheduling_tolerance_days: 2,
+      notes: "Auto-generated Demo Monthly Cleaning Plan across Alpha & Beta Crews.",
+      created_by: userIds.epc_admin,
+      approved_by: userIds.epc_admin,
+      approved_at: new Date().toISOString(),
+      published_at: new Date().toISOString(),
+    })
+    .select("id")
+    .single();
+
+  const cycle2DayA = dateInMonth(Math.min(daysInCurrMonth, today.getDate() + 14));
+  const cycle2DayB = dateInMonth(Math.min(daysInCurrMonth, today.getDate() + 9));
+  const cycle2DayG = dateInMonth(Math.min(daysInCurrMonth, today.getDate() + 11));
+  const upcomingDayB = dateInMonth(Math.min(daysInCurrMonth, today.getDate() + 2));
+
+  if (planRow?.id) {
+    await serviceClient.from("cleaning_plan_assignments").insert([
+      {
+        plan_id: planRow.id,
+        site_id: DEMO_SITES[0].id,
+        team_id: DEMO_TEAM_ID,
+        target_date: todayStr,
+        scheduled_date: todayStr,
+        sequence_order: 1,
+        estimated_cleaning_mins: 90,
+        constraint_state: "valid",
+        scheduler_rationale: "Due today on 15-day preventive cycle (Demo Alpha Crew).",
+      },
+      {
+        plan_id: planRow.id,
+        site_id: DEMO_SITES[1].id,
+        team_id: DEMO_TEAM_ID,
+        target_date: upcomingDayB,
+        scheduled_date: upcomingDayB,
+        sequence_order: 2,
+        estimated_cleaning_mins: 90,
+        constraint_state: "valid",
+        scheduler_rationale: "Scheduled follow-up cleaning for Wing B.",
+      },
+      {
+        plan_id: planRow.id,
+        site_id: DEMO_SITES[2].id,
+        team_id: DEMO_TEAM_2_ID,
+        target_date: todayStr,
+        scheduled_date: todayStr,
+        sequence_order: 1,
+        estimated_cleaning_mins: 120,
+        constraint_state: "valid",
+        scheduler_rationale: "Assigned to Demo Beta Crew (Bhiwandi cluster).",
+      },
+    ]);
+  }
+
+  await serviceClient.from("cleaning_visits").insert([
+    {
+      org_id: DEMO_ORG_ID,
+      site_id: DEMO_SITES[0].id,
+      cycle_period: currentPeriod,
+      visit_sequence_in_month: 1,
+      target_due_date: todayStr,
+      scheduled_date: todayStr,
+      status: "published",
+      assigned_team_id: DEMO_TEAM_ID,
+      assigned_technician_id: userIds.technician,
+      planner_rationale: "Scheduled 15-day preventive cleaning cycle (Demo Alpha Crew).",
+    },
+    {
+      org_id: DEMO_ORG_ID,
+      site_id: DEMO_SITES[0].id,
+      cycle_period: currentPeriod,
+      visit_sequence_in_month: 2,
+      target_due_date: cycle2DayA,
+      scheduled_date: cycle2DayA,
+      status: "published",
+      assigned_team_id: DEMO_TEAM_ID,
+      assigned_technician_id: userIds.technician,
+      planner_rationale: "Second cycle in month (15-day rule).",
+    },
+    {
+      org_id: DEMO_ORG_ID,
+      site_id: DEMO_SITES[1].id,
+      cycle_period: currentPeriod,
+      visit_sequence_in_month: 1,
+      target_due_date: completedLogDate1,
+      scheduled_date: completedLogDate1,
+      status: "completed",
+      assigned_team_id: DEMO_TEAM_ID,
+      assigned_technician_id: userIds.technician,
+      execution_log_id: logBySite.get(DEMO_SITES[1].id) ?? null,
+      completed_at: `${completedLogDate1}T10:15:00+05:30`,
+      planner_rationale: "Cycle 1 completed by Demo Alpha Crew.",
+    },
+    {
+      org_id: DEMO_ORG_ID,
+      site_id: DEMO_SITES[1].id,
+      cycle_period: currentPeriod,
+      visit_sequence_in_month: 2,
+      target_due_date: cycle2DayB,
+      scheduled_date: cycle2DayB,
+      status: "published",
+      assigned_team_id: DEMO_TEAM_ID,
+      assigned_technician_id: userIds.technician,
+      planner_rationale: "Cycle 2 upcoming (15-day interval).",
+    },
+    {
+      org_id: DEMO_ORG_ID,
+      site_id: DEMO_SITES[2].id,
+      cycle_period: currentPeriod,
+      visit_sequence_in_month: 1,
+      target_due_date: completedLogDate2,
+      scheduled_date: completedLogDate2,
+      status: "completed",
+      assigned_team_id: DEMO_TEAM_2_ID,
+      assigned_technician_id: userIds.technician_2,
+      execution_log_id: logBySite.get(DEMO_SITES[2].id) ?? null,
+      completed_at: `${completedLogDate2}T11:30:00+05:30`,
+      planner_rationale: "Cycle 1 completed by Demo Beta Crew.",
+    },
+    {
+      org_id: DEMO_ORG_ID,
+      site_id: DEMO_SITES[2].id,
+      cycle_period: currentPeriod,
+      visit_sequence_in_month: 2,
+      target_due_date: cycle2DayG,
+      scheduled_date: cycle2DayG,
+      status: "published",
+      assigned_team_id: DEMO_TEAM_2_ID,
+      assigned_technician_id: userIds.technician_2,
+      planner_rationale: "Cycle 2 upcoming (Demo Beta Crew).",
+    },
+  ]);
+
+  await serviceClient.from("work_orders").insert([
+    {
+      org_id: DEMO_ORG_ID,
+      site_id: DEMO_SITES[0].id,
+      type: "cleaning",
+      status: "scheduled",
+      scheduled_date: todayStr,
+      assigned_to: userIds.technician,
+      assigned_team_id: DEMO_TEAM_ID,
+      notes: "Demo preventive panel cleaning for Horizon Towers — Wing A.",
+    },
+    {
+      org_id: DEMO_ORG_ID,
+      site_id: DEMO_SITES[2].id,
+      type: "cleaning",
+      status: "scheduled",
+      scheduled_date: upcomingDayB,
+      assigned_to: userIds.technician_2,
+      assigned_team_id: DEMO_TEAM_2_ID,
+      notes: "Demo preventive panel cleaning for GreenTech Logistics Park.",
+    },
+  ]);
 
   return { userIds };
 }

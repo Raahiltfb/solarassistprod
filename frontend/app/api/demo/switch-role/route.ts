@@ -1,13 +1,16 @@
 import { NextResponse } from "next/server";
 import { createServerClient } from "@supabase/ssr";
+import { createClient as createSbClient } from "@supabase/supabase-js";
 import { cookies } from "next/headers";
 import { DEMO_PASSWORD, DEMO_USERS } from "@/lib/demo-seed";
 
 const PROD_URL = "https://ylnmjvgnjootrkywbcsj.supabase.co";
 const PROD_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Inlsbm1qdmduam9vdHJreXdiY3NqIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzgwNjk1ODcsImV4cCI6MjA5MzY0NTU4N30.d9VUDRLSsruy7QSXf6GigVaIijkmmSdhP8nObWatB_8";
 
-const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL || PROD_URL;
-const SUPABASE_ANON_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || PROD_ANON_KEY;
+const SUPABASE_URL =
+  process.env.NEXT_PUBLIC_SUPABASE_URL?.trim().replace(/^["']|["']$/g, "") || PROD_URL;
+const SUPABASE_ANON_KEY =
+  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim().replace(/^["']|["']$/g, "") || PROD_ANON_KEY;
 
 type DemoRoleKey = keyof typeof DEMO_USERS;
 
@@ -15,6 +18,7 @@ const REDIRECT_BY_ROLE: Record<DemoRoleKey, string> = {
   epc_admin: "/dashboard",
   senior_technician: "/senior-technician",
   technician: "/technician/route",
+  technician_2: "/technician/route",
   client: "/client",
 };
 
@@ -28,25 +32,19 @@ export async function POST(req: Request) {
     }
 
     const cookieStore = await cookies();
-    const response = NextResponse.json({ success: true });
+    const cookiesToWrite: Array<{ name: string; value: string; options?: any }> = [];
 
     const supabaseServer = createServerClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
       cookies: {
         getAll() {
           return cookieStore.getAll();
         },
-        setAll(cookiesToSet: Array<{ name: string; value: string; options?: any }>) {
-          cookiesToSet.forEach(({ name, value, options }) => {
-            try {
-              cookieStore.set(name, value, options);
-            } catch {}
-            response.cookies.set(name, value, options);
-          });
+        setAll(list: Array<{ name: string; value: string; options?: any }>) {
+          list.forEach((c) => cookiesToWrite.push(c));
         },
       },
     });
 
-    // Verify caller is currently in an active Demo session
     const {
       data: { user },
     } = await supabaseServer.auth.getUser();
@@ -62,30 +60,48 @@ export async function POST(req: Request) {
       );
     }
 
+    // Use a fresh stateless client to obtain a clean session for the target demo user
     const targetCfg = DEMO_USERS[targetRole];
-    const { error: signErr } = await supabaseServer.auth.signInWithPassword({
+    const freshClient = createSbClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+
+    const { data: signData, error: signErr } = await freshClient.auth.signInWithPassword({
       email: targetCfg.email,
       password: DEMO_PASSWORD,
     });
 
-    if (signErr) {
+    if (signErr || !signData.session) {
       return NextResponse.json(
-        { error: signErr.message || "Failed to switch demo role" },
+        { error: signErr?.message || "Failed to authenticate target demo role" },
         { status: 500 }
       );
     }
 
-    response.cookies.set("user-role", targetRole, { path: "/", maxAge: 60 * 60 * 24 * 7 });
-    response.cookies.set("demo-mode", "1", { path: "/", maxAge: 60 * 60 * 24 * 7 });
+    await supabaseServer.auth.setSession({
+      access_token: signData.session.access_token,
+      refresh_token: signData.session.refresh_token,
+    });
 
-    return NextResponse.json(
-      {
-        success: true,
-        role: targetRole,
-        redirectUrl: REDIRECT_BY_ROLE[targetRole],
-      },
-      { headers: response.headers }
-    );
+    const res = NextResponse.json({
+      success: true,
+      role: targetRole,
+      redirectUrl: REDIRECT_BY_ROLE[targetRole],
+      access_token: signData.session.access_token,
+      refresh_token: signData.session.refresh_token,
+    });
+
+    for (const c of cookiesToWrite) {
+      try {
+        cookieStore.set(c.name, c.value, c.options);
+      } catch {}
+      res.cookies.set(c.name, c.value, c.options);
+    }
+
+    res.cookies.set("user-role", targetCfg.role, { path: "/", maxAge: 60 * 60 * 24 * 7 });
+    res.cookies.set("demo-mode", "1", { path: "/", maxAge: 60 * 60 * 24 * 7 });
+
+    return res;
   } catch (err: any) {
     return NextResponse.json(
       { error: err?.message || "Failed to switch demo role" },
