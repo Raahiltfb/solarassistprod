@@ -360,6 +360,57 @@ export async function PATCH(req: NextRequest) {
       if (typeof body.base_address === "string") {
         updates.base_address = body.base_address.trim();
       }
+
+      let updatedUsername: string | null = null;
+      if (typeof body.username === "string" && body.username.trim().length > 0) {
+        const nextUsername = sanitizeUsername(body.username);
+        if (!nextUsername || nextUsername.length < 2) {
+          return NextResponse.json(
+            { error: "Username must be at least 2 characters (letters, numbers, ., _, -)" },
+            { status: 400 }
+          );
+        }
+
+        // Check uniqueness across other users
+        const { data: conflict } = await service
+          .from("profiles")
+          .select("id, username")
+          .ilike("username", nextUsername)
+          .neq("id", targetUserId)
+          .maybeSingle();
+
+        if (conflict) {
+          return NextResponse.json(
+            { error: `Username "${nextUsername}" is already taken. Please choose another username.` },
+            { status: 409 }
+          );
+        }
+
+        const { data: authUserRes } = await service.auth.admin.getUserById(targetUserId);
+        const existingMeta = authUserRes?.user?.user_metadata ?? {};
+        const nextInternalEmail = `${nextUsername}@${INTERNAL_AUTH_DOMAIN}`;
+
+        const { error: authUpdErr } = await service.auth.admin.updateUserById(targetUserId, {
+          email: nextInternalEmail,
+          email_confirm: true,
+          user_metadata: {
+            ...existingMeta,
+            username: nextUsername,
+            ...(updates.full_name ? { full_name: updates.full_name } : {}),
+          },
+        });
+
+        if (authUpdErr) {
+          return NextResponse.json(
+            { error: `Failed to update login email/username: ${authUpdErr.message}` },
+            { status: 400 }
+          );
+        }
+
+        updates.username = nextUsername;
+        updatedUsername = nextUsername;
+      }
+
       if (Object.keys(updates).length > 0) {
         const { error } = await service
           .from("profiles")
@@ -369,7 +420,14 @@ export async function PATCH(req: NextRequest) {
           return NextResponse.json({ error: error.message }, { status: 500 });
         }
       }
-      return NextResponse.json({ success: true, message: "Profile updated." });
+
+      return NextResponse.json({
+        success: true,
+        username: updatedUsername,
+        message: updatedUsername
+          ? `Username updated to "${updatedUsername}".`
+          : "Profile updated.",
+      });
     }
 
     return NextResponse.json({ error: "Unsupported action" }, { status: 400 });

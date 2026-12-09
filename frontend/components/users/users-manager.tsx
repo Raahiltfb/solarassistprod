@@ -39,6 +39,7 @@ import {
   ShieldCheck,
   Search,
   KeyRound,
+  Pencil,
   Trash2,
   Copy,
   Check,
@@ -149,6 +150,12 @@ export function UsersManager({
   const [resetTarget, setResetTarget] = useState<UserRecord | null>(null);
   const [resetPasswordVal, setResetPasswordVal] = useState("SolarAssist@1234");
   const [savingReset, setSavingReset] = useState(false);
+
+  // Edit User / Username Dialog
+  const [editTarget, setEditTarget] = useState<UserRecord | null>(null);
+  const [editFullName, setEditFullName] = useState("");
+  const [editUsername, setEditUsername] = useState("");
+  const [savingEdit, setSavingEdit] = useState(false);
 
   // Manage Client Sites Dialog
   const [manageSitesTarget, setManageSitesTarget] = useState<UserRecord | null>(null);
@@ -340,6 +347,52 @@ export function UsersManager({
       toast.error(err?.message || "Server error");
     } finally {
       setSavingReset(false);
+    }
+  }
+
+  function openEditUser(user: UserRecord) {
+    setEditTarget(user);
+    setEditFullName(user.full_name || "");
+    setEditUsername(user.username || "");
+  }
+
+  async function handleSaveEditUser() {
+    if (!editTarget) return;
+    const cleanedUsername = editUsername
+      .trim()
+      .toLowerCase()
+      .replace(/@.*$/, "")
+      .replace(/[^a-z0-9._-]/g, "");
+
+    if (!cleanedUsername || cleanedUsername.length < 2) {
+      return toast.error("Username must be at least 2 characters (letters, numbers, ., _, -).");
+    }
+    if (editFullName.trim().length < 2) {
+      return toast.error("Full name must be at least 2 characters.");
+    }
+
+    setSavingEdit(true);
+    try {
+      const res = await fetch("/api/users", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "update_profile",
+          user_id: editTarget.id,
+          full_name: editFullName.trim(),
+          username: cleanedUsername,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) return toast.error(data.error || "Failed to update user");
+
+      toast.success(data.message || `Updated user "${cleanedUsername}"`);
+      setEditTarget(null);
+      await refreshUsers();
+    } catch (err: any) {
+      toast.error(err?.message || "Server error");
+    } finally {
+      setSavingEdit(false);
     }
   }
 
@@ -661,19 +714,31 @@ export function UsersManager({
                             return (
                               <>
                                 {canManageTarget && (
-                                  <Button
-                                    variant="outline"
-                                    size="sm"
-                                    onClick={() => {
-                                      setResetTarget(u);
-                                      setResetPasswordVal("SolarAssist@1234");
-                                    }}
-                                    className="h-7 px-2 text-xs gap-1"
-                                    title="Reset Password"
-                                  >
-                                    <KeyRound className="h-3.5 w-3.5" />
-                                    Reset
-                                  </Button>
+                                  <>
+                                    <Button
+                                      variant="outline"
+                                      size="sm"
+                                      onClick={() => openEditUser(u)}
+                                      className="h-7 px-2 text-xs gap-1"
+                                      title="Edit Name / Username"
+                                    >
+                                      <Pencil className="h-3.5 w-3.5" />
+                                      Edit
+                                    </Button>
+                                    <Button
+                                      variant="outline"
+                                      size="sm"
+                                      onClick={() => {
+                                        setResetTarget(u);
+                                        setResetPasswordVal("SolarAssist@1234");
+                                      }}
+                                      className="h-7 px-2 text-xs gap-1"
+                                      title="Reset Password"
+                                    >
+                                      <KeyRound className="h-3.5 w-3.5" />
+                                      Reset
+                                    </Button>
+                                  </>
                                 )}
                                 {!isSelf && canManageTarget && (
                                   <Button
@@ -1051,6 +1116,52 @@ export function UsersManager({
             </Button>
             <Button onClick={handleResetPassword} disabled={savingReset}>
               {savingReset ? "Saving..." : "Update Password"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* DIALOG 3B: Edit Name / Username */}
+      <Dialog open={Boolean(editTarget)} onOpenChange={() => setEditTarget(null)}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-base">
+              <Pencil className="h-4 w-4 text-primary" /> Edit User Details
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Modify the display name or login username for{" "}
+              <strong>{editTarget?.full_name || editTarget?.username}</strong>.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 py-2">
+            <div className="space-y-1.5">
+              <Label className="text-xs font-semibold">Full Name</Label>
+              <Input
+                value={editFullName}
+                onChange={(e) => setEditFullName(e.target.value)}
+                placeholder="Full name"
+                className="text-xs"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label className="text-xs font-semibold">Username</Label>
+              <Input
+                value={editUsername}
+                onChange={(e) => setEditUsername(e.target.value)}
+                placeholder="e.g. alcove"
+                className="font-mono text-xs"
+              />
+              <p className="text-[11px] text-muted-foreground">
+                Lowercase letters, numbers, dots, underscores, or hyphens. The user will sign in with this username immediately.
+              </p>
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setEditTarget(null)}>
+              Cancel
+            </Button>
+            <Button onClick={handleSaveEditUser} disabled={savingEdit}>
+              {savingEdit ? "Saving..." : "Save Changes"}
             </Button>
           </DialogFooter>
         </DialogContent>
