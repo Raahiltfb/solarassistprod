@@ -16,7 +16,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "sonner";
 import { Camera, Plus, Calendar, CheckCircle2, AlertCircle, Wrench, Clock, ShieldAlert, Settings, Pencil, Trash2, Building2 } from "lucide-react";
 import { formatDate, formatDateTime } from "@/lib/utils";
-import type { CleaningLog, Site, Profile, SiteCleaningRule } from "@/lib/types";
+import type { CleaningLog, CleaningLocation, Site, Profile, SiteCleaningRule } from "@/lib/types";
 import { SiteRuleDialog } from "@/components/cleaning/site-rule-dialog";
 import { BulkRuleDialog } from "@/components/cleaning/bulk-rule-dialog";
 import { SubNav } from "@/components/sub-nav";
@@ -35,6 +35,7 @@ import {
 export default function CleaningPage() {
   const [logs, setLogs] = useState<(CleaningLog & { sites?: { name: string; cleaning_cycle_days: number; last_cleaned_on: string | null }; profiles?: { id: string; full_name: string | null } | null })[]>([]);
   const [sites, setSites] = useState<Site[]>([]);
+  const [locations, setLocations] = useState<CleaningLocation[]>([]);
   const [rules, setRules] = useState<SiteCleaningRule[]>([]);
   const [technicians, setTechnicians] = useState<Profile[]>([]);
   const [teams, setTeams] = useState<any[]>([]);
@@ -87,10 +88,11 @@ export default function CleaningPage() {
     const cyclePeriod = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
 
     const { data: { user } } = await sb.auth.getUser();
-    const [profRes, lRes, sRes, tRes, teamsRes, rRes, cvRes, lvRes] = await Promise.all([
+    const [profRes, lRes, sRes, locRes, tRes, teamsRes, rRes, cvRes, lvRes] = await Promise.all([
       user ? sb.from("profiles").select("role").eq("id", user.id).maybeSingle() : Promise.resolve({ data: null }),
       sb.from("cleaning_logs").select("*, sites(name, cleaning_cycle_days, last_cleaned_on), profiles!cleaning_logs_performed_by_fkey(id, full_name)").order("performed_at", { ascending: false }),
       sb.from("sites").select("*").order("name"),
+      sb.from("cleaning_locations").select("*").order("name"),
       sb.from("profiles").select("*").eq("role", "technician").order("full_name"),
       sb.from("technician_teams").select("*, technician_team_members(technician_id, profiles(id, full_name))").order("name"),
       sb.from("site_cleaning_rules").select("*"),
@@ -102,6 +104,7 @@ export default function CleaningPage() {
     setUserRole(profRes.data?.role ?? null);
     setLogs((lRes.data as any) ?? []);
     setSites((sRes.data as Site[]) ?? []);
+    setLocations((locRes.data as CleaningLocation[]) ?? []);
     setTechnicians((tRes.data as Profile[]) ?? []);
     setAllTeams(fetchedTeams);
     setTeams(fetchedTeams.filter((t: any) => t.is_active));
@@ -527,26 +530,98 @@ export default function CleaningPage() {
 
         {/* Tab 1: Schedules & Service Requests */}
         <TabsContent value="schedules" className="space-y-6">
-          {/* Site Overdue & Missed Cleanings Quick Tracker */}
+          {/* Site Group Overdue & Missed Cleanings Quick Tracker */}
           {(() => {
-            const siteComplianceRows = sites
-              .map((site) => {
-                const rule = rules.find((r) => r.site_id === site.id);
-                const metrics = computeSiteCleaningOverdue(site, {
-                  ruleIntervalDays: rule?.normal_interval_days,
+            const sitesByLocation = new Map<string, Site[]>();
+            for (const s of sites) {
+              if (s.cleaning_location_id) {
+                const list = sitesByLocation.get(s.cleaning_location_id) || [];
+                list.push(s);
+                sitesByLocation.set(s.cleaning_location_id, list);
+              }
+            }
+
+            const statusRank: Record<string, number> = {
+              OVERDUE: 4,
+              DUE_TODAY: 3,
+              DUE_SOON: 2,
+              ON_TRACK: 1,
+              NO_LOG: 0,
+            };
+
+            type ComplianceRow = {
+              key: string;
+              label: string;
+              subtitle: string | null;
+              isGroup: boolean;
+              siteCount: number;
+              metrics: ReturnType<typeof computeSiteCleaningOverdue>;
+            };
+
+            const groupedRows: ComplianceRow[] = [];
+            const activeLocIds = new Set<string>();
+
+            for (const loc of locations) {
+              const members = sitesByLocation.get(loc.id) || [];
+              if (members.length === 0) continue;
+              activeLocIds.add(loc.id);
+
+              const memberMetrics = members.map((m) => {
+                const rule = rules.find((r) => r.site_id === m.id);
+                return computeSiteCleaningOverdue(m, {
+                  ruleIntervalDays: rule?.normal_interval_days || loc.cleaning_cycle_days,
                 });
-                return { site, rule, metrics };
-              })
-              .sort((a, b) => {
-                if (b.metrics.daysOverdue !== a.metrics.daysOverdue) {
-                  return b.metrics.daysOverdue - a.metrics.daysOverdue;
-                }
-                return a.site.name.localeCompare(b.site.name);
               });
 
-            const overdueRows = siteComplianceRows.filter((r) => r.metrics.daysOverdue > 0);
+              // Pick the most urgent / overdue member's metrics to represent the group cleanly
+              memberMetrics.sort((a, b) => {
+                if (b.daysOverdue !== a.daysOverdue) return b.daysOverdue - a.daysOverdue;
+                if (b.missedCleanings !== a.missedCleanings) return b.missedCleanings - a.missedCleanings;
+                if (statusRank[b.status] !== statusRank[a.status]) return statusRank[b.status] - statusRank[a.status];
+                if (a.dueDate && b.dueDate) return a.dueDate.localeCompare(b.dueDate);
+                return 0;
+              });
+
+              const memberNames = members.map((m) => m.name).sort((a, b) => a.localeCompare(b));
+              groupedRows.push({
+                key: `group-${loc.id}`,
+                label: loc.name,
+                subtitle: `${members.length} ${members.length === 1 ? "site" : "sites"} · ${memberNames.join(", ")}`,
+                isGroup: true,
+                siteCount: members.length,
+                metrics: memberMetrics[0],
+              });
+            }
+
+            // Include ungrouped standalone sites so nothing is hidden
+            for (const site of sites) {
+              if (site.cleaning_location_id && activeLocIds.has(site.cleaning_location_id)) continue;
+              const rule = rules.find((r) => r.site_id === site.id);
+              groupedRows.push({
+                key: `site-${site.id}`,
+                label: site.name,
+                subtitle: site.location || null,
+                isGroup: false,
+                siteCount: 1,
+                metrics: computeSiteCleaningOverdue(site, {
+                  ruleIntervalDays: rule?.normal_interval_days,
+                }),
+              });
+            }
+
+            groupedRows.sort((a, b) => {
+              if (b.metrics.daysOverdue !== a.metrics.daysOverdue) {
+                return b.metrics.daysOverdue - a.metrics.daysOverdue;
+              }
+              if (b.metrics.missedCleanings !== a.metrics.missedCleanings) {
+                return b.metrics.missedCleanings - a.metrics.missedCleanings;
+              }
+              return a.label.localeCompare(b.label);
+            });
+
+            const overdueRows = groupedRows.filter((r) => r.metrics.daysOverdue > 0);
             const totalMissedCount = overdueRows.reduce((acc, r) => acc + r.metrics.missedCleanings, 0);
-            const visibleRows = overdueOnlyFilter ? overdueRows : siteComplianceRows;
+            const visibleRows = overdueOnlyFilter ? overdueRows : groupedRows;
 
             return (
               <Card className="border shadow-sm overflow-hidden">
@@ -557,7 +632,7 @@ export default function CleaningPage() {
                         Site Cleaning Overdue &amp; Missed Cycle Tracker
                       </CardTitle>
                       <CardDescription className="text-sm mt-1">
-                        Live cycle compliance across all sites showing due dates, days overdue, and total cleanings missed.
+                        Grouped by site groups (plus standalone sites) showing due dates, days overdue, and cleanings missed.
                       </CardDescription>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
@@ -577,7 +652,7 @@ export default function CleaningPage() {
                               : "text-muted-foreground hover:text-foreground"
                           }`}
                         >
-                          All ({siteComplianceRows.length})
+                          All ({groupedRows.length})
                         </button>
                         <button
                           type="button"
@@ -599,7 +674,7 @@ export default function CleaningPage() {
                     <Table className="text-xs">
                       <TableHeader className="bg-muted/50 font-semibold">
                         <TableRow>
-                          <TableHead className="py-3 px-6">Site</TableHead>
+                          <TableHead className="py-3 px-6">Site Group / Site</TableHead>
                           <TableHead className="py-3 px-4">Status</TableHead>
                           <TableHead className="py-3 px-4">Last Cleaned Date</TableHead>
                           <TableHead className="py-3 px-4">Due Date</TableHead>
@@ -613,15 +688,23 @@ export default function CleaningPage() {
                           <TableRow>
                             <TableCell colSpan={7} className="text-center py-8 text-muted-foreground">
                               {overdueOnlyFilter
-                                ? "All sites are currently on track with zero overdue cleanings."
-                                : "No sites found."}
+                                ? "All site groups are currently on track with zero overdue cleanings."
+                                : "No site groups found."}
                             </TableCell>
                           </TableRow>
                         ) : (
-                          visibleRows.map(({ site, metrics }) => (
-                            <TableRow key={`compliance-${site.id}`} className="hover:bg-muted/30">
+                          visibleRows.map(({ key, label, subtitle, isGroup, metrics }) => (
+                            <TableRow key={key} className="hover:bg-muted/30">
                               <TableCell className="py-3.5 px-6 font-medium text-foreground">
-                                {site.name}
+                                <div className="flex items-center gap-1.5">
+                                  {isGroup && <Building2 className="h-3.5 w-3.5 text-primary shrink-0" />}
+                                  <span className="font-semibold">{label}</span>
+                                </div>
+                                {subtitle && (
+                                  <div className="text-[11px] text-muted-foreground font-normal mt-0.5 line-clamp-1">
+                                    {subtitle}
+                                  </div>
+                                )}
                               </TableCell>
                               <TableCell className="py-3.5 px-4">
                                 {metrics.status === "OVERDUE" ? (
