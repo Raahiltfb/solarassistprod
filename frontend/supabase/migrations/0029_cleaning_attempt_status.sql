@@ -33,8 +33,7 @@ BEGIN
   SET
     last_cleaned_on = NEW.performed_at::date,
     next_cleaning_date = v_next_date,
-    cleaning_schedule_type = 'suggested',
-    updated_at = now()
+    cleaning_schedule_type = 'suggested'
   WHERE id = NEW.site_id;
 
   RETURN NEW;

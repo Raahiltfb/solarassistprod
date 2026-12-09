@@ -414,20 +414,24 @@ export async function ensureAndResetDemoData(serviceClient: SupabaseClient<any, 
     .select("id, inverter_id, string_index, capacity_kw, status");
   if (strErr) throw new Error(`Demo strings insert failed: ${strErr.message}`);
 
-  // Intraday solar bell-curve timestamps (IST 07:30 -> 15:30 = UTC 02:00 -> 10:00)
+  // Intraday solar bell-curve timestamps (all gaps <= 30m so streaks never falsely reset)
   // Includes two 15-min polling intervals at 04:45 & 05:00 UTC (10:15 & 10:30 IST) for a realistic transient shadow dip + recovery
   const intradaySlots = [
-    { utc: "02:00:00", frac: 0.24, isShadowWindow: false },
-    { utc: "02:45:00", frac: 0.42, isShadowWindow: false },
+    { utc: "02:30:00", frac: 0.30, isShadowWindow: false },
+    { utc: "03:00:00", frac: 0.46, isShadowWindow: false },
     { utc: "03:30:00", frac: 0.62, isShadowWindow: false },
-    { utc: "04:15:00", frac: 0.78, isShadowWindow: false },
-    { utc: "04:45:00", frac: 0.88, isShadowWindow: true },
-    { utc: "05:00:00", frac: 0.92, isShadowWindow: true },
+    { utc: "04:00:00", frac: 0.76, isShadowWindow: false },
+    { utc: "04:30:00", frac: 0.86, isShadowWindow: false },
+    { utc: "04:45:00", frac: 0.90, isShadowWindow: true },
+    { utc: "05:00:00", frac: 0.93, isShadowWindow: true },
     { utc: "05:30:00", frac: 0.97, isShadowWindow: false },
-    { utc: "06:15:00", frac: 0.99, isShadowWindow: false },
+    { utc: "06:00:00", frac: 1.00, isShadowWindow: false },
+    { utc: "06:30:00", frac: 0.98, isShadowWindow: false },
     { utc: "07:00:00", frac: 0.94, isShadowWindow: false },
+    { utc: "07:30:00", frac: 0.88, isShadowWindow: false },
     { utc: "08:00:00", frac: 0.78, isShadowWindow: false },
-    { utc: "09:00:00", frac: 0.56, isShadowWindow: false },
+    { utc: "08:30:00", frac: 0.66, isShadowWindow: false },
+    { utc: "09:00:00", frac: 0.54, isShadowWindow: false },
   ];
 
   const strTelRows: any[] = [];
@@ -472,9 +476,9 @@ export async function ensureAndResetDemoData(serviceClient: SupabaseClient<any, 
             curV = 590;
             ptStatus = "fault";
           } else if (isWingATransientShadow && slot.isShadowWindow) {
-            // Brief passing shadow (drops -45% for 2 polling intervals, then recovers cleanly!)
-            curA = Number((healthyA * 0.55).toFixed(2));
-            curV = healthyV - 8;
+            // Brief passing shadow (drops -65% to ~3.8A for 15-30 mins, then recovers cleanly!)
+            curA = Number((healthyA * 0.35).toFixed(2));
+            curV = healthyV - 10;
             ptStatus = "underperforming";
           }
         }

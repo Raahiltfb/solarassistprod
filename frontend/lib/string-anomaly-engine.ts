@@ -353,6 +353,28 @@ export function analyzeStringAnomalies(
       exclusionReason?: string;
     }>();
 
+    // Track same-day transient shadow dips (15-45 mins) that auto-recovered on a subsequent polling interval
+    const recoveredTransientMap = new Map<string, {
+      streak: {
+        firstTs: string;
+        lastTs: string;
+        count: number;
+        type: AnomalyType;
+        sumCurrent: number;
+        sumPeerMedianCurrent: number;
+        sumHistCurrent: number;
+        sumExpCurrent: number;
+        sumVoltage: number;
+        sumPeerMedianVoltage: number;
+        sumHistVoltage: number;
+        sumExpVoltage: number;
+        includedPeers: number[];
+        excludedPeers: number[];
+        exclusionReason?: string;
+      };
+      recoveredAt: string;
+    }>();
+
     for (const ts of timestamps) {
       const readings = timeMap.get(ts)!;
       if (readings.length === 0) continue;
@@ -458,7 +480,16 @@ export function analyzeStringAnomalies(
       const isGlobalLowProduction = !hasIndividualAnomaly && maxDeviation <= 0.12;
 
       if (isGlobalLowProduction) {
-        // Skip individual string underperformance detection for this timestamp
+        // All strings are tracking together cleanly — any prior brief underperformance streak has auto-recovered
+        stringStreakMap.forEach((streak, strId) => {
+          const firstMs = new Date(streak.firstTs).getTime();
+          const lastMs = new Date(streak.lastTs).getTime();
+          const diffMins = Math.max(15, Math.round((lastMs - firstMs) / 60000));
+          if (streak.type === "sustained_underperformance" && streak.count >= 2 && diffMins < 45) {
+            recoveredTransientMap.set(strId, { streak: { ...streak }, recoveredAt: ts });
+          }
+          stringStreakMap.delete(strId);
+        });
         continue;
       }
 
@@ -625,8 +656,21 @@ export function analyzeStringAnomalies(
           }
         } else {
           // Healthy normal operation during active generation!
-          // Clear active streak since string has recovered
+          // If a brief underperformance streak (15-45m) just auto-recovered, preserve it as a transient_shadow diagnostic
           if (existingStreak) {
+            const firstMs = new Date(existingStreak.firstTs).getTime();
+            const lastMs = new Date(existingStreak.lastTs).getTime();
+            const diffMins = Math.max(15, Math.round((lastMs - firstMs) / 60000));
+            if (
+              existingStreak.type === "sustained_underperformance" &&
+              existingStreak.count >= 2 &&
+              diffMins < 45
+            ) {
+              recoveredTransientMap.set(r.string_id, {
+                streak: { ...existingStreak },
+                recoveredAt: ts,
+              });
+            }
             stringStreakMap.delete(r.string_id);
           }
         }
@@ -775,6 +819,83 @@ export function analyzeStringAnomalies(
         service_request_status: existingSr?.status || null,
         explanation_notes: explanationNotes,
         recommended_action: recommendedAction,
+      });
+    });
+
+    // Surface same-day auto-recovered transient shadows (dropped 15-45m then picked back up)
+    recoveredTransientMap.forEach(({ streak, recoveredAt }, strId) => {
+      if (stringStreakMap.has(strId)) return;
+      const recMs = new Date(recoveredAt).getTime();
+      const hoursSinceRec = (latestTsMs - recMs) / 3600000;
+      if (hoursSinceRec > 12) return;
+
+      const strObj = stringMap.get(strId);
+      if (!strObj) return;
+
+      const firstMs = new Date(streak.firstTs).getTime();
+      const lastMs = new Date(streak.lastTs).getTime();
+      const diffMins = Math.max(15, Math.round((lastMs - firstMs) / 60000));
+
+      const meanCurr = streak.sumCurrent / streak.count;
+      const meanPeerCurr = streak.sumPeerMedianCurrent / streak.count;
+      const meanHistCurr = streak.sumHistCurrent / streak.count;
+      const meanExpCurr = streak.sumExpCurrent / streak.count;
+
+      const meanVolt = streak.sumVoltage / streak.count;
+      const meanPeerVolt = streak.sumPeerMedianVoltage / streak.count;
+      const meanHistVolt = streak.sumHistVoltage / streak.count;
+      const meanExpVolt = streak.sumExpVoltage / streak.count;
+
+      const devAbsA = Math.round((meanCurr - meanPeerCurr) * 100) / 100;
+      const devPct = meanPeerCurr > 0 ? Math.round(((meanCurr - meanPeerCurr) / meanPeerCurr) * 100) : 0;
+      const histDevPct = meanHistCurr > 0 ? Math.round(((meanCurr - meanHistCurr) / meanHistCurr) * 100) : 0;
+      const voltDevPct = meanPeerVolt > 0 ? Math.round(((meanVolt - meanPeerVolt) / meanPeerVolt) * 100) : 0;
+
+      const powerDeficitKw = Math.max(0, (meanPeerCurr - meanCurr) * (meanPeerVolt / 1000));
+      const estLossKwh = Math.round(powerDeficitKw * (diffMins / 60) * 100) / 100;
+      const tariff = Number(siteObj?.grid_tariff_inr_per_kwh || 8.5);
+      const estLossInr = Math.round(estLossKwh * tariff);
+
+      anomalies.push({
+        id: `anom-transient-${strId}-${firstMs}`,
+        string_id: strId,
+        string_index: strObj.string_index,
+        inverter_id: invId,
+        inverter_name: invObj?.serial_number ? `SN: ${invObj.serial_number}` : invObj?.oem_device_id || "Inverter",
+        site_id: invObj?.site_id || "",
+        site_name: siteObj?.name || "Site",
+        type: "transient_shadow",
+        severity: "low",
+        action_recommendation: "MONITOR",
+        actual_current_a: Math.round(meanCurr * 100) / 100,
+        benchmark_current_a: Math.round(meanPeerCurr * 100) / 100,
+        historical_current_a: Math.round(meanHistCurr * 100) / 100,
+        expected_current_a: Math.round(meanExpCurr * 100) / 100,
+        actual_voltage_v: Math.round(meanVolt * 10) / 10,
+        benchmark_voltage_v: Math.round(meanPeerVolt * 10) / 10,
+        historical_voltage_v: Math.round(meanHistVolt * 10) / 10,
+        expected_voltage_v: Math.round(meanExpVolt * 10) / 10,
+        deviation_abs_a: devAbsA,
+        deviation_pct: devPct,
+        historical_deviation_pct: histDevPct,
+        voltage_deviation_pct: voltDevPct,
+        duration_mins: diffMins,
+        first_detected_at: streak.firstTs,
+        last_detected_at: streak.lastTs,
+        recovered_at: recoveredAt,
+        benchmark_methodology: `Peer Median of ${streak.includedPeers.length} active sibling string(s)`,
+        peer_strings_included: streak.includedPeers,
+        peer_strings_excluded: streak.excludedPeers,
+        exclusion_reason: streak.exclusionReason,
+        estimated_loss_kwh: estLossKwh,
+        estimated_loss_inr: estLossInr,
+        status: "resolved",
+        linked_ticket_id: null,
+        linked_service_request_id: null,
+        ticket_status: null,
+        service_request_status: null,
+        explanation_notes: `Transient ${Math.abs(devPct)}% current dip on String #${strObj.string_index} (${diffMins} mins) — auto-recovered when shadow cleared. Self-correcting passing cloud or temporary shadow.`,
+        recommended_action: `Auto-recovered — no field dispatch required. Filtered by Technical Intelligence to prevent false alarms.`,
       });
     });
   });
