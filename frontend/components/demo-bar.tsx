@@ -79,12 +79,19 @@ export function DemoBar({
     try {
       const res = await fetch("/api/demo/switch-role", {
         method: "POST",
+        credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ targetRole }),
       });
-      const data = await res.json();
+      const text = await res.text();
+      let data: any = {};
+      try {
+        data = text ? JSON.parse(text) : {};
+      } catch {
+        throw new Error(`Unexpected response (HTTP ${res.status}). Please refresh and try again.`);
+      }
       if (!res.ok || !data.success) {
-        throw new Error(data.error || "Failed to switch demo role");
+        throw new Error(data.error || `Failed to switch demo role (HTTP ${res.status})`);
       }
       if (data.access_token && data.refresh_token) {
         await createClient().auth.setSession({
@@ -92,7 +99,7 @@ export function DemoBar({
           refresh_token: data.refresh_token,
         });
       }
-      document.cookie = `user-role=${targetRole}; path=/; max-age=${60 * 60 * 24 * 7}`;
+      document.cookie = `user-role=${data.role || targetRole}; path=/; max-age=${60 * 60 * 24 * 7}`;
       document.cookie = `demo-mode=1; path=/; max-age=${60 * 60 * 24 * 7}`;
       window.location.assign(data.redirectUrl || "/dashboard");
     } catch (err: any) {
@@ -105,10 +112,19 @@ export function DemoBar({
     if (resetting) return;
     setResetting(true);
     try {
-      const res = await fetch("/api/demo/reset", { method: "POST" });
-      const data = await res.json();
+      const res = await fetch("/api/demo/reset", {
+        method: "POST",
+        credentials: "include",
+      });
+      const text = await res.text();
+      let data: any = {};
+      try {
+        data = text ? JSON.parse(text) : {};
+      } catch {
+        throw new Error(`Unexpected response (HTTP ${res.status}). Please refresh and try again.`);
+      }
       if (!res.ok || !data.success) {
-        throw new Error(data.error || "Failed to reset demo data");
+        throw new Error(data.error || `Failed to reset demo data (HTTP ${res.status})`);
       }
       toast.success("Demo data reset to clean starting state.");
       window.location.reload();
