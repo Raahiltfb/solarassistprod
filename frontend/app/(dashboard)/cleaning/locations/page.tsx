@@ -729,7 +729,7 @@ export default function CleaningLocationsPage() {
             Cleaning Location Groups &amp; Contracts
           </h1>
           <p className="text-sm text-muted-foreground mt-1 max-w-3xl">
-            Coordinate physical multi-installation societies (like Majestica or Keshav Kunj) under one unified cleaning destination while preserving individual customer records, telemetry, and completion statuses.
+            Coordinate physical multi-installation societies under one unified cleaning destination while preserving individual customer records, telemetry, and completion statuses.
           </p>
         </div>
 
@@ -1079,8 +1079,8 @@ export default function CleaningLocationsPage() {
                               v.status === "completed"
                                 ? "bg-emerald-600 text-white text-[11px]"
                                 : v.status === "in_progress"
-                                ? "bg-blue-500/10 text-blue-700 border-blue-500/20 text-[11px]"
-                                : "text-[11px]"
+                                  ? "bg-blue-500/10 text-blue-700 border-blue-500/20 text-[11px]"
+                                  : "text-[11px]"
                             }
                           >
                             {v.status === "completed" ? "Completed" : v.status}
@@ -1336,11 +1336,10 @@ export default function CleaningLocationsPage() {
                       key={w.value}
                       type="button"
                       onClick={() => toggleConfigWeekday(w.value)}
-                      className={`px-3 py-1.5 rounded-md text-xs font-semibold border transition-colors ${
-                        active
+                      className={`px-3 py-1.5 rounded-md text-xs font-semibold border transition-colors ${active
                           ? "bg-primary text-primary-foreground border-primary"
                           : "bg-background text-muted-foreground hover:text-foreground"
-                      }`}
+                        }`}
                     >
                       {w.label}
                     </button>
