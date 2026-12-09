@@ -44,7 +44,7 @@ export function FleetActivityFeed({
       timestamp: new Date(a.triggered_at).getTime(),
       timestampStr: a.triggered_at,
       siteName: a.sites?.name || "Site",
-      title: `Alert Triggered: ${a.code}`,
+      title: `Alert Triggered: ${a.code.replace(/_/g, " ")}`,
       description: a.title,
       severity: a.severity,
       icon: ShieldAlert,
@@ -83,7 +83,10 @@ export function FleetActivityFeed({
       timestamp: new Date(cl.performed_at).getTime(),
       timestampStr: cl.performed_at,
       siteName: cl.sites?.name || "Site",
-      title: "Solar Panel Cleaning Completed",
+      title:
+        cl.attempt_status === "attempted_not_completed"
+          ? "Cleaning Attempted (Not Complete)"
+          : "Solar Panel Cleaning Completed",
       description: cl.remarks || "Modules cleaned and verified with before/after evidence photos.",
       icon: CheckCircle2,
       link: `/cleaning`,
@@ -93,7 +96,7 @@ export function FleetActivityFeed({
     .slice(0, 10);
 
   return (
-    <Card className="border shadow-sm" data-testid="fleet-activity-feed">
+    <Card className="border shadow-sm overflow-hidden" data-testid="fleet-activity-feed">
       <CardHeader className="p-6 pb-4">
         <div className="flex items-center justify-between">
           <div className="space-y-1">
@@ -114,15 +117,15 @@ export function FleetActivityFeed({
             No recent operational activity recorded.
           </div>
         ) : (
-          <div className="relative pl-6 space-y-4 before:absolute before:left-2.5 before:top-2 before:bottom-2 before:w-0.5 before:bg-border">
+          <div className="relative pl-6 space-y-3.5 before:absolute before:left-2.5 before:top-2 before:bottom-2 before:w-0.5 before:bg-border">
             {events.map((event) => {
               const Icon = event.icon;
 
               return (
-                <div key={event.id} className="relative flex items-start gap-3 text-xs">
+                <div key={event.id} className="relative flex items-start gap-3 text-xs min-w-0">
                   {/* Timeline Node Badge */}
                   <div
-                    className={`absolute -left-6 top-0.5 h-5 w-5 rounded-full border flex items-center justify-center bg-background shrink-0 ${
+                    className={`absolute -left-6 top-1 h-5 w-5 rounded-full border flex items-center justify-center bg-background shrink-0 ${
                       event.type === "alert"
                         ? "text-destructive border-destructive/40"
                         : event.type === "ticket"
@@ -135,15 +138,12 @@ export function FleetActivityFeed({
                     <Icon className="h-3 w-3" />
                   </div>
 
-                  <div className="flex-1 space-y-0.5 bg-muted/20 p-2.5 rounded-lg border">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 font-medium">
-                        <span className="text-foreground font-semibold">{event.title}</span>
-                        <Badge variant="outline" className="text-[10px] px-1.5 py-0">
-                          {event.siteName}
-                        </Badge>
-                      </div>
-                      <span className="font-mono text-[10px] text-muted-foreground shrink-0">
+                  <div className="flex-1 min-w-0 space-y-1.5 bg-muted/20 p-3 rounded-lg border overflow-hidden">
+                    <div className="flex items-start justify-between gap-2 min-w-0">
+                      <span className="text-foreground font-semibold leading-snug break-words min-w-0">
+                        {event.title}
+                      </span>
+                      <span className="font-mono text-[10px] text-muted-foreground shrink-0 whitespace-nowrap pt-0.5">
                         {new Date(event.timestampStr).toLocaleTimeString("en-IN", {
                           hour: "2-digit",
                           minute: "2-digit",
@@ -151,7 +151,18 @@ export function FleetActivityFeed({
                       </span>
                     </div>
 
-                    <p className="text-muted-foreground text-xs leading-relaxed">{event.description}</p>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge
+                        variant="outline"
+                        className="text-[10px] font-medium px-2 py-0.5 rounded-md whitespace-nowrap max-w-full truncate bg-background"
+                      >
+                        {event.siteName}
+                      </Badge>
+                    </div>
+
+                    <p className="text-muted-foreground text-xs leading-relaxed break-words">
+                      {event.description}
+                    </p>
                   </div>
                 </div>
               );

@@ -840,7 +840,7 @@ export default async function DashboardPage() {
 
       {/* 6. Recent Operational Activity Feed & Site Grid Matrix */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="lg:col-span-1">
+        <div className="lg:col-span-1 min-w-0">
           <FleetActivityFeed
             alerts={alerts}
             tickets={tickets}
@@ -849,7 +849,7 @@ export default async function DashboardPage() {
           />
         </div>
 
-        <div className="lg:col-span-2">
+        <div className="lg:col-span-2 min-w-0">
           <FleetSiteMatrix sites={enrichedMatrixSites} inverters={inverters} latestTimestampMap={latestTimestampMap} />
         </div>
       </div>
