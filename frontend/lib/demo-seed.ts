@@ -141,6 +141,13 @@ const DEMO_INVERTERS = [
 const DEMO_TEAM_ID = "d3000000-0000-4000-a000-000000000001";
 const DEMO_TEAM_2_ID = "d3000000-0000-4000-a000-000000000002";
 
+const DEMO_PHOTOS = {
+  safety: "/demo/safety-ppe.jpg",
+  before: "/demo/before-soiled.jpg",
+  after: "/demo/after-clean.jpg",
+  damage: "/demo/damage-evidence.jpg",
+};
+
 export async function ensureAndResetDemoData(serviceClient: SupabaseClient<any, "public", any>) {
   // 1. Upsert Demo Organization
   await serviceClient.from("organizations").upsert(
@@ -152,7 +159,7 @@ export async function ensureAndResetDemoData(serviceClient: SupabaseClient<any, 
     { onConflict: "id" }
   );
 
-  // 2. Ensure all 4 Demo Auth Users & Profiles exist
+  // 2. Ensure all Demo Auth Users & Profiles exist
   const { data: existingUsersData } = await serviceClient.auth.admin.listUsers({ perPage: 1000 });
   const existingUsers = existingUsersData?.users ?? [];
   const userIds: Record<string, string> = {};
@@ -199,7 +206,7 @@ export async function ensureAndResetDemoData(serviceClient: SupabaseClient<any, 
   const today = new Date();
   const todayStr = today.toISOString().slice(0, 10);
   const sixMonthsAgo = new Date(today.getFullYear(), today.getMonth() - 5, 1).toISOString().slice(0, 10);
-  const lastCleanedStr = new Date(today.getTime() - 10 * 86400_000).toISOString().slice(0, 10);
+  const lastCleanedStr = new Date(today.getTime() - 4 * 86400_000).toISOString().slice(0, 10);
   const nextCleanStr = new Date(today.getTime() + 5 * 86400_000).toISOString().slice(0, 10);
 
   // 3. Upsert Demo Sites
@@ -287,7 +294,19 @@ export async function ensureAndResetDemoData(serviceClient: SupabaseClient<any, 
   const demoSiteIds = DEMO_SITES.map((s) => s.id);
   const demoInvIds = DEMO_INVERTERS.map((i) => i.id);
 
+  const { data: existingStrings } = await serviceClient
+    .from("strings")
+    .select("id")
+    .in("inverter_id", demoInvIds);
+  const existingStringIds = (existingStrings ?? []).map((s: any) => s.id);
+
+  if (existingStringIds.length > 0) {
+    await serviceClient.from("string_telemetry").delete().in("string_id", existingStringIds);
+  }
+
   await Promise.all([
+    serviceClient.from("strings").delete().in("inverter_id", demoInvIds),
+    serviceClient.from("telemetry").delete().in("inverter_id", demoInvIds),
     serviceClient.from("cleaning_logs").delete().in("site_id", demoSiteIds),
     serviceClient.from("cleaning_visits").delete().in("site_id", demoSiteIds),
     serviceClient.from("cleaning_plans").delete().eq("org_id", DEMO_ORG_ID),
@@ -296,67 +315,217 @@ export async function ensureAndResetDemoData(serviceClient: SupabaseClient<any, 
     serviceClient.from("alerts").delete().in("site_id", demoSiteIds),
   ]);
 
-  // 7. Seed Telemetry if missing for the last 45 days (so charts & reports look rich immediately)
-  const { count: existingTelCount } = await serviceClient
-    .from("telemetry")
-    .select("*", { count: "exact", head: true })
-    .in("inverter_id", demoInvIds);
+  // 7. Seed 60 Days of Realistic Site/Inverter Telemetry + Intraday Points for Today
+  const telRows: any[] = [];
+  const cumulativeByInv = new Map<string, number>();
 
-  if (!existingTelCount || existingTelCount < 50) {
-    await serviceClient.from("telemetry").delete().in("inverter_id", demoInvIds);
-    const telRows: any[] = [];
-    for (let dayOffset = 45; dayOffset >= 0; dayOffset--) {
-      const d = new Date(today.getTime() - dayOffset * 86400_000);
-      const ymd = d.toISOString().slice(0, 10);
-      for (const inv of DEMO_INVERTERS) {
-        const cap = inv.capacity_kw;
-        const factor = inv.id === DEMO_INVERTERS[3].id && dayOffset <= 1 ? 0.55 : 0.92 + ((dayOffset % 5) * 0.02);
-        const dailyKwh = Number((cap * 4.3 * factor).toFixed(1));
+  for (let dayOffset = 60; dayOffset >= 0; dayOffset--) {
+    const d = new Date(today.getTime() - dayOffset * 86400_000);
+    const ymd = d.toISOString().slice(0, 10);
+
+    for (const inv of DEMO_INVERTERS) {
+      const cap = inv.capacity_kw;
+      // Introduce realistic dip on Wing B Inv B2 over last 3 days (string fault)
+      const isFaultInv = inv.id === DEMO_INVERTERS[3].id && dayOffset <= 3;
+      const isSoiledInv = inv.id === DEMO_INVERTERS[5].id && dayOffset <= 5;
+      const baseFactor = isFaultInv ? 0.58 : isSoiledInv ? 0.84 : 0.94 + ((dayOffset % 5) * 0.015);
+      const dailyGen = Number((cap * 4.35 * baseFactor).toFixed(2));
+      const prevCum = cumulativeByInv.get(inv.id) || 12000;
+      const nextCum = Number((prevCum + dailyGen).toFixed(2));
+      cumulativeByInv.set(inv.id, nextCum);
+
+      if (dayOffset === 0) {
+        // Seed intraday solar curve for today (08:00 to 15:00 IST -> 02:30 to 09:30 UTC)
+        const curve = [
+          { utcHour: "02:30:00", powerFrac: 0.24, energyFrac: 0.12, temp: 33.4 },
+          { utcHour: "04:00:00", powerFrac: 0.55, energyFrac: 0.34, temp: 38.2 },
+          { utcHour: "05:30:00", powerFrac: 0.78, energyFrac: 0.62, temp: 42.8 },
+          { utcHour: "07:00:00", powerFrac: 0.84, energyFrac: 0.86, temp: isFaultInv ? 58.4 : 44.1 },
+          { utcHour: "08:30:00", powerFrac: 0.68, energyFrac: 1.0, temp: isFaultInv ? 56.9 : 41.6 },
+        ];
+        for (const pt of curve) {
+          const ac = Number((cap * pt.powerFrac * baseFactor).toFixed(3));
+          const dc = Number((ac / 0.974).toFixed(3));
+          const curDaily = Number((dailyGen * pt.energyFrac).toFixed(2));
+          telRows.push({
+            inverter_id: inv.id,
+            timestamp: `${ymd}T${pt.utcHour}.000Z`,
+            ac_power_kw: ac,
+            dc_power_kw: dc,
+            energy_kwh: curDaily,
+            efficiency_pct: isFaultInv ? 93.4 : 97.4,
+            temperature_c: pt.temp,
+            daily_generation_kwh: curDaily,
+            total_generation_kwh: Number((prevCum + curDaily).toFixed(2)),
+            specific_yield: Number((curDaily / cap).toFixed(2)),
+            online_status: true,
+            last_update: `${ymd}T${pt.utcHour}.000Z`,
+          });
+        }
+      } else {
+        const ac = Number((cap * 0.74 * baseFactor).toFixed(3));
+        const dc = Number((ac / 0.975).toFixed(3));
         telRows.push({
           inverter_id: inv.id,
           timestamp: `${ymd}T07:30:00.000Z`,
-          ac_power_kw: Number((cap * 0.72 * factor).toFixed(2)),
-          dc_power_kw: Number((cap * 0.75 * factor).toFixed(2)),
-          daily_energy_kwh: dailyKwh,
-          total_energy_kwh: Number((dailyKwh * (46 - dayOffset)).toFixed(1)),
-          inverter_temp_c: 41.5,
-          efficiency_pct: 97.6,
+          ac_power_kw: ac,
+          dc_power_kw: dc,
+          energy_kwh: dailyGen,
+          efficiency_pct: isFaultInv ? 93.8 : 97.5,
+          temperature_c: isFaultInv ? 55.2 : 42.1,
+          daily_generation_kwh: dailyGen,
+          total_generation_kwh: nextCum,
+          specific_yield: Number((dailyGen / cap).toFixed(2)),
+          online_status: true,
+          last_update: `${ymd}T07:30:00.000Z`,
         });
       }
     }
-    for (let i = 0; i < telRows.length; i += 100) {
-      await serviceClient.from("telemetry").insert(telRows.slice(i, i + 100));
+  }
+
+  for (let i = 0; i < telRows.length; i += 100) {
+    const { error: telErr } = await serviceClient.from("telemetry").insert(telRows.slice(i, i + 100));
+    if (telErr) throw new Error(`Demo telemetry insert failed: ${telErr.message}`);
+  }
+
+  // 7b. Seed Strings & String Telemetry (Powers Technical Intelligence /diagnostics)
+  const stringInserts: any[] = [];
+  for (const inv of DEMO_INVERTERS) {
+    const perStrCap = Number((inv.capacity_kw / inv.string_count).toFixed(2));
+    for (let sIdx = 1; sIdx <= inv.string_count; sIdx++) {
+      let strStatus: "ok" | "underperforming" | "fault" = "ok";
+      if (inv.id === DEMO_INVERTERS[3].id && sIdx === 3) strStatus = "fault";
+      if (inv.id === DEMO_INVERTERS[5].id && sIdx === 6) strStatus = "underperforming";
+      if (inv.id === DEMO_INVERTERS[1].id && sIdx === 2) strStatus = "underperforming";
+
+      stringInserts.push({
+        inverter_id: inv.id,
+        string_index: sIdx,
+        modules_count: 18,
+        capacity_kw: perStrCap,
+        status: strStatus,
+      });
     }
   }
 
-  // 8. Seed Sample Alert + Ticket (for Senior Tech & Admin)
-  const { data: alertRow } = await serviceClient
+  const { data: createdStrings, error: strErr } = await serviceClient
+    .from("strings")
+    .insert(stringInserts)
+    .select("id, inverter_id, string_index, capacity_kw, status");
+  if (strErr) throw new Error(`Demo strings insert failed: ${strErr.message}`);
+
+  const strTelRows: any[] = [];
+  for (let dayOffset = 6; dayOffset >= 0; dayOffset--) {
+    const d = new Date(today.getTime() - dayOffset * 86400_000);
+    const ymd = d.toISOString().slice(0, 10);
+    for (const s of createdStrings ?? []) {
+      const isFault = s.status === "fault";
+      const isUnder = s.status === "underperforming";
+      const baseV = 625 + (s.string_index % 3) * 4;
+      const baseA = isFault ? 2.9 : isUnder ? 7.6 : 11.8 + (dayOffset % 2) * 0.2;
+      const v = isFault ? 578 : baseV;
+      const kw = Number(((v * baseA) / 1000).toFixed(3));
+      strTelRows.push({
+        string_id: s.id,
+        timestamp: `${ymd}T07:00:00.000Z`,
+        voltage_v: v,
+        current_a: Number(baseA.toFixed(2)),
+        power_kw: kw,
+        status: s.status,
+      });
+    }
+  }
+
+  for (let i = 0; i < strTelRows.length; i += 100) {
+    const { error: stErr } = await serviceClient.from("string_telemetry").insert(strTelRows.slice(i, i + 100));
+    if (stErr) throw new Error(`Demo string_telemetry insert failed: ${stErr.message}`);
+  }
+
+  // 8. Seed Sample Alerts & Issues (for Technical Intelligence, Senior Tech Queue & Admin)
+  const { data: insertedAlerts, error: alertErr } = await serviceClient
     .from("alerts")
-    .insert({
+    .insert([
+      {
+        org_id: DEMO_ORG_ID,
+        site_id: DEMO_SITES[1].id,
+        inverter_id: DEMO_INVERTERS[3].id,
+        code: "STRING_CURRENT_IMBALANCE",
+        severity: "critical",
+        title: "String 3 Current Drop — Wing B Inv B2 (-75%)",
+        description: "DC String 3 current fell to 2.9A vs sibling average 11.8A during peak irradiance. Suspected blown DC fuse or MC4 open circuit.",
+        status: "open",
+        triggered_at: new Date(today.getTime() - 3 * 3600_000).toISOString(),
+      },
+      {
+        org_id: DEMO_ORG_ID,
+        site_id: DEMO_SITES[1].id,
+        inverter_id: DEMO_INVERTERS[3].id,
+        code: "INVERTER_OVER_TEMP",
+        severity: "high",
+        title: "Elevated Heatsink Temperature (58.4°C) — Wing B Inv B2",
+        description: "Inverter heatsink temperature exceeded 55°C threshold; check intake fan and airflow clearance.",
+        status: "acknowledged",
+        triggered_at: new Date(today.getTime() - 5 * 3600_000).toISOString(),
+      },
+      {
+        org_id: DEMO_ORG_ID,
+        site_id: DEMO_SITES[2].id,
+        inverter_id: DEMO_INVERTERS[5].id,
+        code: "STRING_SOILING_LOSS",
+        severity: "medium",
+        title: "String 6 Underperformance (-35%) — GreenTech Inv G2",
+        description: "Persistent 35% current drop on String 6 consistent with localized soiling or shading.",
+        status: "open",
+        triggered_at: new Date(today.getTime() - 18 * 3600_000).toISOString(),
+      },
+    ])
+    .select("id, code");
+  if (alertErr) throw new Error(`Demo alerts insert failed: ${alertErr.message}`);
+
+  const alertByCode = new Map((insertedAlerts ?? []).map((a: any) => [a.code, a.id]));
+
+  const { error: tktErr } = await serviceClient.from("tickets").insert([
+    {
+      org_id: DEMO_ORG_ID,
       site_id: DEMO_SITES[1].id,
-      inverter_id: DEMO_INVERTERS[3].id,
-      severity: "high",
-      category: "string_fault",
-      title: "String Current Imbalance Detected (Wing B • Inv B2)",
-      description: "DC string 3 current dropped 38% below sibling strings during peak irradiance.",
+      alert_id: alertByCode.get("STRING_CURRENT_IMBALANCE") ?? null,
+      title: "Inspect Wing B Inv B2 — String 3 Open-Circuit Fault",
+      description: "Technical Intelligence flagged 75% current drop on String 3 (2.9A vs 11.8A). Check DC fuse, MC4 connectors, and perform IV-curve check.",
       status: "open",
-      triggered_at: new Date(today.getTime() - 3 * 3600_000).toISOString(),
-    })
-    .select("id")
-    .single();
+      priority: "p1",
+      assignee_id: userIds.senior_technician,
+      created_by: userIds.epc_admin,
+      troubleshooting_stage: "physical_inspection_required",
+    },
+    {
+      org_id: DEMO_ORG_ID,
+      site_id: DEMO_SITES[2].id,
+      alert_id: alertByCode.get("STRING_SOILING_LOSS") ?? null,
+      title: "Diagnose String 6 Shading / Soiling on GreenTech Inv G2",
+      description: "String 6 running 35% below sibling strings for 5 consecutive days. Review thermal & cleaning schedule.",
+      status: "in_progress",
+      priority: "p2",
+      assignee_id: userIds.senior_technician,
+      created_by: userIds.epc_admin,
+      troubleshooting_stage: "diagnosing",
+    },
+    {
+      org_id: DEMO_ORG_ID,
+      site_id: DEMO_SITES[0].id,
+      alert_id: null,
+      title: "Grid Over-Voltage Trip Recovery — Wing A Inv A1",
+      description: "Transient grid voltage spike cleared automatically; telemetry verified back to normal baseline.",
+      status: "resolved",
+      priority: "p3",
+      assignee_id: userIds.senior_technician,
+      created_by: userIds.epc_admin,
+      resolved_at: new Date(today.getTime() - 5 * 86400_000).toISOString(),
+      troubleshooting_stage: "resolved",
+    },
+  ]);
+  if (tktErr) throw new Error(`Demo tickets insert failed: ${tktErr.message}`);
 
-  await serviceClient.from("tickets").insert({
-    site_id: DEMO_SITES[1].id,
-    alert_id: alertRow?.id ?? null,
-    title: "Inspect Wing B Inv B2 — String 3 Underperformance",
-    description: "Remote diagnostics flagged 38% DC current drop on String 3. Physical inspection & thermal check requested.",
-    status: "open",
-    priority: "p2",
-    troubleshooting_stage: "physical_inspection_required",
-    assigned_to: userIds.senior_technician,
-  });
-
-  // 9. Populate Monthly Cleaning Scheduler (Plan, Assignments, Visits, Work Orders & Completed Logs)
+  // 9. Populate Full-Month Cleaning Scheduler Across the Entire Month + Sample Evidence Photos
   const currentPeriod = todayStr.slice(0, 7);
   const yearNum = today.getFullYear();
   const monthNum = today.getMonth() + 1;
@@ -366,44 +535,69 @@ export async function ensureAndResetDemoData(serviceClient: SupabaseClient<any, 
     return `${currentPeriod}-${String(clamped).padStart(2, "0")}`;
   };
 
-  // Seed completed cleaning logs from earlier in the month
-  const completedLogDate1 = dateInMonth(Math.max(1, today.getDate() - 6));
-  const completedLogDate2 = dateInMonth(Math.max(1, today.getDate() - 4));
+  // Seed 3 Completed Cleaning Logs with Sample Evidence Photos (Safety, Before, After, Damage)
+  const completedDateA = dateInMonth(2);
+  const completedDateB = dateInMonth(4);
+  const completedDateG = dateInMonth(6);
 
-  const { data: insertedLogs } = await serviceClient
+  const { data: insertedLogs, error: logErr } = await serviceClient
     .from("cleaning_logs")
     .insert([
       {
+        site_id: DEMO_SITES[0].id,
+        performed_by: userIds.technician,
+        performed_at: `${completedDateA}T09:45:00+05:30`,
+        next_due_on: dateInMonth(17),
+        remarks: "Completed full 50 kWp rooftop wash on Wing A. All glass surfaces spotless and generation recovered.",
+        safety_photo_url: DEMO_PHOTOS.safety,
+        before_photo_url: DEMO_PHOTOS.before,
+        after_photo_url: DEMO_PHOTOS.after,
+        latitude: 19.21831,
+        longitude: 72.97812,
+        gps_accuracy: 5.4,
+        geo_tagged_at: `${completedDateA}T09:45:00+05:30`,
+        damage_observed: false,
+      },
+      {
         site_id: DEMO_SITES[1].id,
         performed_by: userIds.technician,
-        performed_at: `${completedLogDate1}T10:15:00+05:30`,
-        next_due_on: dateInMonth(Math.min(daysInCurrMonth, today.getDate() + 9)),
-        remarks: "Completed full array wash on Wing B; checked MC4 connectors.",
+        performed_at: `${completedDateB}T10:20:00+05:30`,
+        next_due_on: dateInMonth(19),
+        remarks: "Completed array wash on Wing B; flagged minor glass micro-crack & loose MC4 clip near Row 3.",
+        safety_photo_url: DEMO_PHOTOS.safety,
+        before_photo_url: DEMO_PHOTOS.before,
+        after_photo_url: DEMO_PHOTOS.after,
+        damage_observed: true,
+        damage_type: "Micro-crack / Loose MC4 Clip",
+        damage_photo_url: DEMO_PHOTOS.damage,
         latitude: 19.21892,
         longitude: 72.97864,
         gps_accuracy: 6.2,
-        geo_tagged_at: `${completedLogDate1}T10:15:00+05:30`,
-        damage_observed: false,
+        geo_tagged_at: `${completedDateB}T10:20:00+05:30`,
       },
       {
         site_id: DEMO_SITES[2].id,
         performed_by: userIds.technician_2,
-        performed_at: `${completedLogDate2}T11:30:00+05:30`,
-        next_due_on: dateInMonth(Math.min(daysInCurrMonth, today.getDate() + 11)),
-        remarks: "Completed full array wash at GreenTech Logistics Park and checked junction box seals.",
+        performed_at: `${completedDateG}T11:30:00+05:30`,
+        next_due_on: dateInMonth(21),
+        remarks: "Completed 100 kWp wash at GreenTech Logistics Park; verified water drainage and junction box seals.",
+        safety_photo_url: DEMO_PHOTOS.safety,
+        before_photo_url: DEMO_PHOTOS.before,
+        after_photo_url: DEMO_PHOTOS.after,
         latitude: 19.29672,
         longitude: 73.06314,
         gps_accuracy: 8.5,
-        geo_tagged_at: `${completedLogDate2}T11:30:00+05:30`,
+        geo_tagged_at: `${completedDateG}T11:30:00+05:30`,
         damage_observed: false,
       },
     ])
     .select("id, site_id");
+  if (logErr) throw new Error(`Demo cleaning_logs insert failed: ${logErr.message}`);
 
   const logBySite = new Map((insertedLogs ?? []).map((l: any) => [l.site_id, l.id]));
 
   // Create published Monthly Cleaning Plan for the current month
-  const { data: planRow } = await serviceClient
+  const { data: planRow, error: planErr } = await serviceClient
     .from("cleaning_plans")
     .insert({
       org_id: DEMO_ORG_ID,
@@ -412,7 +606,7 @@ export async function ensureAndResetDemoData(serviceClient: SupabaseClient<any, 
       status: "published",
       planning_capacity_mins: 480,
       scheduling_tolerance_days: 2,
-      notes: "Auto-generated Demo Monthly Cleaning Plan across Alpha & Beta Crews.",
+      notes: "Full-month Demo Cleaning Plan across Alpha & Beta Crews (12 scheduled visits).",
       created_by: userIds.epc_admin,
       approved_by: userIds.epc_admin,
       approved_at: new Date().toISOString(),
@@ -420,151 +614,103 @@ export async function ensureAndResetDemoData(serviceClient: SupabaseClient<any, 
     })
     .select("id")
     .single();
+  if (planErr) throw new Error(`Demo cleaning_plans insert failed: ${planErr.message}`);
 
-  const cycle2DayA = dateInMonth(Math.min(daysInCurrMonth, today.getDate() + 14));
-  const cycle2DayB = dateInMonth(Math.min(daysInCurrMonth, today.getDate() + 9));
-  const cycle2DayG = dateInMonth(Math.min(daysInCurrMonth, today.getDate() + 11));
-  const upcomingDayB = dateInMonth(Math.min(daysInCurrMonth, today.getDate() + 2));
+  // Spread 12 plan assignments across the entire month (Week 1, Week 2, Week 3, Week 4)
+  const monthlyAssignments = [
+    // Week 1 (Completed)
+    { siteIdx: 0, teamId: DEMO_TEAM_ID, day: 2, seq: 1, mins: 90, note: "Cycle 1 — Horizon Wing A (Completed)" },
+    { siteIdx: 1, teamId: DEMO_TEAM_ID, day: 4, seq: 1, mins: 90, note: "Cycle 1 — Horizon Wing B (Completed)" },
+    { siteIdx: 2, teamId: DEMO_TEAM_2_ID, day: 6, seq: 1, mins: 120, note: "Cycle 1 — GreenTech Park (Completed)" },
+    // Week 2 (Active / Today & Upcoming)
+    { siteIdx: 0, teamId: DEMO_TEAM_ID, day: today.getDate(), seq: 1, mins: 90, note: "Mid-month wash — Horizon Wing A (Today)" },
+    { siteIdx: 2, teamId: DEMO_TEAM_2_ID, day: Math.min(daysInCurrMonth, today.getDate() + 1), seq: 1, mins: 120, note: "Dust spot-clean — GreenTech Park" },
+    { siteIdx: 1, teamId: DEMO_TEAM_ID, day: Math.min(daysInCurrMonth, today.getDate() + 3), seq: 1, mins: 90, note: "Post-fault panel inspection & wash — Wing B" },
+    // Week 3 (Cycle 2)
+    { siteIdx: 0, teamId: DEMO_TEAM_ID, day: 17, seq: 1, mins: 90, note: "Cycle 2 — Horizon Wing A (15-day rule)" },
+    { siteIdx: 1, teamId: DEMO_TEAM_ID, day: 19, seq: 1, mins: 90, note: "Cycle 2 — Horizon Wing B (15-day rule)" },
+    { siteIdx: 2, teamId: DEMO_TEAM_2_ID, day: 21, seq: 1, mins: 120, note: "Cycle 2 — GreenTech Park (15-day rule)" },
+    // Week 4 (End-of-Month Preventive Pass)
+    { siteIdx: 0, teamId: DEMO_TEAM_ID, day: 25, seq: 1, mins: 90, note: "End-of-month QA wash — Horizon Wing A" },
+    { siteIdx: 1, teamId: DEMO_TEAM_ID, day: 27, seq: 1, mins: 90, note: "End-of-month QA wash — Horizon Wing B" },
+    { siteIdx: 2, teamId: DEMO_TEAM_2_ID, day: 29, seq: 1, mins: 120, note: "End-of-month QA wash — GreenTech Park" },
+  ];
 
   if (planRow?.id) {
-    await serviceClient.from("cleaning_plan_assignments").insert([
-      {
+    const { error: assignErr } = await serviceClient.from("cleaning_plan_assignments").insert(
+      monthlyAssignments.map((a) => ({
         plan_id: planRow.id,
-        site_id: DEMO_SITES[0].id,
-        team_id: DEMO_TEAM_ID,
-        target_date: todayStr,
-        scheduled_date: todayStr,
-        sequence_order: 1,
-        estimated_cleaning_mins: 90,
+        site_id: DEMO_SITES[a.siteIdx].id,
+        team_id: a.teamId,
+        target_date: dateInMonth(a.day),
+        scheduled_date: dateInMonth(a.day),
+        sequence_order: a.seq,
+        estimated_cleaning_mins: a.mins,
         constraint_state: "valid",
-        scheduler_rationale: "Due today on 15-day preventive cycle (Demo Alpha Crew).",
-      },
-      {
-        plan_id: planRow.id,
-        site_id: DEMO_SITES[1].id,
-        team_id: DEMO_TEAM_ID,
-        target_date: upcomingDayB,
-        scheduled_date: upcomingDayB,
-        sequence_order: 2,
-        estimated_cleaning_mins: 90,
-        constraint_state: "valid",
-        scheduler_rationale: "Scheduled follow-up cleaning for Wing B.",
-      },
-      {
-        plan_id: planRow.id,
-        site_id: DEMO_SITES[2].id,
-        team_id: DEMO_TEAM_2_ID,
-        target_date: todayStr,
-        scheduled_date: todayStr,
-        sequence_order: 1,
-        estimated_cleaning_mins: 120,
-        constraint_state: "valid",
-        scheduler_rationale: "Assigned to Demo Beta Crew (Bhiwandi cluster).",
-      },
-    ]);
+        scheduler_rationale: a.note,
+      }))
+    );
+    if (assignErr) throw new Error(`Demo plan_assignments insert failed: ${assignErr.message}`);
   }
 
-  await serviceClient.from("cleaning_visits").insert([
-    {
-      org_id: DEMO_ORG_ID,
-      site_id: DEMO_SITES[0].id,
-      cycle_period: currentPeriod,
-      visit_sequence_in_month: 1,
-      target_due_date: todayStr,
-      scheduled_date: todayStr,
-      status: "published",
-      assigned_team_id: DEMO_TEAM_ID,
-      assigned_technician_id: userIds.technician,
-      planner_rationale: "Scheduled 15-day preventive cleaning cycle (Demo Alpha Crew).",
-    },
-    {
-      org_id: DEMO_ORG_ID,
-      site_id: DEMO_SITES[0].id,
-      cycle_period: currentPeriod,
-      visit_sequence_in_month: 2,
-      target_due_date: cycle2DayA,
-      scheduled_date: cycle2DayA,
-      status: "published",
-      assigned_team_id: DEMO_TEAM_ID,
-      assigned_technician_id: userIds.technician,
-      planner_rationale: "Second cycle in month (15-day rule).",
-    },
-    {
-      org_id: DEMO_ORG_ID,
-      site_id: DEMO_SITES[1].id,
-      cycle_period: currentPeriod,
-      visit_sequence_in_month: 1,
-      target_due_date: completedLogDate1,
-      scheduled_date: completedLogDate1,
-      status: "completed",
-      assigned_team_id: DEMO_TEAM_ID,
-      assigned_technician_id: userIds.technician,
-      execution_log_id: logBySite.get(DEMO_SITES[1].id) ?? null,
-      completed_at: `${completedLogDate1}T10:15:00+05:30`,
-      planner_rationale: "Cycle 1 completed by Demo Alpha Crew.",
-    },
-    {
-      org_id: DEMO_ORG_ID,
-      site_id: DEMO_SITES[1].id,
-      cycle_period: currentPeriod,
-      visit_sequence_in_month: 2,
-      target_due_date: cycle2DayB,
-      scheduled_date: cycle2DayB,
-      status: "published",
-      assigned_team_id: DEMO_TEAM_ID,
-      assigned_technician_id: userIds.technician,
-      planner_rationale: "Cycle 2 upcoming (15-day interval).",
-    },
-    {
-      org_id: DEMO_ORG_ID,
-      site_id: DEMO_SITES[2].id,
-      cycle_period: currentPeriod,
-      visit_sequence_in_month: 1,
-      target_due_date: completedLogDate2,
-      scheduled_date: completedLogDate2,
-      status: "completed",
-      assigned_team_id: DEMO_TEAM_2_ID,
-      assigned_technician_id: userIds.technician_2,
-      execution_log_id: logBySite.get(DEMO_SITES[2].id) ?? null,
-      completed_at: `${completedLogDate2}T11:30:00+05:30`,
-      planner_rationale: "Cycle 1 completed by Demo Beta Crew.",
-    },
-    {
-      org_id: DEMO_ORG_ID,
-      site_id: DEMO_SITES[2].id,
-      cycle_period: currentPeriod,
-      visit_sequence_in_month: 2,
-      target_due_date: cycle2DayG,
-      scheduled_date: cycle2DayG,
-      status: "published",
-      assigned_team_id: DEMO_TEAM_2_ID,
-      assigned_technician_id: userIds.technician_2,
-      planner_rationale: "Cycle 2 upcoming (Demo Beta Crew).",
-    },
-  ]);
+  // Canonical Cleaning Visits (4 per site = 12 visits across the entire month)
+  const visitSeqCounter = new Map<number, number>();
+  const visitInserts = monthlyAssignments.map((a) => {
+    const nextSeq = (visitSeqCounter.get(a.siteIdx) || 0) + 1;
+    visitSeqCounter.set(a.siteIdx, nextSeq);
+    const schedDate = dateInMonth(a.day);
+    const isCompleted = nextSeq === 1;
+    const assignedTech = a.teamId === DEMO_TEAM_ID ? userIds.technician : userIds.technician_2;
 
-  await serviceClient.from("work_orders").insert([
+    return {
+      org_id: DEMO_ORG_ID,
+      site_id: DEMO_SITES[a.siteIdx].id,
+      cycle_period: currentPeriod,
+      visit_sequence_in_month: nextSeq,
+      target_due_date: schedDate,
+      scheduled_date: schedDate,
+      status: isCompleted ? "completed" : "published",
+      assigned_team_id: a.teamId,
+      assigned_technician_id: assignedTech,
+      execution_log_id: isCompleted ? (logBySite.get(DEMO_SITES[a.siteIdx].id) ?? null) : null,
+      completed_at: isCompleted ? `${schedDate}T10:30:00+05:30` : null,
+      planner_rationale: a.note,
+    };
+  });
+
+  const { error: visErr } = await serviceClient.from("cleaning_visits").insert(visitInserts);
+  if (visErr) throw new Error(`Demo cleaning_visits insert failed: ${visErr.message}`);
+
+  // Active Work Orders for Today & Upcoming (for Technician Route & Service Requests)
+  const { error: woErr } = await serviceClient.from("work_orders").insert([
     {
       org_id: DEMO_ORG_ID,
       site_id: DEMO_SITES[0].id,
+      technician_id: userIds.technician,
+      team_id: DEMO_TEAM_ID,
+      created_by: userIds.epc_admin,
+      title: "Preventive Panel Cleaning — Horizon Towers Wing A",
+      description: "Scheduled 15-day preventive panel wash for Horizon Towers — Wing A (50 kWp).",
       type: "cleaning",
       status: "scheduled",
       scheduled_date: todayStr,
-      assigned_to: userIds.technician,
-      assigned_team_id: DEMO_TEAM_ID,
-      notes: "Demo preventive panel cleaning for Horizon Towers — Wing A.",
+      estimated_duration_mins: 90,
     },
     {
       org_id: DEMO_ORG_ID,
       site_id: DEMO_SITES[2].id,
+      technician_id: userIds.technician_2,
+      team_id: DEMO_TEAM_2_ID,
+      created_by: userIds.epc_admin,
+      title: "Preventive Panel Cleaning — GreenTech Logistics Park",
+      description: "Scheduled preventive panel wash for GreenTech Logistics Park (100 kWp).",
       type: "cleaning",
       status: "scheduled",
-      scheduled_date: upcomingDayB,
-      assigned_to: userIds.technician_2,
-      assigned_team_id: DEMO_TEAM_2_ID,
-      notes: "Demo preventive panel cleaning for GreenTech Logistics Park.",
+      scheduled_date: dateInMonth(Math.min(daysInCurrMonth, today.getDate() + 1)),
+      estimated_duration_mins: 120,
     },
   ]);
+  if (woErr) throw new Error(`Demo work_orders insert failed: ${woErr.message}`);
 
   return { userIds };
 }
