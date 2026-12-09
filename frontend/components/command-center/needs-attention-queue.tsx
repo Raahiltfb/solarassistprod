@@ -79,6 +79,8 @@ export interface DashboardCleaningIssue {
   siteId: string;
   siteName: string;
   daysOverdue: number;
+  missedCleanings?: number;
+  cycleDays?: number;
   dueDate: string;
   lastCleanedOn: string | null;
   reason: string;
@@ -341,22 +343,29 @@ export function NeedsAttentionQueue({
     // =========================================================
     // PILLAR 1: CLEANINGS (Overdue Sites)
     // =========================================================
-    ...cleaningIssues.map((ci) => ({
-      id: `cleaning-${ci.siteId}`,
-      category: "cleanings" as QueueCategory,
-      type: "overdue_cleaning" as const,
-      siteName: ci.siteName,
-      siteId: ci.siteId,
-      title: `Cleaning Overdue by ${ci.daysOverdue} ${ci.daysOverdue === 1 ? "day" : "days"}`,
-      subtitle: `Due ${ci.dueDate} · ${ci.lastCleanedOn ? `Last cleaned ${ci.lastCleanedOn}` : ci.reason}`,
-      actionExplanation: `Schedule a technician visit in Cleaning Planner or log the completed cleaning if already done on site.`,
-      severity: ci.daysOverdue >= 7 ? ("high" as const) : ("medium" as const),
-      timestamp: ci.dueDate,
-      actionUrl: "/cleaning",
-      actionLabel: "Open Cleaning",
-      badgeText: `${ci.daysOverdue}D OVERDUE`,
-      badgeVariant: ci.daysOverdue >= 7 ? ("destructive" as const) : ("warning" as const),
-    })),
+    ...cleaningIssues.map((ci) => {
+      const missed = ci.missedCleanings ?? 0;
+      return {
+        id: `cleaning-${ci.siteId}`,
+        category: "cleanings" as QueueCategory,
+        type: "overdue_cleaning" as const,
+        siteName: ci.siteName,
+        siteId: ci.siteId,
+        title: `Cleaning Overdue by ${ci.daysOverdue} ${ci.daysOverdue === 1 ? "day" : "days"}${
+          missed > 0 ? ` (${missed} ${missed === 1 ? "cleaning" : "cleanings"} missed)` : ""
+        }`,
+        subtitle: `Due ${ci.dueDate} · ${ci.lastCleanedOn ? `Last cleaned ${ci.lastCleanedOn}` : ci.reason}${
+          ci.cycleDays ? ` · ${ci.cycleDays}d cycle` : ""
+        }`,
+        actionExplanation: `Schedule a technician visit in Cleaning Planner or log the completed cleaning if already done on site.`,
+        severity: ci.daysOverdue >= 7 ? ("high" as const) : ("medium" as const),
+        timestamp: ci.dueDate,
+        actionUrl: "/cleaning",
+        actionLabel: "Open Cleaning",
+        badgeText: missed > 0 ? `${ci.daysOverdue}D OVERDUE · ${missed} MISSED` : `${ci.daysOverdue}D OVERDUE`,
+        badgeVariant: ci.daysOverdue >= 7 ? ("destructive" as const) : ("warning" as const),
+      };
+    }),
 
     // =========================================================
     // PILLAR 2: OFFLINE SITES (Full & Partial Outages)

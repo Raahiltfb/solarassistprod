@@ -22,7 +22,7 @@ import { BulkRuleDialog } from "@/components/cleaning/bulk-rule-dialog";
 import { SubNav } from "@/components/sub-nav";
 import { CleaningEvidenceLinks } from "@/components/cleaning-evidence-links";
 import { CleaningLogDialog } from "@/components/cleaning/cleaning-log-dialog";
-import { syncScheduledCleaning } from "@/lib/cleaning-schedule-sync";
+import { syncScheduledCleaning, computeSiteCleaningOverdue } from "@/lib/cleaning-schedule-sync";
 import {
   CleaningAttemptStatusBadge,
   CleaningLogCrewInfo,
@@ -45,6 +45,7 @@ export default function CleaningPage() {
   const [openLogDialog, setOpenLogDialog] = useState(false);
   const [openScheduleDialog, setOpenScheduleDialog] = useState(false);
   const [openWorkOrderDialog, setOpenWorkOrderDialog] = useState(false);
+  const [overdueOnlyFilter, setOverdueOnlyFilter] = useState(false);
 
   // Policy Dialogs
   const [bulkRuleOpen, setBulkRuleOpen] = useState(false);
@@ -406,6 +407,7 @@ export default function CleaningPage() {
                     <TableHead className="py-3 px-4">Last Cleaned</TableHead>
                     <TableHead className="py-3 px-4">Cycle Length</TableHead>
                     <TableHead className="py-3 px-4">Days Overdue</TableHead>
+                    <TableHead className="py-3 px-4">Cleanings Missed</TableHead>
                     <TableHead className="py-3 px-4">Target Due</TableHead>
                     <TableHead className="py-3 px-4">Scheduled Date</TableHead>
                     <TableHead className="py-3 px-4">Assigned Team</TableHead>
@@ -418,16 +420,13 @@ export default function CleaningPage() {
                   {canonicalVisits.map((cv: any) => {
                     const lastCleanedStr = cv.sites?.last_cleaned_on;
                     const cycleDays = cv.sites?.cleaning_cycle_days || 15;
-                    let daysOverdue = 0;
-                    const today = new Date();
-                    today.setHours(0, 0, 0, 0);
-
-                    if (cv.status !== "completed") {
-                      const targetMs = cv.target_due_date ? new Date(cv.target_due_date).getTime() : 0;
-                      if (targetMs && today.getTime() > targetMs) {
-                        daysOverdue = Math.floor((today.getTime() - targetMs) / 86400_000);
-                      }
-                    }
+                    const siteMetrics = computeSiteCleaningOverdue({
+                      last_cleaned_on: lastCleanedStr,
+                      next_cleaning_date: cv.target_due_date,
+                      cleaning_cycle_days: cycleDays,
+                    });
+                    const daysOverdue = cv.status === "completed" ? 0 : siteMetrics.daysOverdue;
+                    const missedCleanings = cv.status === "completed" ? 0 : siteMetrics.missedCleanings;
 
                     return (
                       <TableRow key={cv.id} className="hover:bg-muted/30">
@@ -452,6 +451,15 @@ export default function CleaningPage() {
                             </Badge>
                           ) : (
                             <span className="text-muted-foreground font-mono">0d</span>
+                          )}
+                        </TableCell>
+                        <TableCell className="py-3.5 px-4 font-mono">
+                          {missedCleanings > 0 ? (
+                            <span className="font-bold text-destructive">
+                              {missedCleanings} missed
+                            </span>
+                          ) : (
+                            <span className="text-muted-foreground">0</span>
                           )}
                         </TableCell>
                         <TableCell className="py-3.5 px-4 font-mono">{cv.target_due_date}</TableCell>
@@ -506,7 +514,7 @@ export default function CleaningPage() {
                   })}
                   {canonicalVisits.length === 0 && (
                     <TableRow>
-                      <TableCell colSpan={10} className="text-center py-10 text-muted-foreground">
+                      <TableCell colSpan={11} className="text-center py-10 text-muted-foreground">
                         No active cycle visits found. Open Monthly Planner to generate schedule.
                       </TableCell>
                     </TableRow>
@@ -519,6 +527,167 @@ export default function CleaningPage() {
 
         {/* Tab 1: Schedules & Service Requests */}
         <TabsContent value="schedules" className="space-y-6">
+          {/* Site Overdue & Missed Cleanings Quick Tracker */}
+          {(() => {
+            const siteComplianceRows = sites
+              .map((site) => {
+                const rule = rules.find((r) => r.site_id === site.id);
+                const metrics = computeSiteCleaningOverdue(site, {
+                  ruleIntervalDays: rule?.normal_interval_days,
+                });
+                return { site, rule, metrics };
+              })
+              .sort((a, b) => {
+                if (b.metrics.daysOverdue !== a.metrics.daysOverdue) {
+                  return b.metrics.daysOverdue - a.metrics.daysOverdue;
+                }
+                return a.site.name.localeCompare(b.site.name);
+              });
+
+            const overdueRows = siteComplianceRows.filter((r) => r.metrics.daysOverdue > 0);
+            const totalMissedCount = overdueRows.reduce((acc, r) => acc + r.metrics.missedCleanings, 0);
+            const visibleRows = overdueOnlyFilter ? overdueRows : siteComplianceRows;
+
+            return (
+              <Card className="border shadow-sm overflow-hidden">
+                <CardHeader className="p-6 pb-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <CardTitle className="text-lg font-bold">
+                        Site Cleaning Overdue &amp; Missed Cycle Tracker
+                      </CardTitle>
+                      <CardDescription className="text-sm mt-1">
+                        Live cycle compliance across all sites showing due dates, days overdue, and total cleanings missed.
+                      </CardDescription>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge
+                        variant={overdueRows.length > 0 ? "destructive" : "success"}
+                        className="text-xs font-mono px-2.5 py-1"
+                      >
+                        {overdueRows.length} Overdue · {totalMissedCount} Missed
+                      </Badge>
+                      <div className="inline-flex rounded-lg border bg-muted/40 p-0.5 text-xs">
+                        <button
+                          type="button"
+                          onClick={() => setOverdueOnlyFilter(false)}
+                          className={`px-2.5 py-1 rounded-md font-medium transition-colors ${
+                            !overdueOnlyFilter
+                              ? "bg-background text-foreground shadow-sm"
+                              : "text-muted-foreground hover:text-foreground"
+                          }`}
+                        >
+                          All ({siteComplianceRows.length})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setOverdueOnlyFilter(true)}
+                          className={`px-2.5 py-1 rounded-md font-medium transition-colors ${
+                            overdueOnlyFilter
+                              ? "bg-background text-destructive shadow-sm"
+                              : "text-muted-foreground hover:text-foreground"
+                          }`}
+                        >
+                          Overdue ({overdueRows.length})
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </CardHeader>
+                <CardContent className="p-0">
+                  <div className="overflow-x-auto">
+                    <Table className="text-xs">
+                      <TableHeader className="bg-muted/50 font-semibold">
+                        <TableRow>
+                          <TableHead className="py-3 px-6">Site</TableHead>
+                          <TableHead className="py-3 px-4">Status</TableHead>
+                          <TableHead className="py-3 px-4">Last Cleaned Date</TableHead>
+                          <TableHead className="py-3 px-4">Due Date</TableHead>
+                          <TableHead className="py-3 px-4 text-center">Cycle (Days)</TableHead>
+                          <TableHead className="py-3 px-4 text-right">Days Overdue</TableHead>
+                          <TableHead className="py-3 px-6 text-right">Cleanings Missed</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {visibleRows.length === 0 ? (
+                          <TableRow>
+                            <TableCell colSpan={7} className="text-center py-8 text-muted-foreground">
+                              {overdueOnlyFilter
+                                ? "All sites are currently on track with zero overdue cleanings."
+                                : "No sites found."}
+                            </TableCell>
+                          </TableRow>
+                        ) : (
+                          visibleRows.map(({ site, metrics }) => (
+                            <TableRow key={`compliance-${site.id}`} className="hover:bg-muted/30">
+                              <TableCell className="py-3.5 px-6 font-medium text-foreground">
+                                {site.name}
+                              </TableCell>
+                              <TableCell className="py-3.5 px-4">
+                                {metrics.status === "OVERDUE" ? (
+                                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-md text-[11px] font-bold tracking-wide bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300">
+                                    OVERDUE
+                                  </span>
+                                ) : metrics.status === "DUE_TODAY" ? (
+                                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-md text-[11px] font-bold tracking-wide bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                                    DUE TODAY
+                                  </span>
+                                ) : metrics.status === "DUE_SOON" ? (
+                                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-md text-[11px] font-bold tracking-wide bg-blue-100 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300">
+                                    DUE SOON
+                                  </span>
+                                ) : metrics.status === "ON_TRACK" ? (
+                                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-md text-[11px] font-bold tracking-wide bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
+                                    ON TRACK
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-md text-[11px] font-semibold bg-muted text-muted-foreground">
+                                    NO LOG
+                                  </span>
+                                )}
+                              </TableCell>
+                              <TableCell className="py-3.5 px-4 font-mono">
+                                {metrics.lastCleanedOn ? (
+                                  formatDate(metrics.lastCleanedOn)
+                                ) : (
+                                  <span className="text-muted-foreground italic">Never</span>
+                                )}
+                              </TableCell>
+                              <TableCell className="py-3.5 px-4 font-mono">
+                                {metrics.dueDate ? formatDate(metrics.dueDate) : "—"}
+                              </TableCell>
+                              <TableCell className="py-3.5 px-4 text-center font-mono">
+                                {metrics.cycleDays}
+                              </TableCell>
+                              <TableCell className="py-3.5 px-4 text-right font-mono">
+                                {metrics.daysOverdue > 0 ? (
+                                  <span className="font-bold text-red-600 dark:text-red-400">
+                                    {metrics.daysOverdue}
+                                  </span>
+                                ) : (
+                                  <span className="text-muted-foreground">0</span>
+                                )}
+                              </TableCell>
+                              <TableCell className="py-3.5 px-6 text-right font-mono">
+                                {metrics.missedCleanings > 0 ? (
+                                  <span className="inline-flex items-center px-2 py-0.5 rounded-md font-bold bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300">
+                                    {metrics.missedCleanings}
+                                  </span>
+                                ) : (
+                                  <span className="text-muted-foreground">0</span>
+                                )}
+                              </TableCell>
+                            </TableRow>
+                          ))
+                        )}
+                      </TableBody>
+                    </Table>
+                  </div>
+                </CardContent>
+              </Card>
+            );
+          })()}
+
           <Card className="border shadow-sm">
             <CardHeader className="p-6 pb-4">
               <div className="flex flex-wrap items-center justify-between gap-4">

@@ -588,8 +588,8 @@ export default function SeniorTechnicianCommandCentrePage() {
                         Last cleaned: {mc.lastCleanedOn ? formatDate(mc.lastCleanedOn) : "—"} · Due {formatDate(mc.dueDate)}
                       </div>
                     </div>
-                    <Badge variant="outline" className="text-[10px] font-mono shrink-0 text-amber-700 border-amber-300">
-                      {mc.daysOverdue}d overdue
+                    <Badge variant="outline" className="text-[10px] font-mono shrink-0 text-red-700 border-red-300 bg-red-50/70 dark:bg-red-950/40 dark:text-red-300">
+                      {mc.daysOverdue}d overdue{mc.missedCleanings > 0 ? ` · ${mc.missedCleanings} missed` : ""}
                     </Badge>
                   </div>
                 ))}

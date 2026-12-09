@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { createClient, createServiceClient } from "@/lib/supabase/server";
 import { getInverterStatus, getSiteStatus } from "@/lib/status-utils";
 import { analyzeStringAnomalies, StringAnomaly } from "@/lib/string-anomaly-engine";
-import { getTodayIST, diffCalendarDays } from "@/lib/cleaning-schedule-sync";
+import { getTodayIST, diffCalendarDays, computeSiteCleaningOverdue } from "@/lib/cleaning-schedule-sync";
 import { DEMO_ORG_ID } from "@/lib/demo-seed";
 
 export const dynamic = "force-dynamic";
@@ -382,24 +382,17 @@ export async function GET() {
     const todayIST = getTodayIST();
     const missedCleanings: any[] = [];
     for (const s of allSites) {
-      const cycleDays = Number(s.cleaning_cycle_days || 15);
-      let dueDate: string | null = s.next_cleaning_date ? String(s.next_cleaning_date).slice(0, 10) : null;
-      if (!dueDate && s.last_cleaned_on) {
-        const d = new Date(`${String(s.last_cleaned_on).slice(0, 10)}T00:00:00Z`);
-        d.setUTCDate(d.getUTCDate() + cycleDays);
-        dueDate = d.toISOString().slice(0, 10);
-      }
-      if (!dueDate) continue;
-      const daysOverdue = diffCalendarDays(todayIST, dueDate);
-      if (daysOverdue > 0) {
+      const metrics = computeSiteCleaningOverdue(s, { todayStr: todayIST });
+      if (metrics.daysOverdue > 0 && metrics.dueDate) {
         missedCleanings.push({
           siteId: s.id,
           siteName: s.name,
           location: s.location || "",
-          lastCleanedOn: s.last_cleaned_on || null,
-          dueDate,
-          daysOverdue,
-          cleaningCycleDays: cycleDays,
+          lastCleanedOn: metrics.lastCleanedOn,
+          dueDate: metrics.dueDate,
+          daysOverdue: metrics.daysOverdue,
+          missedCleanings: metrics.missedCleanings,
+          cleaningCycleDays: metrics.cycleDays,
         });
       }
     }

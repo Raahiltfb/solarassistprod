@@ -57,6 +57,100 @@ export function isWithinAdvanceWindow(
   return Number.isFinite(diff) && diff >= 0 && diff <= maxAdvanceDays;
 }
 
+export interface SiteCleaningOverdueMetrics {
+  cycleDays: number;
+  lastCleanedOn: string | null;
+  dueDate: string | null;
+  daysSinceLastCleaned: number | null;
+  daysOverdue: number;
+  missedCleanings: number;
+  status: "OVERDUE" | "DUE_TODAY" | "DUE_SOON" | "ON_TRACK" | "NO_LOG";
+}
+
+function addDaysYmd(ymd: string, days: number): string {
+  const baseMs = Date.parse(`${ymd.slice(0, 10)}T00:00:00Z`);
+  if (Number.isNaN(baseMs)) return ymd.slice(0, 10);
+  return new Date(baseMs + days * 86400000).toISOString().slice(0, 10);
+}
+
+/**
+ * Computes overdue status, due date, days overdue, and number of missed cleaning cycles
+ * for a site.
+ *
+ * Example: last cleaned 56 days ago with a 15-day cycle ->
+ *   dueDate = lastCleaned + 15d, daysOverdue = 41, missedCleanings = floor(56 / 15) = 3.
+ */
+export function computeSiteCleaningOverdue(
+  site: {
+    last_cleaned_on?: string | null;
+    next_cleaning_date?: string | null;
+    cleaning_cycle_days?: number | null;
+  },
+  options?: {
+    ruleIntervalDays?: number | null;
+    todayStr?: string;
+  }
+): SiteCleaningOverdueMetrics {
+  const todayStr = options?.todayStr || getTodayIST();
+  const cycleDays = Math.max(1, Number(options?.ruleIntervalDays || site.cleaning_cycle_days || 15));
+  const lastCleanedOn = site.last_cleaned_on ? toDateIST(site.last_cleaned_on) : null;
+
+  if (lastCleanedOn) {
+    const dueDate = addDaysYmd(lastCleanedOn, cycleDays);
+    const daysSinceLastCleaned = Math.max(0, diffCalendarDays(todayStr, lastCleanedOn));
+    const daysOverdue = Math.max(0, diffCalendarDays(todayStr, dueDate));
+    const daysUntilDue = diffCalendarDays(dueDate, todayStr);
+    const missedCleanings = daysOverdue > 0 ? Math.floor(daysSinceLastCleaned / cycleDays) : 0;
+
+    let status: SiteCleaningOverdueMetrics["status"] = "ON_TRACK";
+    if (daysOverdue > 0) status = "OVERDUE";
+    else if (daysUntilDue === 0) status = "DUE_TODAY";
+    else if (daysUntilDue <= 3) status = "DUE_SOON";
+
+    return {
+      cycleDays,
+      lastCleanedOn,
+      dueDate,
+      daysSinceLastCleaned,
+      daysOverdue,
+      missedCleanings,
+      status,
+    };
+  }
+
+  if (site.next_cleaning_date) {
+    const dueDate = toDateIST(site.next_cleaning_date);
+    const daysOverdue = Math.max(0, diffCalendarDays(todayStr, dueDate));
+    const daysUntilDue = diffCalendarDays(dueDate, todayStr);
+    const missedCleanings = daysOverdue > 0 ? Math.floor((daysOverdue - 1) / cycleDays) + 1 : 0;
+
+    let status: SiteCleaningOverdueMetrics["status"] = "ON_TRACK";
+    if (daysOverdue > 0) status = "OVERDUE";
+    else if (daysUntilDue === 0) status = "DUE_TODAY";
+    else if (daysUntilDue <= 3) status = "DUE_SOON";
+
+    return {
+      cycleDays,
+      lastCleanedOn: null,
+      dueDate,
+      daysSinceLastCleaned: null,
+      daysOverdue,
+      missedCleanings,
+      status,
+    };
+  }
+
+  return {
+    cycleDays,
+    lastCleanedOn: null,
+    dueDate: null,
+    daysSinceLastCleaned: null,
+    daysOverdue: 0,
+    missedCleanings: 0,
+    status: "NO_LOG",
+  };
+}
+
 export interface SiteCleaningResolution {
   siteId: string;
   siteName: string;

@@ -14,6 +14,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { SubNav } from "@/components/sub-nav";
+import { computeSiteCleaningOverdue } from "@/lib/cleaning-schedule-sync";
 import { formatDate, formatDateTime } from "@/lib/utils";
 import { CleaningEvidenceLinks } from "@/components/cleaning-evidence-links";
 import { Search, Calendar, Camera, CheckCircle2, Clock, ShieldAlert, ArrowUpRight, MapPin, Building2, Pencil, Trash2 } from "lucide-react";
@@ -342,15 +343,13 @@ export default function CleaningVisitsPage() {
                     </TableRow>
                   ) : (
                     filteredVisits.map((cv: any) => {
-                      const today = new Date();
-                      today.setHours(0, 0, 0, 0);
-                      let daysOverdue = 0;
-                      if (cv.status !== "completed" && cv.target_due_date) {
-                        const targetMs = new Date(cv.target_due_date).getTime();
-                        if (today.getTime() > targetMs) {
-                          daysOverdue = Math.floor((today.getTime() - targetMs) / 86400_000);
-                        }
-                      }
+                      const metrics = computeSiteCleaningOverdue({
+                        last_cleaned_on: cv.sites?.last_cleaned_on,
+                        next_cleaning_date: cv.target_due_date,
+                        cleaning_cycle_days: cv.sites?.cleaning_cycle_days || 15,
+                      });
+                      const daysOverdue = cv.status === "completed" ? 0 : metrics.daysOverdue;
+                      const missedCleanings = cv.status === "completed" ? 0 : metrics.missedCleanings;
 
                       return (
                         <TableRow key={cv.id} className="hover:bg-muted/30">
@@ -415,9 +414,16 @@ export default function CleaningVisitsPage() {
 
                           <TableCell className="py-3.5 px-4 font-mono">
                             {daysOverdue > 0 ? (
-                              <Badge variant="destructive" className="text-[10px] px-1.5 py-0.5">
-                                {daysOverdue}d overdue
-                              </Badge>
+                              <div className="flex flex-col gap-1 items-start">
+                                <Badge variant="destructive" className="text-[10px] px-1.5 py-0.5">
+                                  {daysOverdue}d overdue
+                                </Badge>
+                                {missedCleanings > 0 && (
+                                  <span className="text-[10px] font-bold text-red-600 dark:text-red-400">
+                                    {missedCleanings} {missedCleanings === 1 ? "cleaning" : "cleanings"} missed
+                                  </span>
+                                )}
+                              </div>
                             ) : (
                               <span className="text-emerald-600 font-semibold text-[11px]">On time</span>
                             )}

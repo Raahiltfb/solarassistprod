@@ -18,6 +18,7 @@ import { Button } from "@/components/ui/button";
 import { CleaningEvidenceLinks } from "@/components/cleaning-evidence-links";
 import { CleaningLogDialog } from "@/components/cleaning/cleaning-log-dialog";
 import { CleaningAttemptStatusBadge } from "@/components/cleaning/cleaning-log-meta";
+import { computeSiteCleaningOverdue } from "@/lib/cleaning-schedule-sync";
 import { formatDate, formatDateTime } from "@/lib/utils";
 import { toast } from "sonner";
 
@@ -193,31 +194,77 @@ export default function SeniorTechnicianCleaningReadOnlyPage() {
                 <TableHeader>
                   <TableRow>
                     <TableHead>Site</TableHead>
-                    <TableHead>Location</TableHead>
-                    <TableHead className="text-right">Cycle</TableHead>
-                    <TableHead>Last Cleaned</TableHead>
-                    <TableHead>Next Planned</TableHead>
+                    <TableHead>Status</TableHead>
+                    <TableHead>Last Cleaned Date</TableHead>
+                    <TableHead>Due Date</TableHead>
+                    <TableHead className="text-center">Cycle (Days)</TableHead>
+                    <TableHead className="text-right">Days Overdue</TableHead>
+                    <TableHead className="text-right">Cleanings Missed</TableHead>
                     <TableHead>Schedule Mode</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {loading ? (
-                    <TableRow><TableCell colSpan={6} className="text-center py-8 text-muted-foreground">Loading...</TableCell></TableRow>
+                    <TableRow><TableCell colSpan={8} className="text-center py-8 text-muted-foreground">Loading...</TableCell></TableRow>
                   ) : (
-                    filteredSites.map((s) => (
-                      <TableRow key={s.id}>
-                        <TableCell className="font-medium">{s.name}</TableCell>
-                        <TableCell className="text-muted-foreground">{s.location || "—"}</TableCell>
-                        <TableCell className="text-right font-mono">{s.cleaning_cycle_days || 15}d</TableCell>
-                        <TableCell className="font-mono">{s.last_cleaned_on ? formatDate(s.last_cleaned_on) : "—"}</TableCell>
-                        <TableCell className="font-mono">{s.next_cleaning_date ? formatDate(s.next_cleaning_date) : "—"}</TableCell>
-                        <TableCell>
-                          <Badge variant="secondary" className="text-[10px] capitalize">
-                            {s.cleaning_schedule_type || "suggested"}
-                          </Badge>
-                        </TableCell>
-                      </TableRow>
-                    ))
+                    filteredSites
+                      .map((s) => ({ site: s, metrics: computeSiteCleaningOverdue(s) }))
+                      .sort((a, b) => b.metrics.daysOverdue - a.metrics.daysOverdue)
+                      .map(({ site: s, metrics }) => (
+                        <TableRow key={s.id}>
+                          <TableCell className="font-medium">
+                            <div>{s.name}</div>
+                            {s.location && <div className="text-[11px] text-muted-foreground font-normal">{s.location}</div>}
+                          </TableCell>
+                          <TableCell>
+                            {metrics.status === "OVERDUE" ? (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300">
+                                OVERDUE
+                              </span>
+                            ) : metrics.status === "DUE_TODAY" ? (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                                DUE TODAY
+                              </span>
+                            ) : metrics.status === "DUE_SOON" ? (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold bg-blue-100 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300">
+                                DUE SOON
+                              </span>
+                            ) : metrics.status === "ON_TRACK" ? (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
+                                ON TRACK
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-semibold bg-muted text-muted-foreground">
+                                NO LOG
+                              </span>
+                            )}
+                          </TableCell>
+                          <TableCell className="font-mono">{metrics.lastCleanedOn ? formatDate(metrics.lastCleanedOn) : "—"}</TableCell>
+                          <TableCell className="font-mono">{metrics.dueDate ? formatDate(metrics.dueDate) : "—"}</TableCell>
+                          <TableCell className="text-center font-mono">{metrics.cycleDays}</TableCell>
+                          <TableCell className="text-right font-mono">
+                            {metrics.daysOverdue > 0 ? (
+                              <span className="font-bold text-red-600 dark:text-red-400">{metrics.daysOverdue}</span>
+                            ) : (
+                              <span className="text-muted-foreground">0</span>
+                            )}
+                          </TableCell>
+                          <TableCell className="text-right font-mono">
+                            {metrics.missedCleanings > 0 ? (
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-md font-bold bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300">
+                                {metrics.missedCleanings}
+                              </span>
+                            ) : (
+                              <span className="text-muted-foreground">0</span>
+                            )}
+                          </TableCell>
+                          <TableCell>
+                            <Badge variant="secondary" className="text-[10px] capitalize">
+                              {s.cleaning_schedule_type || "suggested"}
+                            </Badge>
+                          </TableCell>
+                        </TableRow>
+                      ))
                   )}
                 </TableBody>
               </Table>

@@ -23,6 +23,7 @@ import { TodaysOperationsTracker } from "@/components/command-center/todays-oper
 import { FleetActivityFeed } from "@/components/command-center/fleet-activity-feed";
 import { FleetSiteMatrix } from "@/components/command-center/fleet-site-matrix";
 import { ClientVisitRequestsPanel } from "@/components/client-visit-requests-panel";
+import { computeSiteCleaningOverdue } from "@/lib/cleaning-schedule-sync";
 import { PerformanceAnalyticsSection } from "@/components/performance-analytics-section";
 
 export default async function DashboardPage() {
@@ -655,14 +656,22 @@ export default async function DashboardPage() {
 
     if (dueDate) {
       if (dueDate < todayStr) {
+        const overdueMetrics = computeSiteCleaningOverdue(site, { todayStr });
         const daysOverdue = Math.max(
           1,
           Math.floor((new Date(todayStr).getTime() - new Date(dueDate).getTime()) / 86400_000)
         );
+        const cycleDays = overdueMetrics.cycleDays;
+        const missedCleanings =
+          overdueMetrics.missedCleanings > 0
+            ? overdueMetrics.missedCleanings
+            : Math.floor((daysOverdue - 1) / cycleDays) + 1;
         cleaningIssuesList.push({
           siteId: site.id,
           siteName: site.name,
           daysOverdue,
+          missedCleanings,
+          cycleDays,
           dueDate,
           lastCleanedOn: site.last_cleaned_on || null,
           reason,
