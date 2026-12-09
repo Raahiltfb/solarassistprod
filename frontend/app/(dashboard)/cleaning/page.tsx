@@ -21,8 +21,7 @@ import { SiteRuleDialog } from "@/components/cleaning/site-rule-dialog";
 import { BulkRuleDialog } from "@/components/cleaning/bulk-rule-dialog";
 import { SubNav } from "@/components/sub-nav";
 import { CleaningEvidenceLinks } from "@/components/cleaning-evidence-links";
-import { CleaningPhotoUploader } from "@/components/cleaning-photo-uploader";
-import { serializePhotoUrls } from "@/lib/photo-evidence";
+import { CleaningLogDialog } from "@/components/cleaning/cleaning-log-dialog";
 import { syncScheduledCleaning } from "@/lib/cleaning-schedule-sync";
 import {
   CleaningAttemptStatusBadge,
@@ -77,18 +76,6 @@ export default function CleaningPage() {
     team_id: "",
     scheduled_date: "",
     notes: "",
-  });
-
-  // Log Cleaning Form
-  const [logForm, setLogForm] = useState({
-    site_id: "",
-    remarks: "",
-    safety: [] as string[],
-    before: [] as string[],
-    after: [] as string[],
-    damageObserved: false,
-    damageType: "",
-    damagePhoto: [] as string[],
   });
 
   const sb = createClient();
@@ -284,56 +271,6 @@ export default function CleaningPage() {
     }
   }
 
-  // Submit Cleaning Log
-  async function submitLog() {
-    if (!logForm.site_id) return toast.error("Select a site");
-    const {
-      data: { user },
-    } = await sb.auth.getUser();
-
-    const site = sites.find((s) => s.id === logForm.site_id);
-    const nextDue = site ? new Date(Date.now() + site.cleaning_cycle_days * 86400_000).toISOString().slice(0, 10) : null;
-
-    const { error } = await sb.from("cleaning_logs").insert({
-      site_id: logForm.site_id,
-      performed_by: user?.id ?? null,
-      performed_at: new Date().toISOString(),
-      next_due_on: nextDue,
-      remarks: logForm.remarks,
-      safety_photo_url: serializePhotoUrls(logForm.safety),
-      before_photo_url: serializePhotoUrls(logForm.before),
-      after_photo_url: serializePhotoUrls(logForm.after),
-      damage_observed: logForm.damageObserved,
-      damage_type: logForm.damageObserved ? logForm.damageType || null : null,
-      damage_photo_url: logForm.damageObserved ? serializePhotoUrls(logForm.damagePhoto) : null,
-    });
-
-    if (error) return toast.error(error.message);
-
-    await sb
-      .from("sites")
-      .update({
-        last_cleaned_on: new Date().toISOString().slice(0, 10),
-        next_cleaning_date: nextDue,
-        cleaning_schedule_type: "suggested",
-      })
-      .eq("id", logForm.site_id);
-
-    toast.success("Cleaning log recorded");
-    setOpenLogDialog(false);
-    setLogForm({
-      site_id: "",
-      remarks: "",
-      safety: [],
-      before: [],
-      after: [],
-      damageObserved: false,
-      damageType: "",
-      damagePhoto: [],
-    });
-    load();
-  }
-
   return (
     <div className="space-y-6 pb-12" data-testid="cleaning-page">
       <SubNav hub="cleaning" />
@@ -366,131 +303,19 @@ export default function CleaningPage() {
             </Link>
           </Button>
 
-          <Dialog open={openLogDialog} onOpenChange={setOpenLogDialog}>
-            <DialogTrigger asChild>
+          <CleaningLogDialog
+            open={openLogDialog}
+            onOpenChange={setOpenLogDialog}
+            sites={sites}
+            onSubmitted={load}
+            trigger={
               <Button data-testid="new-cleaning-btn" variant="default" className="text-xs h-9">
                 <Plus className="h-4 w-4 mr-1.5" />
                 <span className="hidden sm:inline">Log Cleaning Execution</span>
                 <span className="sm:hidden">Log Cleaning</span>
               </Button>
-            </DialogTrigger>
-            <DialogContent className="max-h-[90vh] overflow-y-auto">
-              <DialogHeader>
-                <DialogTitle>Log Completed Cleaning</DialogTitle>
-              </DialogHeader>
-              <div className="space-y-4">
-                <div className="space-y-1.5">
-                  <Label>Site</Label>
-                  <Select value={logForm.site_id} onValueChange={(v) => setLogForm({ ...logForm, site_id: v })}>
-                    <SelectTrigger data-testid="cleaning-site">
-                      <SelectValue placeholder="Select site" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {sites.map((s) => (
-                        <SelectItem key={s.id} value={s.id}>
-                          {s.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-
-                <CleaningPhotoUploader
-                  label="Safety Gear Photos"
-                  kind="safety"
-                  photos={logForm.safety}
-                  onChange={(next) => setLogForm((f) => ({ ...f, safety: next }))}
-                  sb={sb}
-                  allowOfflineFallback={false}
-                  optionalHint="Add one or more PPE / safety verification photos"
-                />
-
-                <CleaningPhotoUploader
-                  label="Before Cleaning Photos"
-                  kind="before"
-                  photos={logForm.before}
-                  onChange={(next) => setLogForm((f) => ({ ...f, before: next }))}
-                  sb={sb}
-                  allowOfflineFallback={false}
-                  optionalHint="Add one or more pre-cleaning panel photos"
-                />
-
-                <CleaningPhotoUploader
-                  label="After Cleaning Photos"
-                  kind="after"
-                  photos={logForm.after}
-                  onChange={(next) => setLogForm((f) => ({ ...f, after: next }))}
-                  sb={sb}
-                  allowOfflineFallback={false}
-                  optionalHint="Add one or more post-cleaning panel photos"
-                />
-
-                <div className="space-y-1.5">
-                  <Label>Damage Observed?</Label>
-                  <Select
-                    value={logForm.damageObserved ? "yes" : "no"}
-                    onValueChange={(v) => setLogForm({ ...logForm, damageObserved: v === "yes" })}
-                  >
-                    <SelectTrigger>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="no">No</SelectItem>
-                      <SelectItem value="yes">Yes</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-
-                {logForm.damageObserved && (
-                  <>
-                    <div className="space-y-1.5">
-                      <Label>Type of Damage</Label>
-                      <Select
-                        value={logForm.damageType}
-                        onValueChange={(v) => setLogForm({ ...logForm, damageType: v })}
-                      >
-                        <SelectTrigger>
-                          <SelectValue placeholder="Select issue" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="broken_panel">Broken Panel</SelectItem>
-                          <SelectItem value="broken_wire">Broken Wire</SelectItem>
-                          <SelectItem value="rusting">Rusting</SelectItem>
-                          <SelectItem value="beehive">Beehive</SelectItem>
-                          <SelectItem value="unsafe_access">Unsafe Access</SelectItem>
-                          <SelectItem value="other">Other</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </div>
-
-                    <CleaningPhotoUploader
-                      label="Damage Photos"
-                      kind="damage"
-                      photos={logForm.damagePhoto}
-                      onChange={(next) => setLogForm((f) => ({ ...f, damagePhoto: next }))}
-                      sb={sb}
-                      allowOfflineFallback={false}
-                      optionalHint="Add one or more photos of observed damage"
-                    />
-                  </>
-                )}
-
-                <div className="space-y-1.5">
-                  <Label>Remarks</Label>
-                  <Textarea
-                    value={logForm.remarks}
-                    onChange={(e) => setLogForm({ ...logForm, remarks: e.target.value })}
-                    placeholder="Notes on module cleanliness, water pressure, or structural damage..."
-                  />
-                </div>
-              </div>
-              <DialogFooter>
-                <Button onClick={submitLog} data-testid="cleaning-submit">
-                  <Camera className="h-4 w-4 mr-1.5" /> Submit Log
-                </Button>
-              </DialogFooter>
-            </DialogContent>
-          </Dialog>
+            }
+          />
         </div>
       </div>
 

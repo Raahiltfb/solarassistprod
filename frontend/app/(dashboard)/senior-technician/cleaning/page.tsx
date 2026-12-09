@@ -13,8 +13,11 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { Calendar, Search, SprayCan } from "lucide-react";
+import { Calendar, Plus, Search, SprayCan } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { CleaningEvidenceLinks } from "@/components/cleaning-evidence-links";
+import { CleaningLogDialog } from "@/components/cleaning/cleaning-log-dialog";
+import { CleaningAttemptStatusBadge } from "@/components/cleaning/cleaning-log-meta";
 import { formatDate, formatDateTime } from "@/lib/utils";
 import { toast } from "sonner";
 
@@ -26,25 +29,27 @@ export default function SeniorTechnicianCleaningReadOnlyPage() {
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
-    (async () => {
-      try {
-        const res = await fetch("/api/senior-technician/cleaning", { cache: "no-store" });
-        const json = await res.json();
-        if (!res.ok) {
-          toast.error(json.error || "Failed to load cleaning history");
-        } else {
-          setSites(json.sites ?? []);
-          setVisits(json.visits ?? []);
-          setLogs(json.logs ?? []);
-          setContractQuotas(json.contractQuotas ?? []);
-        }
-      } catch (err: any) {
-        toast.error(err?.message || "Network error");
-      } finally {
-        setLoading(false);
+  async function loadCleaning() {
+    try {
+      const res = await fetch("/api/senior-technician/cleaning", { cache: "no-store" });
+      const json = await res.json();
+      if (!res.ok) {
+        toast.error(json.error || "Failed to load cleaning history");
+      } else {
+        setSites(json.sites ?? []);
+        setVisits(json.visits ?? []);
+        setLogs(json.logs ?? []);
+        setContractQuotas(json.contractQuotas ?? []);
       }
-    })();
+    } catch (err: any) {
+      toast.error(err?.message || "Network error");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    loadCleaning();
   }, []);
 
   const q = search.trim().toLowerCase();
@@ -104,13 +109,24 @@ export default function SeniorTechnicianCleaningReadOnlyPage() {
           </p>
         </div>
 
-        <div className="relative w-full sm:w-72">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-          <Input
-            placeholder="Filter by site or group..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            className="pl-9 h-9 text-xs"
+        <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
+          <div className="relative flex-1 sm:w-72">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+            <Input
+              placeholder="Filter by site or group..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              className="pl-9 h-9 text-xs"
+            />
+          </div>
+          <CleaningLogDialog
+            onSubmitted={loadCleaning}
+            trigger={
+              <Button data-testid="new-cleaning-btn" variant="default" className="text-xs h-9 shrink-0">
+                <Plus className="h-4 w-4 mr-1.5" />
+                Log Cleaning
+              </Button>
+            }
           />
         </div>
       </div>
@@ -263,7 +279,15 @@ export default function SeniorTechnicianCleaningReadOnlyPage() {
                     filteredLogs.map((l) => (
                       <TableRow key={l.id}>
                         <TableCell className="font-mono whitespace-nowrap">{formatDateTime(l.performed_at)}</TableCell>
-                        <TableCell className="font-medium">{l.sites?.name || "—"}</TableCell>
+                        <TableCell className="font-medium">
+                          <div className="flex flex-col gap-1">
+                            <span>{l.sites?.name || "—"}</span>
+                            <CleaningAttemptStatusBadge
+                              attemptStatus={l.attempt_status}
+                              notDoneReason={l.not_done_reason}
+                            />
+                          </div>
+                        </TableCell>
                         <TableCell className="text-muted-foreground max-w-md">{l.remarks || "—"}</TableCell>
                         <TableCell>
                           <CleaningEvidenceLinks

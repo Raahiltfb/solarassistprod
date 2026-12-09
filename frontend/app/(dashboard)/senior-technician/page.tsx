@@ -35,6 +35,7 @@ import {
 import { formatDate, formatDateTime } from "@/lib/utils";
 import { toast } from "sonner";
 import { ClientVisitRequestsPanel } from "@/components/client-visit-requests-panel";
+import { CleaningLogDialog } from "@/components/cleaning/cleaning-log-dialog";
 
 const PRIORITY_STYLES: Record<string, string> = {
   p1: "bg-red-100 text-red-800 border-red-300 dark:bg-red-950/60 dark:text-red-300",
@@ -208,6 +209,15 @@ export default function SeniorTechnicianCommandCentrePage() {
             <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
             Refresh
           </Button>
+          <CleaningLogDialog
+            onSubmitted={() => load(true)}
+            trigger={
+              <Button variant="outline" size="sm" className="gap-1.5">
+                <SprayCan className="h-3.5 w-3.5" />
+                Log Cleaning
+              </Button>
+            }
+          />
           <Button asChild size="sm" className="gap-1.5">
             <Link href="/senior-technician/queue">
               <Wrench className="h-3.5 w-3.5" />
