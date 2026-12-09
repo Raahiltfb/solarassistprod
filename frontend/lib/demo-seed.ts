@@ -1,7 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 export const DEMO_ORG_ID = "d0000000-0000-4000-a000-000000000001";
-export const DEMO_PASSWORD = process.env.DEMO_ACCOUNT_PASSWORD || "SolarDemo@2026";
+export const DEMO_PASSWORD = process.env.DEMO_ACCOUNT_PASSWORD || "SolarAssist@1234";
 
 export const DEMO_USERS = {
   epc_admin: {
