@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { createClient, createServiceClient } from "@/lib/supabase/server";
+import { DEMO_ORG_ID } from "@/lib/demo-seed";
 
 export const dynamic = "force-dynamic";
 
@@ -44,6 +45,9 @@ export async function GET() {
     if (!isSuper && orgId) {
       sitesQ = sitesQ.eq("org_id", orgId);
       visitsQ = visitsQ.eq("org_id", orgId);
+    } else if (orgId !== DEMO_ORG_ID) {
+      sitesQ = sitesQ.neq("org_id", DEMO_ORG_ID);
+      visitsQ = visitsQ.neq("org_id", DEMO_ORG_ID);
     }
 
     const [sitesRes, visitsRes] = await Promise.all([sitesQ, visitsQ]);

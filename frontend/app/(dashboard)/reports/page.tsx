@@ -52,6 +52,9 @@ export default async function ReportsPage({
   if (isDemoOrg) {
     sitesQuery = sitesQuery.eq("org_id", DEMO_ORG_ID);
     clientsQuery = clientsQuery.eq("org_id", DEMO_ORG_ID);
+  } else {
+    sitesQuery = sitesQuery.neq("org_id", DEMO_ORG_ID);
+    clientsQuery = clientsQuery.neq("org_id", DEMO_ORG_ID);
   }
 
   const [sitesRes, clientsRes, orgRes] = await Promise.all([

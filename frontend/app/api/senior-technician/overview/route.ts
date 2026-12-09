@@ -3,6 +3,7 @@ import { createClient, createServiceClient } from "@/lib/supabase/server";
 import { getInverterStatus, getSiteStatus } from "@/lib/status-utils";
 import { analyzeStringAnomalies, StringAnomaly } from "@/lib/string-anomaly-engine";
 import { getTodayIST, diffCalendarDays } from "@/lib/cleaning-schedule-sync";
+import { DEMO_ORG_ID } from "@/lib/demo-seed";
 
 export const dynamic = "force-dynamic";
 
@@ -71,6 +72,12 @@ export async function GET() {
       alertsQ = alertsQ.eq("org_id", orgId);
       wosQ = wosQ.eq("org_id", orgId);
       techsQ = techsQ.eq("org_id", orgId);
+    } else if (orgId !== DEMO_ORG_ID) {
+      allSitesQ = allSitesQ.neq("org_id", DEMO_ORG_ID);
+      ticketsQ = ticketsQ.neq("org_id", DEMO_ORG_ID);
+      alertsQ = alertsQ.neq("org_id", DEMO_ORG_ID);
+      wosQ = wosQ.neq("org_id", DEMO_ORG_ID);
+      techsQ = techsQ.neq("org_id", DEMO_ORG_ID);
     }
 
     const [allSitesRes, ticketsRes, alertsRes, wosRes, techsRes, teamsRes, membersRes, notifsRes, stringTelRes] =

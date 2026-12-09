@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createServiceClient } from "@/lib/supabase/server";
+import { DEMO_ORG_ID } from "@/lib/demo-seed";
 
 export const dynamic = "force-dynamic";
 
@@ -15,10 +16,15 @@ export async function GET(req: NextRequest) {
     }
 
     const service = createServiceClient();
-    const { data: teams, error } = await service
+    const { data: callerProfile } = await service.from("profiles").select("org_id").eq("id", user.id).maybeSingle();
+    const isDemoOrg = callerProfile?.org_id === DEMO_ORG_ID;
+
+    let teamsQ = service
       .from("technician_teams")
       .select("*, technician_team_members(*, profiles(*))")
       .order("name");
+    teamsQ = isDemoOrg ? teamsQ.eq("org_id", DEMO_ORG_ID) : teamsQ.neq("org_id", DEMO_ORG_ID);
+    const { data: teams, error } = await teamsQ;
 
     if (error) {
       return NextResponse.json({ error: error.message }, { status: 500 });
