@@ -414,23 +414,24 @@ export async function ensureAndResetDemoData(serviceClient: SupabaseClient<any, 
     .select("id, inverter_id, string_index, capacity_kw, status");
   if (strErr) throw new Error(`Demo strings insert failed: ${strErr.message}`);
 
-  // Intraday solar bell-curve timestamps (IST 07:30 -> 15:30 = UTC 02:00 -> 10:00, 10 slots)
-  // Kept to 2 days (~500 rows total) so all 3 demo sites fit cleanly inside PostgREST's 1000-row page limit
+  // Intraday solar bell-curve timestamps (IST 07:30 -> 15:30 = UTC 02:00 -> 10:00)
+  // Includes two 15-min polling intervals at 04:45 & 05:00 UTC (10:15 & 10:30 IST) for a realistic transient shadow dip + recovery
   const intradaySlots = [
-    { utc: "02:00:00", frac: 0.24 },
-    { utc: "02:45:00", frac: 0.42 },
-    { utc: "03:30:00", frac: 0.62 },
-    { utc: "04:15:00", frac: 0.78 },
-    { utc: "05:00:00", frac: 0.92 },
-    { utc: "05:45:00", frac: 0.99 },
-    { utc: "06:30:00", frac: 0.97 },
-    { utc: "07:15:00", frac: 0.90 },
-    { utc: "08:15:00", frac: 0.74 },
-    { utc: "09:15:00", frac: 0.50 },
+    { utc: "02:00:00", frac: 0.24, isShadowWindow: false },
+    { utc: "02:45:00", frac: 0.42, isShadowWindow: false },
+    { utc: "03:30:00", frac: 0.62, isShadowWindow: false },
+    { utc: "04:15:00", frac: 0.78, isShadowWindow: false },
+    { utc: "04:45:00", frac: 0.88, isShadowWindow: true },
+    { utc: "05:00:00", frac: 0.92, isShadowWindow: true },
+    { utc: "05:30:00", frac: 0.97, isShadowWindow: false },
+    { utc: "06:15:00", frac: 0.99, isShadowWindow: false },
+    { utc: "07:00:00", frac: 0.94, isShadowWindow: false },
+    { utc: "08:00:00", frac: 0.78, isShadowWindow: false },
+    { utc: "09:00:00", frac: 0.56, isShadowWindow: false },
   ];
 
   const strTelRows: any[] = [];
-  // Seed 2 days of intraday curves: day 1 ago = healthy historical baseline; day 0 (today) = active anomalies
+  // Seed 2 days of intraday curves: day 1 ago = healthy historical baseline; day 0 (today) = active anomalies + transient shadow
   for (let dayOffset = 1; dayOffset >= 0; dayOffset--) {
     const d = new Date(today.getTime() - dayOffset * 86400_000);
     const ymd = d.toISOString().slice(0, 10);
@@ -445,8 +446,8 @@ export async function ensureAndResetDemoData(serviceClient: SupabaseClient<any, 
 
       for (const s of createdStrings ?? []) {
         const isWingBFault = s.inverter_id === DEMO_INVERTERS[3].id && s.string_index === 3;
-        const isGreenTechUnder = s.inverter_id === DEMO_INVERTERS[5].id && s.string_index === 6;
-        const isWingAVoltageDroop = s.inverter_id === DEMO_INVERTERS[1].id && s.string_index === 2;
+        const isGreenTechDisconnected = s.inverter_id === DEMO_INVERTERS[5].id && s.string_index === 6;
+        const isWingATransientShadow = s.inverter_id === DEMO_INVERTERS[1].id && s.string_index === 2;
 
         // Small realistic per-string offset so sibling curves are visually distinct
         const jitterA = ((s.string_index % 4) - 1.5) * 0.14;
@@ -465,15 +466,15 @@ export async function ensureAndResetDemoData(serviceClient: SupabaseClient<any, 
             curA = Number((healthyA * 0.18).toFixed(2));
             curV = 576;
             ptStatus = "fault";
-          } else if (isGreenTechUnder) {
+          } else if (isGreenTechDisconnected) {
             // Blown DC fuse / disconnected string (0.0A vs ~10A sibling strings)
             curA = 0.0;
             curV = 590;
             ptStatus = "fault";
-          } else if (isWingAVoltageDroop) {
-            // Bypass diode / module substring failure (-16% voltage droop)
-            curA = Number((healthyA * 0.96).toFixed(2));
-            curV = Math.round(healthyV * 0.84);
+          } else if (isWingATransientShadow && slot.isShadowWindow) {
+            // Brief passing shadow (drops -45% for 2 polling intervals, then recovers cleanly!)
+            curA = Number((healthyA * 0.55).toFixed(2));
+            curV = healthyV - 8;
             ptStatus = "underperforming";
           }
         }
@@ -504,10 +505,10 @@ export async function ensureAndResetDemoData(serviceClient: SupabaseClient<any, 
         org_id: DEMO_ORG_ID,
         site_id: DEMO_SITES[1].id,
         inverter_id: DEMO_INVERTERS[3].id,
-        code: "STRING_CURRENT_IMBALANCE",
+        code: "STRING_PERFORMANCE_DEVIATION",
         severity: "critical",
-        title: "String 3 Current Drop — Wing B Inv B2 (-75%)",
-        description: "DC String 3 current fell to 2.9A vs sibling average 11.8A during peak irradiance. Suspected blown DC fuse or MC4 open circuit.",
+        title: "String #3 Current Drop — Wing B Inv B2 (-81%)",
+        description: "DC String #3 current fell to 1.6A vs sibling average 8.8A during peak irradiance. Suspected blown DC fuse or MC4 open circuit.",
         status: "open",
         triggered_at: new Date(today.getTime() - 3 * 3600_000).toISOString(),
       },
@@ -526,12 +527,12 @@ export async function ensureAndResetDemoData(serviceClient: SupabaseClient<any, 
         org_id: DEMO_ORG_ID,
         site_id: DEMO_SITES[2].id,
         inverter_id: DEMO_INVERTERS[5].id,
-        code: "STRING_SOILING_LOSS",
-        severity: "medium",
-        title: "String 6 Underperformance (-35%) — GreenTech Inv G2",
-        description: "Persistent 35% current drop on String 6 consistent with localized soiling or shading.",
+        code: "STRING_ANOMALY",
+        severity: "critical",
+        title: "String #6 Disconnected (0.0A) — GreenTech Inv G2",
+        description: "String #6 current dropped to 0.0A while sibling Strings #1–#5 average 8.8A. Open circuit / blown DC fuse confirmed.",
         status: "open",
-        triggered_at: new Date(today.getTime() - 18 * 3600_000).toISOString(),
+        triggered_at: new Date(today.getTime() - 4 * 3600_000).toISOString(),
       },
     ])
     .select("id, code");
@@ -543,9 +544,9 @@ export async function ensureAndResetDemoData(serviceClient: SupabaseClient<any, 
     {
       org_id: DEMO_ORG_ID,
       site_id: DEMO_SITES[1].id,
-      alert_id: alertByCode.get("STRING_CURRENT_IMBALANCE") ?? null,
-      title: "Inspect Wing B Inv B2 — String 3 Open-Circuit Fault",
-      description: "Technical Intelligence flagged 75% current drop on String 3 (2.9A vs 11.8A). Check DC fuse, MC4 connectors, and perform IV-curve check.",
+      alert_id: alertByCode.get("STRING_PERFORMANCE_DEVIATION") ?? null,
+      title: "Inspect Wing B Inv B2 — String #3 Sustained Current Drop",
+      description: "Technical Intelligence flagged 81% current drop on String #3. Check DC fuse, MC4 connectors, and perform IV-curve check.",
       status: "open",
       priority: "p1",
       assignee_id: userIds.senior_technician,
@@ -555,11 +556,11 @@ export async function ensureAndResetDemoData(serviceClient: SupabaseClient<any, 
     {
       org_id: DEMO_ORG_ID,
       site_id: DEMO_SITES[2].id,
-      alert_id: alertByCode.get("STRING_SOILING_LOSS") ?? null,
-      title: "Diagnose String 6 Shading / Soiling on GreenTech Inv G2",
-      description: "String 6 running 35% below sibling strings for 5 consecutive days. Review thermal & cleaning schedule.",
+      alert_id: alertByCode.get("STRING_ANOMALY") ?? null,
+      title: "Inspect GreenTech Inv G2 — String #6 Disconnected (0A)",
+      description: "Technical Intelligence confirmed 0.0A open circuit on String #6 while sibling strings operate normally.",
       status: "in_progress",
-      priority: "p2",
+      priority: "p1",
       assignee_id: userIds.senior_technician,
       created_by: userIds.epc_admin,
       troubleshooting_stage: "diagnosing",

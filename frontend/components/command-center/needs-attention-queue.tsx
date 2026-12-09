@@ -129,6 +129,7 @@ function isStringDeviationAlert(a: ExtendedAlert) {
   return (
     a.code === "STRING_PERFORMANCE_DEVIATION" ||
     a.code === "STRING_ANOMALY" ||
+    Boolean(a.code?.startsWith("STRING_")) ||
     Boolean((a as any).metrics?.actual_current && (a as any).metrics?.string_index)
   );
 }
