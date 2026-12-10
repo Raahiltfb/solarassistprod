@@ -159,7 +159,7 @@ export default async function DashboardPage() {
                       <span>{site.last_cleaned_on ? formatDate(site.last_cleaned_on) : "Never"}</span>
                     </div>
                     <div className="pt-2 border-t flex justify-end">
-                      <Link href={`/technician/sites/${site.id}`}>
+                      <Link href={`/technician/cleaning?site_id=${site.id}`}>
                         <Button size="sm" className="text-[11px] h-7 gap-1">
                           Log Cleaning <SprayCan className="h-3 w-3" />
                         </Button>
@@ -196,9 +196,9 @@ export default async function DashboardPage() {
                     <span>{site.last_cleaned_on ? formatDate(site.last_cleaned_on) : "Never"}</span>
                   </div>
                   <div className="pt-2 border-t flex justify-end">
-                    <Link href={`/technician/sites/${site.id}`}>
+                    <Link href={`/technician/cleaning?site_id=${site.id}`}>
                       <Button variant="outline" size="sm" className="text-[11px] h-7 gap-1">
-                        View Details & Log
+                        Log Cleaning
                       </Button>
                     </Link>
                   </div>

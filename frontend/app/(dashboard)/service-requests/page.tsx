@@ -54,8 +54,8 @@ import {
   XCircle,
   Filter,
 } from "lucide-react";
-import { formatDateTime } from "@/lib/utils";
-import { getTodayIST, diffCalendarDays } from "@/lib/cleaning-schedule-sync";
+import { formatDate, formatDateTime } from "@/lib/utils";
+import { getTodayIST, diffCalendarDays, toDateIST } from "@/lib/cleaning-schedule-sync";
 import type {
   WorkOrder,
   WorkOrderType,
@@ -102,6 +102,9 @@ function ServiceRequestsContent() {
   const [technicians, setTechnicians] = useState<Profile[]>([]);
   const [tickets, setTickets] = useState<Ticket[]>([]);
   const [myTeamIds, setMyTeamIds] = useState<string[]>([]);
+  const [lastLogBySite, setLastLogBySite] = useState<
+    Map<string, { performed_at: string; remarks: string | null }>
+  >(new Map());
   const [loading, setLoading] = useState(true);
 
   // Filters state
@@ -155,7 +158,7 @@ function ServiceRequestsContent() {
       .select(
         `
         *,
-        sites(id, name, location, client_id, org_id),
+        sites(id, name, location, client_id, org_id, last_cleaned_on),
         profiles!work_orders_technician_id_fkey(id, full_name, email),
         tickets(id, title, priority, status)
       `
@@ -183,11 +186,22 @@ function ServiceRequestsContent() {
         : `assigned_technician_id.eq.${prof.id}`;
       const { data: assignedVisits } = await sb
         .from("cleaning_visits")
-        .select("*, sites(id, name, location, client_id, org_id), cleaning_locations(id, name, address), cleaning_visit_items(site_id, sites(id, name, location, client_id, org_id))")
+        .select("*, sites(id, name, location, client_id, org_id, last_cleaned_on), cleaning_locations(id, name, address), cleaning_visit_items(site_id, sites(id, name, location, client_id, org_id, last_cleaned_on))")
         .or(visitOr)
         .gte("scheduled_date", todayIST)
-        .in("status", ["published", "planned", "approved", "en_route", "in_progress"])
+        .in("status", ["published", "scheduled", "planned", "approved", "en_route", "in_progress", "completed"])
         .order("scheduled_date", { ascending: true });
+
+      // Normalize any cleaning work orders whose site was already cleaned on or after scheduled_date
+      filteredWoData = filteredWoData.map((w) => {
+        if (w.type === "cleaning" && w.status !== "completed" && w.sites?.last_cleaned_on) {
+          const schDate = (w.scheduled_date || todayIST).slice(0, 10);
+          if (toDateIST(w.sites.last_cleaned_on) >= schDate) {
+            return { ...w, status: "completed" };
+          }
+        }
+        return w;
+      });
 
       const existingKeys = new Set(
         filteredWoData
@@ -203,6 +217,13 @@ function ServiceRequestsContent() {
         if (refSiteId && existingKeys.has(`${refSiteId}:${schDate}`)) continue;
         if (refSiteId) existingKeys.add(`${refSiteId}:${schDate}`);
 
+        const itemSites = (v.cleaning_visit_items || []).map((i: any) => i.sites).filter(Boolean);
+        const alreadyCleaned =
+          v.status === "completed" ||
+          (itemSites.length > 0
+            ? itemSites.every((s: any) => s.last_cleaned_on && toDateIST(s.last_cleaned_on) >= schDate)
+            : Boolean(refSite?.last_cleaned_on && toDateIST(refSite.last_cleaned_on) >= schDate));
+
         filteredWoData.push({
           id: v.id,
           org_id: v.org_id,
@@ -214,12 +235,37 @@ function ServiceRequestsContent() {
             : `Module Cleaning: ${refSite?.name || "Solar Site"}`,
           description: v.planner_rationale || "Scheduled module cleaning visit.",
           type: "cleaning",
-          status: v.status === "in_progress" ? "in_progress" : v.status === "en_route" ? "en_route" : "scheduled",
+          status: alreadyCleaned
+            ? "completed"
+            : v.status === "in_progress"
+            ? "in_progress"
+            : v.status === "en_route"
+            ? "en_route"
+            : "scheduled",
           scheduled_date: schDate,
           estimated_duration_mins: v.estimated_cleaning_mins || 90,
           created_at: v.created_at,
           sites: refSite || { name: v.cleaning_locations?.name || "Location Group", location: v.cleaning_locations?.address || "Site" },
         });
+      }
+
+      const techSiteIds = Array.from(
+        new Set(filteredWoData.filter((w) => w.type === "cleaning" && w.site_id).map((w) => w.site_id))
+      );
+      if (techSiteIds.length > 0) {
+        const { data: recentLogs } = await sb
+          .from("cleaning_logs")
+          .select("site_id, performed_at, remarks")
+          .in("site_id", techSiteIds)
+          .order("performed_at", { ascending: false })
+          .limit(100);
+        const logMap = new Map<string, { performed_at: string; remarks: string | null }>();
+        for (const l of recentLogs || []) {
+          if (l.site_id && !logMap.has(l.site_id)) {
+            logMap.set(l.site_id, { performed_at: l.performed_at, remarks: l.remarks || null });
+          }
+        }
+        setLastLogBySite(logMap);
       }
     }
 
@@ -641,6 +687,28 @@ function ServiceRequestsContent() {
                       </span>
                     )}
                   </div>
+                  {(() => {
+                    const prevLog = job.site_id ? lastLogBySite.get(job.site_id) : null;
+                    const lastDate = job.sites?.last_cleaned_on || prevLog?.performed_at || null;
+                    const prevRemark = prevLog?.remarks?.trim() || null;
+                    if (!lastDate && !prevRemark) return null;
+                    return (
+                      <div className="mt-1.5 p-2 rounded-lg bg-muted/40 border space-y-1 text-[11px]">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-muted-foreground">Last Cleaned</span>
+                          <span className="font-mono font-semibold text-foreground">
+                            {lastDate ? formatDate(lastDate) : "Never"}
+                          </span>
+                        </div>
+                        {prevRemark && (
+                          <div className="text-muted-foreground pt-1 border-t border-border/60 leading-snug">
+                            <span className="font-medium text-foreground">Previous Remark: </span>
+                            {prevRemark}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 <Link href={job.type === 'cleaning' ? `/technician/cleaning?work_order_id=${job.id}&site_id=${job.site_id}` : `/service-requests/${job.id}`} className="block pt-1">

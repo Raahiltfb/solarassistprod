@@ -39,6 +39,7 @@ import {
 import type { Site, CleaningLocation } from "@/lib/types";
 import { enqueueOfflineAction } from "@/lib/offline-sync";
 import { getTodayIST } from "@/lib/cleaning-schedule-sync";
+import { formatDate } from "@/lib/utils";
 import { serializePhotoUrls } from "@/lib/photo-evidence";
 import { CleaningPhotoUploader } from "@/components/cleaning-photo-uploader";
 
@@ -111,6 +112,12 @@ export function CleaningLogDialog({
   const [dayNumber, setDayNumber] = useState<number>(1);
   const [isCycleComplete, setIsCycleComplete] = useState<boolean>(true);
   const [loggedDaysInCurrentCycle, setLoggedDaysInCurrentCycle] = useState<number>(0);
+
+  // Previous cleaning reference (last date + previous remark) for the selected site/group
+  const [previousLog, setPreviousLog] = useState<{
+    performed_at: string | null;
+    remarks: string | null;
+  } | null>(null);
 
   const [currentTime, setCurrentTime] = useState<string>("");
   const [submitting, setSubmitting] = useState(false);
@@ -284,6 +291,43 @@ export function CleaningLogDialog({
     ? Math.ceil(Number(selectedGroupOption.location.estimated_duration_days ?? 1))
     : 1;
   const isMultiDaySelected = selectedGroupTotalDays > 1;
+
+  // Fetch most recent cleaning log (last cleaned date + previous remark) for the selected site or group
+  useEffect(() => {
+    if (!open || !form.site_id) {
+      setPreviousLog(null);
+      return;
+    }
+
+    const targetIds = form.site_id.startsWith("group:")
+      ? (selectedGroupOption?.memberSites ?? []).map((s) => s.id)
+      : [form.site_id];
+
+    if (targetIds.length === 0) {
+      setPreviousLog(null);
+      return;
+    }
+
+    const fallbackSite = form.site_id.startsWith("group:")
+      ? selectedGroupOption?.memberSites?.[0]
+      : sites.find((s) => s.id === form.site_id);
+
+    sb.from("cleaning_logs")
+      .select("performed_at, remarks")
+      .in("site_id", targetIds)
+      .order("performed_at", { ascending: false })
+      .limit(1)
+      .maybeSingle()
+      .then(({ data }) => {
+        const lastDate = data?.performed_at || fallbackSite?.last_cleaned_on || null;
+        const remark = data?.remarks?.trim() || null;
+        if (lastDate || remark) {
+          setPreviousLog({ performed_at: lastDate, remarks: remark });
+        } else {
+          setPreviousLog(null);
+        }
+      });
+  }, [open, form.site_id, selectedGroupOption, sites, sb]);
 
   // Auto-detect current day number in an active multi-day cleaning cycle
   useEffect(() => {
@@ -908,15 +952,34 @@ export function CleaningLogDialog({
                 <div className="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/25 text-xs text-emerald-800 dark:text-emerald-300 flex items-center gap-2">
                   <Users className="h-4 w-4 text-emerald-600 shrink-0" />
                   <div>
-                    <span className="font-semibold">{activeTeam.name}</span>
+                    <span className="font-semibold">
+                      {/^team\b/i.test(activeTeam.name.trim()) ? activeTeam.name.trim() : `Team ${activeTeam.name.trim()}`}
+                    </span>
                     {teamPartners.length > 0 ? (
                       <span className="ml-1 text-muted-foreground">
                         · Clean with: <strong className="text-foreground">{teamPartners.join(", ")}</strong>
                       </span>
                     ) : (
-                      <span className="ml-1 text-muted-foreground">(Solo team assignment)</span>
+                      <span className="ml-1 text-muted-foreground">(Solo assignment)</span>
                     )}
                   </div>
+                </div>
+              )}
+
+              {previousLog && (
+                <div className="p-2.5 rounded-lg bg-muted/40 border text-xs space-y-1">
+                  <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                    <span className="font-medium">Last Cleaned Date</span>
+                    <span className="font-mono font-semibold text-foreground">
+                      {previousLog.performed_at ? formatDate(previousLog.performed_at) : "Never"}
+                    </span>
+                  </div>
+                  {previousLog.remarks && (
+                    <div className="text-[11px] text-muted-foreground pt-1 border-t border-border/60 leading-snug">
+                      <span className="font-medium text-foreground">Previous Remark: </span>
+                      <span>{previousLog.remarks}</span>
+                    </div>
+                  )}
                 </div>
               )}
 

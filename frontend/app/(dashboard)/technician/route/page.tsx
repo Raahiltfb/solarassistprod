@@ -28,7 +28,7 @@ import {
   Users,
   Building2,
 } from "lucide-react";
-import { formatDateTime } from "@/lib/utils";
+import { formatDate, formatDateTime } from "@/lib/utils";
 import { getTodayIST, diffCalendarDays, toDateIST } from "@/lib/cleaning-schedule-sync";
 import type {
   DailyRoute,
@@ -79,6 +79,9 @@ function TechnicianRouteContent() {
   const [dailyRoute, setDailyRoute] = useState<DailyRoute | null>(null);
   const [stops, setStops] = useState<any[]>([]);
   const [upcomingStops, setUpcomingStops] = useState<any[]>([]);
+  const [lastLogBySite, setLastLogBySite] = useState<
+    Map<string, { performed_at: string; remarks: string | null; attempt_status?: string | null; not_done_reason?: string | null }>
+  >(new Map());
   const [teamsMap, setTeamsMap] = useState<Map<string, { id: string; name: string; color: string; members: Array<{ id: string; name: string }> }>>(new Map());
   const [loading, setLoading] = useState(true);
 
@@ -381,6 +384,38 @@ function TechnicianRouteContent() {
       });
 
       upcomingList.sort((a, b) => a.daysUntil - b.daysUntil);
+
+      // Fetch latest cleaning log (date + previous remark) for every cleaning site on route
+      const cleaningSiteIds = Array.from(
+        new Set(
+          [...todayList, ...upcomingList]
+            .map((item) => item.work_orders?.site_id)
+            .filter(Boolean)
+        )
+      );
+      if (cleaningSiteIds.length > 0) {
+        const { data: recentLogs } = await sb
+          .from("cleaning_logs")
+          .select("site_id, performed_at, remarks, attempt_status, not_done_reason")
+          .in("site_id", cleaningSiteIds)
+          .order("performed_at", { ascending: false })
+          .limit(100);
+        const logMap = new Map<
+          string,
+          { performed_at: string; remarks: string | null; attempt_status?: string | null; not_done_reason?: string | null }
+        >();
+        for (const l of recentLogs || []) {
+          if (l.site_id && !logMap.has(l.site_id)) {
+            logMap.set(l.site_id, {
+              performed_at: l.performed_at,
+              remarks: l.remarks || null,
+              attempt_status: l.attempt_status || null,
+              not_done_reason: l.not_done_reason || null,
+            });
+          }
+        }
+        setLastLogBySite(logMap);
+      }
 
       setStops(todayList);
       setUpcomingStops(upcomingList);
@@ -704,18 +739,46 @@ function TechnicianRouteContent() {
 
                       if (!team) return null;
 
+                      const displayTeamLabel = /^team\b/i.test(team.name.trim())
+                        ? team.name.trim()
+                        : `Team ${team.name.trim()}`;
+
                       return (
                         <div className="pt-1">
                           <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-500/10 border border-emerald-500/25 text-xs text-emerald-800 dark:text-emerald-300">
                             <Users className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
                             <span>
-                              Team: <strong>{team.name}</strong>
+                              <strong>{displayTeamLabel}</strong>
                               {partners.length > 0 ? (
                                 <> · Clean with: <strong className="text-foreground">{partners.join(", ")}</strong></>
                               ) : (
-                                <span className="text-muted-foreground ml-1">(Solo team assignment)</span>
+                                <span className="text-muted-foreground ml-1">(Solo assignment)</span>
                               )}
                             </span>
+                          </div>
+                        </div>
+                      );
+                    })()}
+                    {wo?.type === "cleaning" && (() => {
+                      const prevLog = wo?.site_id ? lastLogBySite.get(wo.site_id) : null;
+                      const lastCleanedDate = wo?.sites?.last_cleaned_on || prevLog?.performed_at || null;
+                      const prevRemark = prevLog?.remarks?.trim() || null;
+                      if (!lastCleanedDate && !prevRemark) return null;
+                      return (
+                        <div className="pt-1">
+                          <div className="px-2.5 py-2 rounded-lg bg-muted/40 border text-xs space-y-1">
+                            <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                              <span className="font-medium">Last Cleaned</span>
+                              <span className="font-mono font-semibold text-foreground">
+                                {lastCleanedDate ? formatDate(lastCleanedDate) : "Never"}
+                              </span>
+                            </div>
+                            {prevRemark && (
+                              <div className="text-[11px] text-muted-foreground leading-snug pt-0.5 border-t border-border/60">
+                                <span className="font-medium text-foreground">Previous Remark: </span>
+                                <span>{prevRemark}</span>
+                              </div>
+                            )}
                           </div>
                         </div>
                       );
@@ -786,19 +849,13 @@ function TechnicianRouteContent() {
                       </>
                     )}
 
-                    {/* State 4: Completed -> View Receipt */}
+                    {/* State 4: Completed -> Confirmation Banner */}
                     {isDone && (
                       <div className="w-full flex items-center justify-between p-2.5 bg-emerald-500/10 border border-emerald-500/30 rounded-lg text-xs text-emerald-800 dark:text-emerald-300">
                         <div className="flex items-center gap-2 font-semibold">
                           <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
                           <span>{wo?.type !== "cleaning" ? "Submitted for Senior Review" : "Task Completed"}</span>
                         </div>
-                        <Link href={`/technician/sites/${wo?.site_id}`}>
-                          <Button variant="ghost" size="sm" className="h-7 text-[11px] gap-1 hover:bg-emerald-500/20">
-                            <span>Site Details</span>
-                            <ChevronRight className="h-3.5 w-3.5" />
-                          </Button>
-                        </Link>
                       </div>
                     )}
                   </div>
