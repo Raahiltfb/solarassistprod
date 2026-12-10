@@ -27,8 +27,8 @@ export type UnscheduledReason =
 export const ALLOWED_STATE_TRANSITIONS: Record<CleaningVisitStatus, CleaningVisitStatus[]> = {
   required: ["planned", "unscheduled", "cancelled"],
   unscheduled: ["planned", "required", "cancelled"],
-  planned: ["approved", "published", "unscheduled", "cancelled"],
-  approved: ["published", "planned", "cancelled"],
+  planned: ["approved", "published", "en_route", "in_progress", "completed", "missed", "unscheduled", "cancelled"],
+  approved: ["published", "planned", "en_route", "in_progress", "completed", "missed", "cancelled"],
   published: ["en_route", "in_progress", "completed", "missed", "cancelled"],
   en_route: ["in_progress", "completed", "missed", "cancelled"],
   in_progress: ["completed", "missed", "cancelled"],

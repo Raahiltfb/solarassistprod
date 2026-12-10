@@ -29,7 +29,7 @@ import {
   Building2,
 } from "lucide-react";
 import { formatDateTime } from "@/lib/utils";
-import { getTodayIST, diffCalendarDays } from "@/lib/cleaning-schedule-sync";
+import { getTodayIST, diffCalendarDays, toDateIST } from "@/lib/cleaning-schedule-sync";
 import type {
   DailyRoute,
   RouteStop,
@@ -222,9 +222,30 @@ function TechnicianRouteContent() {
           .select(`*, sites(*), cleaning_locations(id, name, address, required_technicians, estimated_duration_days), cleaning_visit_items(site_id, sites(*))`)
           .or(visitOrFilter)
           .gte("scheduled_date", todayStr)
-          .in("status", ["published", "planned", "approved", "en_route", "in_progress"])
+          .in("status", ["published", "scheduled", "planned", "approved", "en_route", "in_progress", "completed"])
           .order("scheduled_date", { ascending: true }),
       ]);
+
+      // Helper: if a cleaning stop's site was already cleaned & logged on or after its scheduled date
+      // (by any team member, senior tech, or admin), treat it as completed even if En Route was skipped.
+      const isCleaningAlreadyLogged = (wo: any): boolean => {
+        if (!wo || wo.type !== "cleaning") return false;
+        const lastCleaned = wo.sites?.last_cleaned_on ? toDateIST(wo.sites.last_cleaned_on) : null;
+        if (!lastCleaned) return false;
+        const schDate = (wo.scheduled_date || todayStr).slice(0, 10);
+        return lastCleaned >= schDate;
+      };
+
+      const normalizeWo = (wo: any) => {
+        if (wo.status !== "completed" && isCleaningAlreadyLogged(wo)) {
+          return {
+            ...wo,
+            status: "completed" as WorkOrderStatus,
+            completed_at: wo.completed_at || `${toDateIST(wo.sites.last_cleaned_on)}T12:00:00+05:30`,
+          };
+        }
+        return wo;
+      };
 
       // Merge today's published route stops + any manually scheduled work_orders/visits for today (deduplicated)
       const todayList: any[] = [];
@@ -233,13 +254,14 @@ function TechnicianRouteContent() {
       const seenSiteDateKeys = new Set<string>();
 
       for (const stop of stopRes.data || []) {
-        const wo = stop.work_orders;
-        if (!wo) continue;
+        const rawWo = stop.work_orders;
+        if (!rawWo) continue;
+        const wo = normalizeWo(rawWo);
         seenWoIds.add(wo.id);
         if (wo.site_id && wo.scheduled_date) {
           seenSiteDateKeys.add(`${wo.site_id}:${wo.scheduled_date.slice(0, 10)}`);
         }
-        todayList.push(stop);
+        todayList.push({ ...stop, work_orders: wo });
       }
 
       const statusWeight: Record<string, number> = {
@@ -251,8 +273,9 @@ function TechnicianRouteContent() {
         cancelled: 6,
       };
 
-      for (const wo of assignedWoRes.data || []) {
-        if (seenWoIds.has(wo.id)) continue;
+      for (const rawWo of assignedWoRes.data || []) {
+        if (seenWoIds.has(rawWo.id)) continue;
+        const wo = normalizeWo(rawWo);
         const schDate = (wo.scheduled_date || "").slice(0, 10);
         const diff = schDate ? diffCalendarDays(schDate, todayStr) : 0;
 
@@ -301,6 +324,14 @@ function TechnicianRouteContent() {
         if (seenSiteDateKeys.has(siteKey)) continue;
         seenSiteDateKeys.add(siteKey);
 
+        // Check if group or single site is already cleaned on or after schDate
+        const itemSites = (v.cleaning_visit_items || []).map((i: any) => i.sites).filter(Boolean);
+        const alreadyCleaned =
+          v.status === "completed" ||
+          (itemSites.length > 0
+            ? itemSites.every((s: any) => s.last_cleaned_on && toDateIST(s.last_cleaned_on) >= schDate)
+            : Boolean(refSite?.last_cleaned_on && toDateIST(refSite.last_cleaned_on) >= schDate));
+
         const syntheticWo = {
           id: v.id,
           isSyntheticVisit: true,
@@ -308,8 +339,15 @@ function TechnicianRouteContent() {
           cleaning_location_id: v.cleaning_location_id || null,
           team_id: v.assigned_team_id,
           type: "cleaning" as WorkOrderType,
-          status: v.status === "in_progress" ? "in_progress" : v.status === "en_route" ? "en_route" : "scheduled",
+          status: alreadyCleaned
+            ? ("completed" as WorkOrderStatus)
+            : v.status === "in_progress"
+            ? ("in_progress" as WorkOrderStatus)
+            : v.status === "en_route"
+            ? ("en_route" as WorkOrderStatus)
+            : ("scheduled" as WorkOrderStatus),
           scheduled_date: schDate,
+          completed_at: alreadyCleaned ? v.completed_at || `${schDate}T12:00:00+05:30` : null,
           title: v.cleaning_locations
             ? `Coordinated Cleaning: ${v.cleaning_locations.name} (${v.cleaning_visit_items?.length || 0} sites)`
             : `Module Cleaning: ${refSite?.name || "Solar Site"}`,
@@ -324,7 +362,7 @@ function TechnicianRouteContent() {
             estimated_arrival: null,
             work_orders: syntheticWo,
           });
-        } else {
+        } else if (!alreadyCleaned) {
           upcomingList.push({
             id: `upcoming-visit-${v.id}`,
             daysUntil: diff,

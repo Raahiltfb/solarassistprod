@@ -8,7 +8,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Camera, Calendar, Users } from "lucide-react";
 
-import { getTodayIST, diffCalendarDays } from "@/lib/cleaning-schedule-sync";
+import { getTodayIST, diffCalendarDays, toDateIST } from "@/lib/cleaning-schedule-sync";
 import { CleaningLogDialog } from "@/components/cleaning/cleaning-log-dialog";
 
 function CleaningFormContent() {
@@ -49,7 +49,7 @@ function CleaningFormContent() {
 
     const { data: wos } = await sb
       .from("work_orders")
-      .select("*, sites(id, name, location, cleaning_location_id)")
+      .select("*, sites(id, name, location, cleaning_location_id, last_cleaned_on)")
       .eq("type", "cleaning")
       .or(woOr)
       .in("status", ["scheduled", "en_route", "in_progress"])
@@ -58,6 +58,10 @@ function CleaningFormContent() {
     const relevant = (wos || [])
       .filter((w: any) => {
         if (!w.scheduled_date) return false;
+        const schYmd = String(w.scheduled_date).slice(0, 10);
+        if (w.sites?.last_cleaned_on && toDateIST(w.sites.last_cleaned_on) >= schYmd) {
+          return false;
+        }
         const d = diffCalendarDays(w.scheduled_date, todayStr);
         return d >= 0 && d <= 2;
       })
