@@ -212,7 +212,28 @@ export default async function ClientPortfolioPage() {
   }));
 
   // Build upcoming visits list for notifications & schedule display
-  const upcomingVisits = rawVisits.map((v) => ({
+  // Exclude visits on or before a site's last_cleaned_on (already completed!)
+  const upcomingVisits = rawVisits
+    .filter((v) => {
+      if (!v.scheduled_date) return true;
+      const schedYmd = String(v.scheduled_date).slice(0, 10);
+      if (v.site_id) {
+        const s = sitesMap.get(v.site_id);
+        if (s?.last_cleaned_on && String(s.last_cleaned_on).slice(0, 10) >= schedYmd) {
+          return false;
+        }
+      } else if (v.cleaning_location_id) {
+        const groupSites = sites.filter((s) => s.cleaning_location_id === v.cleaning_location_id);
+        if (
+          groupSites.length > 0 &&
+          groupSites.every((s) => s.last_cleaned_on && String(s.last_cleaned_on).slice(0, 10) >= schedYmd)
+        ) {
+          return false;
+        }
+      }
+      return true;
+    })
+    .map((v) => ({
     id: v.id,
     site_id: v.site_id,
     cleaning_location_id: v.cleaning_location_id || null,
@@ -1023,7 +1044,9 @@ export default async function ClientPortfolioPage() {
                           {s.last_cleaned_on ? (
                             <div>
                               <div className="font-medium text-foreground">{formatDate(s.last_cleaned_on)}</div>
-                              <div className="text-[10px] text-muted-foreground">{daysAgo} days ago</div>
+                              <div className="text-[10px] text-muted-foreground">
+                                {daysAgo === 0 ? "Completed today" : daysAgo === 1 ? "1 day ago" : `${daysAgo} days ago`}
+                              </div>
                             </div>
                           ) : (
                             <span className="text-muted-foreground">Never recorded</span>
@@ -1045,7 +1068,15 @@ export default async function ClientPortfolioPage() {
                         </td>
                         <td className="py-3 px-4">
                           <Badge
-                            variant={res.isWithin2Days ? "warning" : res.isScheduled ? "secondary" : "outline"}
+                            variant={
+                              res.completedToday
+                                ? "success"
+                                : res.isWithin2Days
+                                ? "warning"
+                                : res.isScheduled
+                                ? "secondary"
+                                : "outline"
+                            }
                             className="capitalize text-[11px]"
                           >
                             {res.displayStatus}

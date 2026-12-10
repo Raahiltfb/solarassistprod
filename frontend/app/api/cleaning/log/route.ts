@@ -166,7 +166,7 @@ export async function POST(req: NextRequest) {
         .from("cleaning_visits")
         .select("*")
         .eq("cleaning_location_id", selectedGroupId)
-        .in("status", ["published", "en_route", "in_progress", "planned", "approved"])
+        .in("status", ["published", "scheduled", "en_route", "in_progress", "planned", "approved"])
         .order("target_due_date", { ascending: false });
 
       for (const cv of coordVisits || []) {
@@ -220,7 +220,7 @@ export async function POST(req: NextRequest) {
       .from("cleaning_visits")
       .select("*")
       .in("site_id", authorizedSiteIds)
-      .in("status", ["published", "en_route", "in_progress", "planned", "approved"])
+      .in("status", ["published", "scheduled", "en_route", "in_progress", "planned", "approved"])
       .order("target_due_date", { ascending: false });
 
     for (const activeVisit of activeVisits || []) {
@@ -259,8 +259,19 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // Sync linked Work Order if provided
-    if (workOrderId && effectiveCycleComplete) {
+    // Sync linked Work Order AND any open cleaning work orders scheduled on or before today for these sites
+    if (effectiveCycleComplete) {
+      if (workOrderId) {
+        await service
+          .from("work_orders")
+          .update({
+            status: "completed",
+            completed_at: completedAtIso,
+            updated_at: completedAtIso,
+          })
+          .eq("id", workOrderId);
+      }
+
       await service
         .from("work_orders")
         .update({
@@ -268,7 +279,10 @@ export async function POST(req: NextRequest) {
           completed_at: completedAtIso,
           updated_at: completedAtIso,
         })
-        .eq("id", workOrderId);
+        .in("site_id", authorizedSiteIds)
+        .eq("type", "cleaning")
+        .lte("scheduled_date", todayDate)
+        .in("status", ["scheduled", "en_route", "in_progress", "open"]);
     }
 
     return NextResponse.json({

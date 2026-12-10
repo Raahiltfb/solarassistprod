@@ -164,6 +164,7 @@ export interface SiteCleaningResolution {
   displayStatus: string;
   formattedDate: string;
   lastCleanedOn: string | null;
+  completedToday?: boolean;
   cycleDays: number;
   visitId?: string | null;
   workOrderId?: string | null;
@@ -196,6 +197,10 @@ export function resolveSiteCleaning(
 ): SiteCleaningResolution {
   const todayStr = options?.todayStr || getTodayIST();
   const cycleDays = site.cleaning_cycle_days || 30;
+  const lastCleanedYmd = site.last_cleaned_on ? toDateIST(site.last_cleaned_on) : null;
+  const completedToday = Boolean(lastCleanedYmd && lastCleanedYmd === todayStr);
+  const isAfterLastCleaned = (dateStr: string) =>
+    !lastCleanedYmd || toDateIST(dateStr) > lastCleanedYmd;
 
   // 1. Check cleaning_visits for this site (including coordinated location-level visits)
   const futureVisits = (options?.visits || [])
@@ -207,13 +212,14 @@ export function resolveSiteCleaning(
             v.cleaning_location_id === (site as any).cleaning_location_id)) &&
         v.scheduled_date &&
         v.scheduled_date >= todayStr &&
+        isAfterLastCleaned(v.scheduled_date) &&
         ["published", "scheduled", "planned", "approved", "en_route", "in_progress"].includes(v.status)
     )
     .sort((a, b) => new Date(a.scheduled_date).getTime() - new Date(b.scheduled_date).getTime());
 
   const canonicalVisit = futureVisits[0];
 
-  // 2. Check work_orders for this site
+  // 2. Check work_orders for this site (exclude cancelled and completed)
   const futureWos = (options?.workOrders || [])
     .filter(
       (wo) =>
@@ -221,7 +227,9 @@ export function resolveSiteCleaning(
         wo.type === "cleaning" &&
         wo.scheduled_date &&
         wo.scheduled_date >= todayStr &&
-        wo.status !== "cancelled"
+        isAfterLastCleaned(wo.scheduled_date) &&
+        wo.status !== "cancelled" &&
+        wo.status !== "completed"
     )
     .sort((a, b) => new Date(a.scheduled_date).getTime() - new Date(b.scheduled_date).getTime());
 
@@ -229,7 +237,9 @@ export function resolveSiteCleaning(
 
   // 3. Check sites.next_cleaning_date
   const siteScheduleDate =
-    site.next_cleaning_date && site.next_cleaning_date >= todayStr
+    site.next_cleaning_date &&
+    site.next_cleaning_date >= todayStr &&
+    isAfterLastCleaned(site.next_cleaning_date)
       ? site.next_cleaning_date
       : null;
 
@@ -271,17 +281,24 @@ export function resolveSiteCleaning(
 
   if (isScheduled && scheduledDate) {
     displayDate = scheduledDate;
-    if (isWithin2Days) {
+    if (completedToday) {
+      displayStatus = "Completed Today";
+    } else if (isWithin2Days) {
       displayStatus = daysUntil === 0 ? "Cleaning Scheduled Today" : daysUntil === 1 ? "Cleaning Tomorrow" : "2 Days in Advance";
     } else {
       displayStatus = `Scheduled in ${daysUntil} days`;
     }
   } else if (projectedDate) {
     displayDate = projectedDate;
-    displayStatus = projectedDate >= todayStr ? `Projected (${cycleDays}d cycle)` : "Routine Cycle Due";
+    daysUntil = diffCalendarDays(projectedDate, todayStr);
+    if (completedToday) {
+      displayStatus = "Completed Today";
+    } else {
+      displayStatus = projectedDate >= todayStr ? `Projected (${cycleDays}d cycle)` : "Routine Cycle Due";
+    }
   } else {
     displayDate = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
-    displayStatus = "Routine Maintenance Care";
+    displayStatus = completedToday ? "Completed Today" : "Routine Maintenance Care";
   }
 
   return {
@@ -289,14 +306,19 @@ export function resolveSiteCleaning(
     siteName: site.name || "Solar Site",
     isScheduled,
     scheduledDate,
-    status: isScheduled ? (canonicalVisit?.status || canonicalWo?.status || site.cleaning_schedule_type || "scheduled") : "projected",
+    status: completedToday
+      ? "completed_today"
+      : isScheduled
+      ? canonicalVisit?.status || canonicalWo?.status || site.cleaning_schedule_type || "scheduled"
+      : "projected",
     isAcknowledged,
     daysUntil,
-    isWithin2Days,
+    isWithin2Days: completedToday ? false : isWithin2Days,
     displayDate,
     displayStatus,
     formattedDate: formatDate(displayDate),
     lastCleanedOn: site.last_cleaned_on || null,
+    completedToday,
     cycleDays,
     visitId: canonicalVisit?.id || null,
     workOrderId: canonicalWo?.id || null,
