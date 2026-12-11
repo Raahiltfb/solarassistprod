@@ -382,8 +382,8 @@ export default function CleaningPage() {
             <span className="sm:hidden">Policy Quick View ({sites.length})</span>
           </TabsTrigger>
           <TabsTrigger value="history" className="text-xs font-semibold px-3 sm:px-4 shrink-0 whitespace-nowrap">
-            <span className="hidden sm:inline">Recent Execution Logs ({logs.length})</span>
-            <span className="sm:hidden">Execution Logs ({logs.length})</span>
+            <span className="hidden sm:inline">Recent Execution Logs</span>
+            <span className="sm:hidden">Execution Logs</span>
           </TabsTrigger>
         </TabsList>
 
@@ -987,67 +987,138 @@ export default function CleaningPage() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {logs.map((l) => {
-                    const crew = isAdmin
-                      ? resolveCleaningLogCrew(l, [...logVisits, ...canonicalVisits], allTeams)
-                      : null;
-                    return (
-                      <TableRow key={l.id} className="hover:bg-muted/30">
-                        <TableCell className="py-3.5 px-6 font-semibold">
-                          {l.site_id ? (
-                            <Link href={`/sites/${l.site_id}`} className="hover:underline text-foreground">
-                              {l.sites?.name ?? "—"}
-                            </Link>
-                          ) : (
-                            l.sites?.name ?? "—"
-                          )}
-                        </TableCell>
-                        <TableCell className="py-3.5 px-4 font-mono">
-                          {isAdmin ? formatDateTime(l.performed_at) : formatDate(l.performed_at)}
-                        </TableCell>
-                        {isAdmin && crew && (
-                          <TableCell className="py-3.5 px-4">
-                            <CleaningLogCrewInfo crew={crew} />
-                          </TableCell>
-                        )}
-                        {isAdmin && (
-                          <TableCell className="py-3.5 px-4">
-                            <CleaningLogGpsLink
-                              latitude={l.latitude}
-                              longitude={l.longitude}
-                              gpsAccuracy={l.gps_accuracy}
-                            />
-                          </TableCell>
-                        )}
-                        <TableCell className="py-3.5 px-4 text-muted-foreground max-w-sm">
-                          <div className="space-y-1">
-                            <CleaningAttemptStatusBadge
-                              attemptStatus={(l as any).attempt_status}
-                              notDoneReason={(l as any).not_done_reason}
-                            />
-                            <p>{l.remarks ?? "Cleaned as per schedule."}</p>
-                            {(l as any).damage_observed && (
-                              <p className="text-destructive font-medium text-[10px]">
-                                Damage Observed: {(l as any).damage_type}
-                              </p>
+                  {(() => {
+                    // Consolidate multi-site Site Group logs (same group + same cleaning event) into a single row
+                    const siteToLocation = new Map<string, { id: string; name: string }>();
+                    const locById = new Map(locations.map((loc) => [loc.id, loc]));
+                    for (const s of sites) {
+                      if (s.cleaning_location_id && locById.has(s.cleaning_location_id)) {
+                        const loc = locById.get(s.cleaning_location_id)!;
+                        siteToLocation.set(s.id, { id: loc.id, name: loc.name });
+                      }
+                    }
+
+                    type GroupedLogEntry = {
+                      key: string;
+                      log: (typeof logs)[number];
+                      isGroup: boolean;
+                      groupName: string | null;
+                      siteCount: number;
+                    };
+
+                    const consolidated: GroupedLogEntry[] = [];
+                    const seenGroupEvents = new Map<string, GroupedLogEntry>();
+
+                    for (const l of logs) {
+                      const remarkGroupMatch = l.remarks?.match(/\[Group:\s*([^\]]+)\]/i);
+                      const remarkGroupName = remarkGroupMatch ? remarkGroupMatch[1].trim() : null;
+                      const mappedLoc = l.site_id ? siteToLocation.get(l.site_id) : null;
+                      const groupName = remarkGroupName || mappedLoc?.name || null;
+
+                      if (groupName) {
+                        // Bucket by group + performer + minute (or same day if exact timestamp matches within minute)
+                        const minuteKey = l.performed_at ? String(l.performed_at).slice(0, 16) : "unknown";
+                        const eventKey = `${groupName.toLowerCase()}::${l.performed_by || ""}::${minuteKey}`;
+                        const existing = seenGroupEvents.get(eventKey);
+                        if (existing) {
+                          existing.siteCount += 1;
+                          continue;
+                        }
+                        const entry: GroupedLogEntry = {
+                          key: `grp-${l.id}`,
+                          log: l,
+                          isGroup: true,
+                          groupName,
+                          siteCount: 1,
+                        };
+                        seenGroupEvents.set(eventKey, entry);
+                        consolidated.push(entry);
+                      } else {
+                        consolidated.push({
+                          key: l.id,
+                          log: l,
+                          isGroup: false,
+                          groupName: null,
+                          siteCount: 1,
+                        });
+                      }
+                    }
+
+                    return consolidated.map(({ key, log: l, isGroup, groupName, siteCount }) => {
+                      const crew = isAdmin
+                        ? resolveCleaningLogCrew(l, [...logVisits, ...canonicalVisits], allTeams)
+                        : null;
+                      return (
+                        <TableRow key={key} className="hover:bg-muted/30">
+                          <TableCell className="py-3.5 px-6 font-semibold">
+                            {isGroup && groupName ? (
+                              <div className="space-y-0.5">
+                                <Link
+                                  href="/cleaning/locations"
+                                  className="inline-flex items-center gap-1.5 hover:underline text-foreground"
+                                >
+                                  <Building2 className="h-3.5 w-3.5 text-primary shrink-0" />
+                                  <span>{groupName}</span>
+                                </Link>
+                                <div className="text-[11px] text-muted-foreground font-normal">
+                                  Site Group{siteCount > 1 ? ` · ${siteCount} sites` : ""}
+                                </div>
+                              </div>
+                            ) : l.site_id ? (
+                              <Link href={`/sites/${l.site_id}`} className="hover:underline text-foreground">
+                                {l.sites?.name ?? "—"}
+                              </Link>
+                            ) : (
+                              l.sites?.name ?? "—"
                             )}
-                          </div>
-                        </TableCell>
-                        <TableCell className="py-3.5 px-6 text-right">
-                          <CleaningEvidenceLinks
-                            safetyPhotoUrl={(l as any).safety_photo_url}
-                            beforePhotoUrl={l.before_photo_url}
-                            afterPhotoUrl={l.after_photo_url}
-                            damagePhotoUrl={(l as any).damage_photo_url}
-                            damageObserved={(l as any).damage_observed}
-                            damageType={(l as any).damage_type}
-                            remarks={l.remarks}
-                            className="justify-end"
-                          />
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })}
+                          </TableCell>
+                          <TableCell className="py-3.5 px-4 font-mono">
+                            {isAdmin ? formatDateTime(l.performed_at) : formatDate(l.performed_at)}
+                          </TableCell>
+                          {isAdmin && crew && (
+                            <TableCell className="py-3.5 px-4">
+                              <CleaningLogCrewInfo crew={crew} />
+                            </TableCell>
+                          )}
+                          {isAdmin && (
+                            <TableCell className="py-3.5 px-4">
+                              <CleaningLogGpsLink
+                                latitude={l.latitude}
+                                longitude={l.longitude}
+                                gpsAccuracy={l.gps_accuracy}
+                              />
+                            </TableCell>
+                          )}
+                          <TableCell className="py-3.5 px-4 text-muted-foreground max-w-sm">
+                            <div className="space-y-1">
+                              <CleaningAttemptStatusBadge
+                                attemptStatus={(l as any).attempt_status}
+                                notDoneReason={(l as any).not_done_reason}
+                              />
+                              <p>{l.remarks ?? "Cleaned as per schedule."}</p>
+                              {(l as any).damage_observed && (
+                                <p className="text-destructive font-medium text-[10px]">
+                                  Damage Observed: {(l as any).damage_type}
+                                </p>
+                              )}
+                            </div>
+                          </TableCell>
+                          <TableCell className="py-3.5 px-6 text-right">
+                            <CleaningEvidenceLinks
+                              safetyPhotoUrl={(l as any).safety_photo_url}
+                              beforePhotoUrl={l.before_photo_url}
+                              afterPhotoUrl={l.after_photo_url}
+                              damagePhotoUrl={(l as any).damage_photo_url}
+                              damageObserved={(l as any).damage_observed}
+                              damageType={(l as any).damage_type}
+                              remarks={l.remarks}
+                              className="justify-end"
+                            />
+                          </TableCell>
+                        </TableRow>
+                      );
+                    });
+                  })()}
                   {logs.length === 0 && (
                     <TableRow>
                       <TableCell colSpan={isAdmin ? 6 : 4} className="text-center py-10 text-muted-foreground">
