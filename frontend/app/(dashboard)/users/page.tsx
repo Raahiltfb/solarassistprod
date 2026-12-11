@@ -28,7 +28,10 @@ export default async function UsersPage() {
   }
 
   const isDemoOrg = currentProfile.org_id === DEMO_ORG_ID;
-  const scopeOrg = (q: any) => (isDemoOrg ? q.eq("org_id", DEMO_ORG_ID) : q.neq("org_id", DEMO_ORG_ID));
+  const scopeOrg = (q: any) =>
+    isDemoOrg
+      ? q.eq("org_id", DEMO_ORG_ID)
+      : q.or(`org_id.is.null,org_id.neq.${DEMO_ORG_ID}`);
 
   const [usersRes, sitesRes, locsRes, teamsRes, membersRes] = await Promise.all([
     scopeOrg(

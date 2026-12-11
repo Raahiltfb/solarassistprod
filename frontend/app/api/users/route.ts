@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createServiceClient } from "@/lib/supabase/server";
+import { DEMO_ORG_ID } from "@/lib/demo-seed";
 
 export const dynamic = "force-dynamic";
 
@@ -55,26 +56,40 @@ export async function GET() {
   try {
     const auth = await requireAdmin();
     if ("error" in auth) return auth.error;
-    const { service } = auth;
+    const { profile, service } = auth;
+
+    const isDemoOrg = profile.org_id === DEMO_ORG_ID;
+    const scopeOrg = (q: any) =>
+      isDemoOrg
+        ? q.eq("org_id", DEMO_ORG_ID)
+        : q.or(`org_id.is.null,org_id.neq.${DEMO_ORG_ID}`);
 
     const [profilesRes, sitesRes, locsRes, teamsRes, teamMembersRes] = await Promise.all([
-      service
-        .from("profiles")
-        .select("id, org_id, username, full_name, role, base_address, created_at")
-        .order("created_at", { ascending: false }),
-      service
-        .from("sites")
-        .select("id, name, location, service_tier, client_id, cleaning_location_id, capacity_kwp")
-        .order("name"),
-      service
-        .from("cleaning_locations")
-        .select("id, name, address")
-        .order("name"),
-      service
-        .from("technician_teams")
-        .select("id, name, color_code, is_active")
-        .eq("is_active", true)
-        .order("name"),
+      scopeOrg(
+        service
+          .from("profiles")
+          .select("id, org_id, username, full_name, role, base_address, created_at")
+          .order("created_at", { ascending: false })
+      ),
+      scopeOrg(
+        service
+          .from("sites")
+          .select("id, name, location, service_tier, client_id, cleaning_location_id, capacity_kwp")
+          .order("name")
+      ),
+      scopeOrg(
+        service
+          .from("cleaning_locations")
+          .select("id, name, address")
+          .order("name")
+      ),
+      scopeOrg(
+        service
+          .from("technician_teams")
+          .select("id, name, color_code, is_active")
+          .eq("is_active", true)
+          .order("name")
+      ),
       service
         .from("technician_team_members")
         .select("team_id, technician_id"),
