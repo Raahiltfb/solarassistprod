@@ -388,6 +388,31 @@ export function ClientReportView({
         return row;
       });
 
+  // Deduplicate group cleanings in report log when multiple sites in the same group share a cleaning event
+  const consolidatedCleanings = (() => {
+    type Entry = { key: string; item: ReportCleaningLog; label: string; count: number };
+    const result: Entry[] = [];
+    const seen = new Map<string, Entry>();
+    for (const c of cleanings) {
+      const m = typeof c.remarks === "string" ? c.remarks.match(/\[Group:\s*([^\]]+)\]/i) : null;
+      const gName = m ? m[1].trim() : null;
+      if (gName && sites.length > 1) {
+        const eventKey = `${gName.toLowerCase()}::${String(c.performed_at || "").slice(0, 16)}`;
+        const existing = seen.get(eventKey);
+        if (existing) {
+          existing.count += 1;
+          continue;
+        }
+        const entry: Entry = { key: `grp-${c.id}`, item: c, label: gName, count: 1 };
+        seen.set(eventKey, entry);
+        result.push(entry);
+      } else {
+        result.push({ key: c.id, item: c, label: c.site_name, count: 1 });
+      }
+    }
+    return result;
+  })();
+
   return (
     <div className="space-y-6">
       {/* Interactive Controls & Navigation (Hidden during Print) */}
@@ -1311,7 +1336,7 @@ export function ClientReportView({
             </div>
             <div className="flex items-center gap-2 shrink-0">
               <Badge variant="outline" className="text-xs font-mono">
-                {cleanings.length} Cleanings Recorded
+                {consolidatedCleanings.length} Cleanings Recorded
               </Badge>
               {collapsible && (
                 <ChevronDown
@@ -1342,9 +1367,16 @@ export function ClientReportView({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border print:divide-gray-200">
-                  {cleanings.map((c) => (
-                    <tr key={c.id} className="hover:bg-muted/20 print:hover:bg-transparent">
-                      <td className="p-2.5 font-semibold text-foreground print:text-black">{c.site_name}</td>
+                  {consolidatedCleanings.map(({ key, item: c, label, count }) => (
+                    <tr key={key} className="hover:bg-muted/20 print:hover:bg-transparent">
+                      <td className="p-2.5 font-semibold text-foreground print:text-black">
+                        {label}
+                        {count > 1 && (
+                          <span className="ml-1.5 text-[10px] font-normal font-mono text-muted-foreground">
+                            ({count} sites)
+                          </span>
+                        )}
+                      </td>
                       <td className="p-2.5 text-muted-foreground print:text-gray-600">{formatDateTime(c.performed_at)}</td>
                       <td className="p-2.5">
                         {c.attempt_status === "attempted_not_completed" ? (

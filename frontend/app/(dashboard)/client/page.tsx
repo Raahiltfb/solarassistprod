@@ -156,7 +156,7 @@ export default async function ClientPortfolioPage() {
     const [invRes, altRes, clnRes, woRes, tktRes, visRes, contractsRes, allClnRes, visitReqRes] = await Promise.all([
       serviceClient.from("inverters").select("*").in("site_id", siteIds),
       serviceClient.from("alerts").select("*").in("site_id", siteIds).order("triggered_at", { ascending: false }).limit(100),
-      serviceClient.from("cleaning_logs").select("*, sites(name)").in("site_id", siteIds).order("performed_at", { ascending: false }).limit(25),
+      serviceClient.from("cleaning_logs").select("*, sites(name)").in("site_id", siteIds).order("performed_at", { ascending: false }).limit(100),
       serviceClient.from("work_orders").select("*, sites(name, cleaning_location_id), tickets(id, status, title)").in("site_id", siteIds).order("created_at", { ascending: false }).limit(50),
       serviceClient.from("tickets").select("*").in("site_id", siteIds).order("created_at", { ascending: false }).limit(25),
       visitsQuery,
@@ -382,14 +382,87 @@ export default async function ClientPortfolioPage() {
   // Server action for acknowledging completed cleaning logs directly from client portal
   async function acknowledgeCleaning(formData: FormData) {
     "use server";
-    const logId = formData.get("logId") as string;
-    if (!logId) return;
+    const rawIds = ((formData.get("logIds") || formData.get("logId")) as string) || "";
+    const ids = rawIds
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (ids.length === 0) return;
     const sbService = createServiceClient();
     await sbService
       .from("cleaning_logs")
       .update({ client_acknowledged: true, client_acknowledged_at: new Date().toISOString() })
-      .eq("id", logId);
+      .in("id", ids);
     revalidatePath("/client");
+  }
+
+  // Consolidate multi-wing group cleaning logs for group clients (e.g. Alcove) into 1 card per group visit,
+  // while keeping individual-owner sites (e.g. individual flat owners in Majestica) showing their own site.
+  const clientSitesPerLocation = new Map<string, number>();
+  for (const s of sites) {
+    if (s.cleaning_location_id) {
+      clientSitesPerLocation.set(
+        s.cleaning_location_id,
+        (clientSitesPerLocation.get(s.cleaning_location_id) || 0) + 1
+      );
+    }
+  }
+
+  type DisplayCleaningVisit = {
+    key: string;
+    log: any;
+    logIds: string[];
+    displayName: string;
+    isGroup: boolean;
+    siteCount: number;
+    allAcknowledged: boolean;
+  };
+
+  const displayCleaningLogs: DisplayCleaningVisit[] = [];
+  const seenGroupVisitMap = new Map<string, DisplayCleaningVisit>();
+
+  for (const log of cleaningLogs) {
+    const siteRec = sitesMap.get(log.site_id);
+    const locId = siteRec?.cleaning_location_id || null;
+    const locInfo = locId ? locationGovernanceMap.get(locId) : null;
+    const clientOwnedInGroup = locId ? clientSitesPerLocation.get(locId) || 0 : 0;
+    const remarkGroupMatch = typeof log.remarks === "string" ? log.remarks.match(/\[Group:\s*([^\]]+)\]/i) : null;
+    const groupName = locInfo?.name || (remarkGroupMatch ? remarkGroupMatch[1].trim() : null);
+    const isMultiSiteClientGroup = Boolean(groupName && (clientOwnedInGroup > 1 || (sites.length > 1 && remarkGroupMatch)));
+
+    if (isMultiSiteClientGroup && groupName) {
+      const minuteKey = log.performed_at ? String(log.performed_at).slice(0, 16) : "unknown";
+      const eventKey = `${(locId || groupName).toLowerCase()}::${minuteKey}`;
+      const existing = seenGroupVisitMap.get(eventKey);
+      if (existing) {
+        existing.logIds.push(log.id);
+        existing.siteCount += 1;
+        existing.allAcknowledged = existing.allAcknowledged && Boolean(log.client_acknowledged);
+        continue;
+      }
+      const entry: DisplayCleaningVisit = {
+        key: `grp-${log.id}`,
+        log,
+        logIds: [log.id],
+        displayName: groupName,
+        isGroup: true,
+        siteCount: 1,
+        allAcknowledged: Boolean(log.client_acknowledged),
+      };
+      seenGroupVisitMap.set(eventKey, entry);
+      displayCleaningLogs.push(entry);
+    } else {
+      const siteName = log.sites?.name || siteRec?.name || "Solar Site";
+      displayCleaningLogs.push({
+        key: log.id,
+        log,
+        logIds: [log.id],
+        displayName: siteName,
+        isGroup: false,
+        siteCount: 1,
+        allAcknowledged: Boolean(log.client_acknowledged),
+      });
+    }
   }
 
   return (
@@ -1220,27 +1293,30 @@ export default async function ClientPortfolioPage() {
                 </CardDescription>
               </div>
               <Badge variant="outline" className="text-[11px] sm:text-xs font-mono">
-                {cleaningLogs.length} Visits
+                {displayCleaningLogs.length} Visits
               </Badge>
             </div>
           </CardHeader>
           <CardContent className="p-3 sm:p-6 pt-3 sm:pt-4 space-y-3 sm:space-y-4">
-            {cleaningLogs.length === 0 ? (
+            {displayCleaningLogs.length === 0 ? (
               <div className="text-xs text-muted-foreground text-center py-8 sm:py-10 space-y-2">
                 <CheckCircle2 className="h-8 w-8 text-emerald-500 mx-auto" />
                 <div>No historical cleaning logs recorded yet. Proofs will populate as technicians complete field work.</div>
               </div>
             ) : (
-              cleaningLogs.slice(0, 6).map((log) => {
-                const siteName = log.sites?.name || (sitesMap.get(log.site_id)?.name) || "Solar Site";
-
+              displayCleaningLogs.slice(0, 6).map(({ key, log, logIds, displayName, isGroup, siteCount, allAcknowledged }) => {
                 return (
-                  <div key={log.id} className="p-3 sm:p-4 border rounded-xl bg-card/60 space-y-2.5 sm:space-y-3 text-xs">
+                  <div key={key} className="p-3 sm:p-4 border rounded-xl bg-card/60 space-y-2.5 sm:space-y-3 text-xs">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 sm:gap-2 border-b pb-2">
                       <div className="flex items-center gap-2 min-w-0">
                         <CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0" />
                         <div className="min-w-0 truncate">
-                          <span className="font-semibold text-sm text-foreground">{siteName}</span>
+                          <span className="font-semibold text-sm text-foreground">{displayName}</span>
+                          {isGroup && siteCount > 1 && (
+                            <span className="text-muted-foreground text-[11px] ml-1.5 font-mono">
+                              ({siteCount} sites)
+                            </span>
+                          )}
                           <span className="hidden sm:inline text-muted-foreground text-xs ml-2">• Module Washing &amp; Safety Inspection</span>
                         </div>
                       </div>
@@ -1249,7 +1325,7 @@ export default async function ClientPortfolioPage() {
                           <Clock className="h-3 w-3 shrink-0" />
                           {formatDateTime(log.performed_at)}
                         </span>
-                        {log.client_acknowledged ? (
+                        {allAcknowledged ? (
                           <Badge variant="success" className="text-[10px] shrink-0">
                             <Check className="h-3 w-3 mr-1" /> Acknowledged
                           </Badge>
@@ -1264,7 +1340,7 @@ export default async function ClientPortfolioPage() {
                     {/* Evidence Viewer with Before/After Photos */}
                     <div>
                       <ClientEvidenceViewer
-                        title={`Cleaning & Safety Proofs • ${siteName}`}
+                        title={`Cleaning & Safety Proofs • ${displayName}`}
                         safetyPhotoUrl={log.safety_photo_url}
                         beforePhotoUrl={log.beforePhotoUrl || log.before_photo_url}
                         afterPhotoUrl={log.afterPhotoUrl || log.after_photo_url}
@@ -1276,11 +1352,11 @@ export default async function ClientPortfolioPage() {
                     </div>
 
                     {/* Acknowledgment action */}
-                    {!log.client_acknowledged && (
+                    {!allAcknowledged && (
                       <div className="pt-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-t text-[11px] text-muted-foreground">
                         <span className="hidden sm:inline">Confirm that cleaning results have been reviewed</span>
                         <form action={acknowledgeCleaning} className="w-full sm:w-auto">
-                          <input type="hidden" name="logId" value={log.id} />
+                          <input type="hidden" name="logIds" value={logIds.join(",")} />
                           <Button type="submit" size="sm" variant="outline" className="w-full sm:w-auto text-xs h-8 sm:h-7 gap-1">
                             <CheckCircle2 className="h-3 w-3 text-emerald-500" /> Acknowledge Service Visit
                           </Button>
