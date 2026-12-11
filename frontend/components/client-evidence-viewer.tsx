@@ -22,6 +22,7 @@ import {
   ChevronRight,
 } from "lucide-react";
 import { parsePhotoUrls } from "@/lib/photo-evidence";
+import { sanitizeClientRemarks } from "@/lib/client-sanitizer";
 
 export type EvidenceCategory = "safety" | "before" | "after" | "damage";
 
@@ -579,17 +580,17 @@ export function ClientEvidenceViewer({
                   <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
                   <span>{selectedPhoto.caption}</span>
                 </div>
-                {remarks && (
+                {sanitizeClientRemarks(remarks) && (
                   <p className="text-muted-foreground pt-1 border-t mt-1">
-                    <span className="font-medium text-foreground">Technician Log:</span> {remarks}
+                    <span className="font-medium text-foreground">Technician Log:</span> {sanitizeClientRemarks(remarks)}
                   </p>
                 )}
               </div>
             </div>
           ) : (
-            remarks && (
+            sanitizeClientRemarks(remarks) && (
               <div className="p-3 bg-muted/40 rounded-lg text-xs">
-                <span className="font-medium text-foreground">Technician Log:</span> {remarks}
+                <span className="font-medium text-foreground">Technician Log:</span> {sanitizeClientRemarks(remarks)}
               </div>
             )
           )}

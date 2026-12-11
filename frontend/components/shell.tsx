@@ -38,6 +38,14 @@ const NAV = [
     roles: ["client"],
     subPaths: [],
   },
+  {
+    href: "/settings",
+    label: "Account & Password",
+    mobileLabel: "Account",
+    icon: Settings,
+    roles: ["client"],
+    subPaths: [],
+  },
 
   // Admin & EPC Admin Roles (Primary Hub Architecture)
   {

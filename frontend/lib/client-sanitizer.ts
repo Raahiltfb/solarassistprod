@@ -7,6 +7,20 @@
 import { getTodayIST, toDateIST, isWithinAdvanceWindow, diffCalendarDays } from "./cleaning-schedule-sync";
 import { parsePhotoUrls } from "./photo-evidence";
 
+/**
+ * Strips internal operational tags (e.g. [GPS: 19.17, 73.07 (±50m)], [Group: Alcove], [Day 1/2 ...])
+ * from technician remarks before displaying them in the client portal or client reports.
+ */
+export function sanitizeClientRemarks(remarks: string | null | undefined): string {
+  if (!remarks) return "";
+  return remarks
+    .replace(/\[GPS:[^\]]*\]/gi, "")
+    .replace(/\[Group:[^\]]*\]/gi, "")
+    .replace(/\[Day\s+\d+\/\d+[^\]]*\]/gi, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
 export interface ClientInverterStatus {
   badgeText: string;
   badgeVariant: "success" | "warning" | "destructive" | "secondary";

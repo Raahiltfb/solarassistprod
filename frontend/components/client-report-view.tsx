@@ -50,6 +50,7 @@ import {
   ReferenceLine 
 } from "recharts";
 import { cn, kWh, formatDate, formatDateTime } from "@/lib/utils";
+import { sanitizeClientRemarks } from "@/lib/client-sanitizer";
 import { ClientEvidenceViewer } from "@/components/client-evidence-viewer";
 
 export interface ReportSiteData {
@@ -641,27 +642,37 @@ export function ClientReportView({
             </p>
           </div>
 
-          {/* 4. Estimated Commercial Value */}
-          <div className="p-4 border rounded-xl bg-card/60 print:bg-gray-50 print:border-gray-300 space-y-1 min-w-0 overflow-hidden">
-            <div className="text-[11px] uppercase tracking-wider font-semibold text-muted-foreground flex items-center justify-between">
-              <span>Estimated Value</span>
-              <Coins className="h-4 w-4 text-emerald-500 shrink-0" />
+          {/* 4. Estimated Commercial Value (or Installed Capacity when grid tariff is not configured) */}
+          {financialSavings ? (
+            <div className="p-4 border rounded-xl bg-card/60 print:bg-gray-50 print:border-gray-300 space-y-1 min-w-0 overflow-hidden">
+              <div className="text-[11px] uppercase tracking-wider font-semibold text-muted-foreground flex items-center justify-between">
+                <span>Estimated Value</span>
+                <Coins className="h-4 w-4 text-emerald-500 shrink-0" />
+              </div>
+              <div
+                className="font-bold truncate tracking-tight text-foreground print:text-black text-2xl sm:text-3xl font-mono"
+                title={`₹${Math.round(financialSavings).toLocaleString("en-IN")}`}
+              >
+                {`₹${Math.round(financialSavings).toLocaleString("en-IN")}`}
+              </div>
+              <p className="text-[10px] text-muted-foreground print:text-gray-600 truncate">
+                {avgTariff ? `Calculated at ₹${avgTariff.toFixed(2)}/kWh grid tariff` : "Estimated energy savings"}
+              </p>
             </div>
-            <div 
-              className={cn(
-                "font-bold truncate tracking-tight text-foreground print:text-black",
-                financialSavings 
-                  ? "text-2xl sm:text-3xl font-mono" 
-                  : "text-base sm:text-xl font-semibold text-muted-foreground py-0.5"
-              )}
-              title={financialSavings ? `₹${Math.round(financialSavings).toLocaleString("en-IN")}` : "Unconfigured"}
-            >
-              {financialSavings ? `₹${Math.round(financialSavings).toLocaleString("en-IN")}` : "Unconfigured"}
+          ) : (
+            <div className="p-4 border rounded-xl bg-card/60 print:bg-gray-50 print:border-gray-300 space-y-1 min-w-0 overflow-hidden">
+              <div className="text-[11px] uppercase tracking-wider font-semibold text-muted-foreground flex items-center justify-between">
+                <span>Installed Capacity</span>
+                <Layers className="h-4 w-4 text-emerald-500 shrink-0" />
+              </div>
+              <div className="text-2xl sm:text-3xl font-bold font-mono text-foreground print:text-black truncate">
+                {totalCapacityKwp.toFixed(2)} <span className="text-xs font-normal text-muted-foreground">kWp</span>
+              </div>
+              <p className="text-[10px] text-muted-foreground print:text-gray-600 truncate">
+                Total DC capacity covered in report
+              </p>
             </div>
-            <p className="text-[10px] text-muted-foreground print:text-gray-600 truncate">
-              {avgTariff ? `Calculated at ₹${avgTariff.toFixed(2)}/kWh grid tariff` : "Set grid tariff in site settings"}
-            </p>
-          </div>
+          )}
         </div>
 
         {/* Environmental Offset Banner */}
@@ -1395,7 +1406,7 @@ export function ClientReportView({
                           : c.damage_observed
                           ? `Condition noted: ${c.damage_type || "minor note"}`
                           : "Modules clean & verified"}
-                        {c.remarks ? ` • Note: ${c.remarks}` : ""}
+                        {sanitizeClientRemarks(c.remarks) ? ` • Note: ${sanitizeClientRemarks(c.remarks)}` : ""}
                       </td>
                       <td className="p-2.5 text-right print:hidden">
                         <ClientEvidenceViewer

@@ -378,6 +378,7 @@ export default async function ClientPortfolioPage() {
 
   const portfolioName = customerOrg?.name || profile.organization || "Solar Portfolio";
   const allSystemsHealthy = attentionSitesCount === 0;
+  const isCleaningOnlyPortfolio = sites.length > 0 && sites.every((s) => s.service_tier === "cleaning_only");
 
   // Server action for acknowledging completed cleaning logs directly from client portal
   async function acknowledgeCleaning(formData: FormData) {
@@ -522,6 +523,8 @@ export default async function ClientPortfolioPage() {
     }
   }
 
+  const scheduledCleaningsCount = displaySiteCleanings.filter((r) => r.resolution.isScheduled).length;
+
   return (
     <div className="space-y-6 sm:space-y-10 pb-8" data-testid="client-portfolio-page">
       <ClientGlobalPopups events={serviceEvents} />
@@ -533,24 +536,30 @@ export default async function ClientPortfolioPage() {
             <span className="text-[11px] sm:text-xs uppercase tracking-wider font-semibold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 px-2.5 py-0.5 rounded-full">
               Customer Portal
             </span>
-            <span className="hidden sm:inline text-xs text-muted-foreground">• Portfolio Executive Hub</span>
+            <span className="hidden sm:inline text-xs text-muted-foreground">
+              {isCleaningOnlyPortfolio ? "• Preventive Cleaning Care Hub" : "• Portfolio Executive Hub"}
+            </span>
           </div>
           <h1 className="text-2xl sm:text-3xl font-display font-semibold tracking-tight mt-1 truncate">
             {portfolioName}
           </h1>
           <p className="hidden sm:block text-sm text-muted-foreground mt-0.5 max-w-3xl">
-            24/7 automated telemetry supervision, preventive module care, and verified field operations for your solar installations.
+            {isCleaningOnlyPortfolio
+              ? "Scheduled preventive module washing, photographic before & after service verification, and on-demand technician support."
+              : "24/7 automated telemetry supervision, preventive module care, and verified field operations for your solar installations."}
           </p>
         </div>
 
-        <div className="grid grid-cols-2 sm:flex items-center gap-2 sm:gap-2.5 w-full sm:w-auto">
-          <Link href="/client/reports" className="w-full sm:w-auto">
-            <Button variant="outline" size="sm" className="w-full sm:w-auto gap-1.5 text-xs h-9">
-              <BarChart3 className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
-              <span className="sm:hidden">Reports</span>
-              <span className="hidden sm:inline">Monthly Reports</span>
-            </Button>
-          </Link>
+        <div className={`${isCleaningOnlyPortfolio ? "flex" : "grid grid-cols-2 sm:flex"} items-center gap-2 sm:gap-2.5 w-full sm:w-auto`}>
+          {!isCleaningOnlyPortfolio && (
+            <Link href="/client/reports" className="w-full sm:w-auto">
+              <Button variant="outline" size="sm" className="w-full sm:w-auto gap-1.5 text-xs h-9">
+                <BarChart3 className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+                <span className="sm:hidden">Reports</span>
+                <span className="hidden sm:inline">Monthly Reports</span>
+              </Button>
+            </Link>
+          )}
           <Link href="/client/sites" className="w-full sm:w-auto">
             <Button size="sm" className="w-full sm:w-auto gap-1.5 text-xs h-9">
               <Building2 className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
@@ -566,31 +575,35 @@ export default async function ClientPortfolioPage() {
         <span className="hidden sm:flex font-semibold text-muted-foreground px-2 items-center gap-1.5 shrink-0">
           <HelpCircle className="h-3.5 w-3.5 text-primary" /> Key Questions:
         </span>
-        <a href="#performance" className="shrink-0 whitespace-nowrap px-3 py-1.5 rounded-full sm:rounded-lg bg-card hover:bg-accent border font-medium text-foreground transition-colors flex items-center gap-1.5">
-          <Sun className="h-3.5 w-3.5 text-amber-500" />
-          <span className="sm:hidden">Performance</span>
-          <span className="hidden sm:inline">1. Plant Performance</span>
-        </a>
+        {!isCleaningOnlyPortfolio && (
+          <a href="#performance" className="shrink-0 whitespace-nowrap px-3 py-1.5 rounded-full sm:rounded-lg bg-card hover:bg-accent border font-medium text-foreground transition-colors flex items-center gap-1.5">
+            <Sun className="h-3.5 w-3.5 text-amber-500" />
+            <span className="sm:hidden">Performance</span>
+            <span className="hidden sm:inline">1. Plant Performance</span>
+          </a>
+        )}
         <a href="#active-care" className="shrink-0 whitespace-nowrap px-3 py-1.5 rounded-full sm:rounded-lg bg-card hover:bg-accent border font-medium text-foreground transition-colors flex items-center gap-1.5">
           <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" />
-          <span className="sm:hidden">Issues &amp; Care</span>
-          <span className="hidden sm:inline">2. System Issues &amp; Care</span>
+          <span className="sm:hidden">{isCleaningOnlyPortfolio ? "Support" : "Issues & Care"}</span>
+          <span className="hidden sm:inline">{isCleaningOnlyPortfolio ? "Service & Support" : "2. System Issues & Care"}</span>
         </a>
         <a href="#cleaning-schedule" className="shrink-0 whitespace-nowrap px-3 py-1.5 rounded-full sm:rounded-lg bg-card hover:bg-accent border font-medium text-foreground transition-colors flex items-center gap-1.5">
           <SprayCan className="h-3.5 w-3.5 text-primary" />
           <span className="sm:hidden">Cleaning</span>
-          <span className="hidden sm:inline">3. Cleaning Schedule</span>
+          <span className="hidden sm:inline">{isCleaningOnlyPortfolio ? "Cleaning Schedule" : "3. Cleaning Schedule"}</span>
         </a>
         <a href="#work-evidence" className="shrink-0 whitespace-nowrap px-3 py-1.5 rounded-full sm:rounded-lg bg-card hover:bg-accent border font-medium text-foreground transition-colors flex items-center gap-1.5">
           <Camera className="h-3.5 w-3.5 text-blue-500" />
           <span className="sm:hidden">Photos</span>
-          <span className="hidden sm:inline">4. Field Work &amp; Evidence</span>
+          <span className="hidden sm:inline">{isCleaningOnlyPortfolio ? "Field Work & Evidence" : "4. Field Work & Evidence"}</span>
         </a>
-        <a href="#reports-analytics" className="shrink-0 whitespace-nowrap px-3 py-1.5 rounded-full sm:rounded-lg bg-card hover:bg-accent border font-medium text-foreground transition-colors flex items-center gap-1.5">
-          <BarChart3 className="h-3.5 w-3.5 text-purple-500" />
-          <span className="sm:hidden">Analytics</span>
-          <span className="hidden sm:inline">5. Reports &amp; Analytics</span>
-        </a>
+        {!isCleaningOnlyPortfolio && (
+          <a href="#reports-analytics" className="shrink-0 whitespace-nowrap px-3 py-1.5 rounded-full sm:rounded-lg bg-card hover:bg-accent border font-medium text-foreground transition-colors flex items-center gap-1.5">
+            <BarChart3 className="h-3.5 w-3.5 text-purple-500" />
+            <span className="sm:hidden">Analytics</span>
+            <span className="hidden sm:inline">5. Reports &amp; Analytics</span>
+          </a>
+        )}
         <a href="#operational-history" className="shrink-0 whitespace-nowrap px-3 py-1.5 rounded-full sm:rounded-lg bg-card hover:bg-accent border font-medium text-foreground transition-colors flex items-center gap-1.5">
           <Clock className="h-3.5 w-3.5 text-muted-foreground" />
           <span className="sm:hidden">History</span>
@@ -598,7 +611,52 @@ export default async function ClientPortfolioPage() {
         </a>
       </div>
 
-      {/* QUESTION 1: Is my solar plant performing properly? */}
+      {/* CLEANING-ONLY PORTFOLIO EXECUTIVE BANNER */}
+      {isCleaningOnlyPortfolio ? (
+        <section className="space-y-3 sm:space-y-4">
+          <Card className="overflow-hidden border shadow-sm bg-gradient-to-r from-emerald-500/10 via-card to-card border-emerald-500/30">
+            <CardContent className="p-4 sm:p-6">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 sm:gap-6">
+                <div className="flex items-start gap-3 sm:gap-4">
+                  <div className="flex items-center justify-center h-10 w-10 sm:h-14 sm:w-14 rounded-xl sm:rounded-2xl shrink-0 bg-emerald-500/20 text-emerald-600 dark:text-emerald-400">
+                    <SprayCan className="h-5 w-5 sm:h-8 sm:w-8" />
+                  </div>
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                      <h3 className="text-base sm:text-xl font-bold tracking-tight text-foreground leading-snug">
+                        Preventive Cleaning Care Active
+                      </h3>
+                      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] sm:text-xs font-medium whitespace-nowrap border bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/25">
+                        <span className="h-1.5 w-1.5 rounded-full shrink-0 bg-emerald-500" />
+                        <span>Active Plan</span>
+                      </span>
+                    </div>
+                    <p className="text-xs sm:text-sm text-muted-foreground max-w-2xl leading-relaxed">
+                      All {sites.length} {sites.length === 1 ? "installation is" : "installations are"} covered under Solar Assist preventive module washing with photographic before &amp; after verification.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-3 divide-x bg-background/80 backdrop-blur py-2.5 sm:py-3 rounded-xl border w-full lg:w-auto lg:min-w-[340px] text-center sm:text-left">
+                  <div className="px-2.5 sm:px-4">
+                    <div className="text-[10px] sm:text-xs text-muted-foreground">Sites Covered</div>
+                    <div className="text-sm sm:text-lg font-bold font-mono text-foreground">{sites.length}</div>
+                  </div>
+                  <div className="px-2.5 sm:px-4">
+                    <div className="text-[10px] sm:text-xs text-muted-foreground">Upcoming</div>
+                    <div className="text-sm sm:text-lg font-bold font-mono text-emerald-600 dark:text-emerald-400">{scheduledCleaningsCount}</div>
+                  </div>
+                  <div className="px-2.5 sm:px-4">
+                    <div className="text-[10px] sm:text-xs text-muted-foreground">Completed Visits</div>
+                    <div className="text-sm sm:text-lg font-bold font-mono text-foreground">{displayCleaningLogs.length}</div>
+                  </div>
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+        </section>
+      ) : (
+      /* QUESTION 1: Is my solar plant performing properly? */
       <section id="performance" className="space-y-3 sm:space-y-4 scroll-mt-20">
         <div className="flex items-center justify-between">
           <div>
@@ -753,23 +811,43 @@ export default async function ClientPortfolioPage() {
             </CardContent>
           </Card>
 
-          {/* Metric 4: Financial Savings */}
-          <Card className="hover:shadow-sm transition-shadow">
-            <CardHeader className="p-3.5 sm:p-6 pb-1.5 sm:pb-2">
-              <CardDescription className="text-[10px] sm:text-xs font-medium uppercase tracking-wider flex items-center justify-between gap-1">
-                <span className="truncate">Est. Savings</span>
-                <Coins className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-emerald-500 shrink-0" />
-              </CardDescription>
-              <CardTitle className="text-xl sm:text-3xl font-bold font-mono text-foreground mt-0.5 sm:mt-1 truncate">
-                {savingsResult ? savingsResult.formatted : "Not set"}
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="p-3.5 sm:p-6 pt-0 hidden sm:block">
-              <p className="text-xs text-muted-foreground">
-                {avgTariff ? `Calculated at ₹${avgTariff.toFixed(2)}/kWh grid tariff` : "Set grid tariff in settings to calculate financial savings"}
-              </p>
-            </CardContent>
-          </Card>
+          {/* Metric 4: Financial Savings (or Installed Capacity when grid tariff is not configured) */}
+          {savingsResult ? (
+            <Card className="hover:shadow-sm transition-shadow">
+              <CardHeader className="p-3.5 sm:p-6 pb-1.5 sm:pb-2">
+                <CardDescription className="text-[10px] sm:text-xs font-medium uppercase tracking-wider flex items-center justify-between gap-1">
+                  <span className="truncate">Est. Savings</span>
+                  <Coins className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-emerald-500 shrink-0" />
+                </CardDescription>
+                <CardTitle className="text-xl sm:text-3xl font-bold font-mono text-foreground mt-0.5 sm:mt-1 truncate">
+                  {savingsResult.formatted}
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="p-3.5 sm:p-6 pt-0 hidden sm:block">
+                <p className="text-xs text-muted-foreground">
+                  {avgTariff ? `Calculated at ₹${avgTariff.toFixed(2)}/kWh grid tariff` : "Estimated solar savings"}
+                </p>
+              </CardContent>
+            </Card>
+          ) : (
+            <Card className="hover:shadow-sm transition-shadow">
+              <CardHeader className="p-3.5 sm:p-6 pb-1.5 sm:pb-2">
+                <CardDescription className="text-[10px] sm:text-xs font-medium uppercase tracking-wider flex items-center justify-between gap-1">
+                  <span className="truncate">Installed Capacity</span>
+                  <Zap className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-emerald-500 shrink-0" />
+                </CardDescription>
+                <CardTitle className="text-xl sm:text-3xl font-bold font-mono text-foreground mt-0.5 sm:mt-1 truncate">
+                  {totalCapacityKwp.toFixed(1)}{" "}
+                  <span className="text-[10px] sm:text-sm font-sans font-normal text-muted-foreground">kWp</span>
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="p-3.5 sm:p-6 pt-0 hidden sm:block">
+                <p className="text-xs text-muted-foreground">
+                  Total solar DC capacity across {sites.length} {sites.length === 1 ? "installation" : "installations"}
+                </p>
+              </CardContent>
+            </Card>
+          )}
         </div>
 
         {/* Individual Solar Sites Operational Status Grid */}
@@ -852,12 +930,21 @@ export default async function ClientPortfolioPage() {
                           <div className="text-[11px] text-muted-foreground font-medium">Energy Today</div>
                           <div className="font-semibold font-mono text-sm text-emerald-600 dark:text-emerald-400 mt-0.5">{siteTodayYield.toFixed(1)} kWh</div>
                         </div>
-                        <div>
-                          <div className="text-[11px] text-muted-foreground font-medium">Estimated Savings</div>
-                          <div className="font-semibold font-mono text-sm text-foreground mt-0.5">
-                            {siteSavings ? siteSavings.formatted : "Not configured"}
+                        {siteSavings ? (
+                          <div>
+                            <div className="text-[11px] text-muted-foreground font-medium">Estimated Savings</div>
+                            <div className="font-semibold font-mono text-sm text-foreground mt-0.5">
+                              {siteSavings.formatted}
+                            </div>
                           </div>
-                        </div>
+                        ) : (
+                          <div>
+                            <div className="text-[11px] text-muted-foreground font-medium">Inverters</div>
+                            <div className="font-semibold font-mono text-sm text-foreground mt-0.5">
+                              {siteInvs.length}
+                            </div>
+                          </div>
+                        )}
                       </div>
 
                       <div className="pt-2 border-t flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 text-xs text-muted-foreground">
@@ -887,6 +974,7 @@ export default async function ClientPortfolioPage() {
           </div>
         </div>
       </section>
+      )}
 
       {/* QUESTION 2: Is anything wrong, and what is being done about it? */}
       <section id="active-care" className="space-y-3 sm:space-y-4 scroll-mt-20">
@@ -1442,7 +1530,8 @@ export default async function ClientPortfolioPage() {
         </Card>
       </section>
 
-      {/* QUESTION 5: Where can I find reports and historical performance? */}
+      {/* QUESTION 5: Where can I find reports and historical performance? (Hidden for cleaning-only portfolios) */}
+      {!isCleaningOnlyPortfolio && (
       <section id="reports-analytics" className="space-y-3 sm:space-y-4 scroll-mt-20">
         <div className="flex items-center justify-between">
           <div>
@@ -1549,6 +1638,7 @@ export default async function ClientPortfolioPage() {
           </Card>
         </div>
       </section>
+      )}
 
       {/* SYSTEM OPERATIONAL LOG & SERVICE CARE (Moved towards the end & Collapsible by default) */}
       <section id="operational-history" className="space-y-4 scroll-mt-20">
