@@ -17,7 +17,7 @@ import { SubNav } from "@/components/sub-nav";
 import { computeSiteCleaningOverdue } from "@/lib/cleaning-schedule-sync";
 import { formatDate, formatDateTime } from "@/lib/utils";
 import { CleaningEvidenceLinks } from "@/components/cleaning-evidence-links";
-import { Search, Calendar, Camera, CheckCircle2, Clock, ShieldAlert, ArrowUpRight, MapPin, Building2, Pencil, Trash2 } from "lucide-react";
+import { Search, Calendar, Camera, CheckCircle2, Clock, ShieldAlert, ArrowUpRight, MapPin, Building2, Pencil, Trash2, ArrowLeftRight } from "lucide-react";
 import { toast } from "sonner";
 import type { CleaningVisit, CleaningLog, Site, TechnicianTeam } from "@/lib/types";
 import {
@@ -43,6 +43,30 @@ export default function CleaningVisitsPage() {
   const [userRole, setUserRole] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const isAdmin = userRole === "super_admin" || userRole === "epc_admin";
+  const isSuperAdmin = userRole === "super_admin";
+  const [swappingLogId, setSwappingLogId] = useState<string | null>(null);
+
+  async function handleSwapPhotos(logId: string) {
+    setSwappingLogId(logId);
+    try {
+      const res = await fetch("/api/cleaning/log/swap-photos", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ logId }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error(data.error || "Failed to swap photos");
+        return;
+      }
+      toast.success("Swapped Before and After photos.");
+      loadData();
+    } catch (err: any) {
+      toast.error(err?.message || "Network error swapping photos");
+    } finally {
+      setSwappingLogId(null);
+    }
+  }
 
   // Edit Visit Modal
   const [editVisit, setEditVisit] = useState<any | null>(null);
@@ -546,9 +570,26 @@ export default function CleaningVisitsPage() {
                     </CardContent>
                   </div>
 
-                  <div className="p-3 border-t bg-muted/10 text-[10px] text-muted-foreground flex justify-between">
+                  <div className="p-3 border-t bg-muted/10 text-[10px] text-muted-foreground flex items-center justify-between gap-2">
                     <span>Logged by: <strong>{log.profiles?.full_name || "Field Tech"}</strong></span>
-                    {log.next_due_on && <span>Next Due: <strong>{formatDate(log.next_due_on)}</strong></span>}
+                    <div className="flex items-center gap-2">
+                      {isSuperAdmin &&
+                        log.attempt_status !== "attempted_not_completed" &&
+                        (log.before_photo_url || log.after_photo_url) && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={swappingLogId === log.id}
+                            onClick={() => handleSwapPhotos(log.id)}
+                            className="h-6 px-2 text-[10px] gap-1"
+                          >
+                            <ArrowLeftRight className="h-3 w-3" />
+                            {swappingLogId === log.id ? "Swapping..." : "Swap Before/After"}
+                          </Button>
+                        )}
+                      {log.next_due_on && <span>Next Due: <strong>{formatDate(log.next_due_on)}</strong></span>}
+                    </div>
                   </div>
                 </Card>
               );

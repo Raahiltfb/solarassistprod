@@ -14,7 +14,7 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DialogT
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "sonner";
-import { Camera, Plus, Calendar, CheckCircle2, AlertCircle, Wrench, Clock, ShieldAlert, Settings, Pencil, Trash2, Building2 } from "lucide-react";
+import { Camera, Plus, Calendar, CheckCircle2, AlertCircle, Wrench, Clock, ShieldAlert, Settings, Pencil, Trash2, Building2, ArrowLeftRight } from "lucide-react";
 import { formatDate, formatDateTime } from "@/lib/utils";
 import type { CleaningLog, CleaningLocation, Site, Profile, SiteCleaningRule } from "@/lib/types";
 import { SiteRuleDialog } from "@/components/cleaning/site-rule-dialog";
@@ -82,6 +82,30 @@ export default function CleaningPage() {
 
   const sb = createClient();
   const isAdmin = userRole === "super_admin" || userRole === "epc_admin";
+  const isSuperAdmin = userRole === "super_admin";
+  const [swappingKey, setSwappingKey] = useState<string | null>(null);
+
+  async function handleSwapBeforeAfter(key: string, logIds: string[]) {
+    setSwappingKey(key);
+    try {
+      const res = await fetch("/api/cleaning/log/swap-photos", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ logIds }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error(data.error || "Failed to swap photos");
+        return;
+      }
+      toast.success("Swapped Before and After photos.");
+      load();
+    } catch (err: any) {
+      toast.error(err?.message || "Network error swapping photos");
+    } finally {
+      setSwappingKey(null);
+    }
+  }
 
   async function load() {
     const now = new Date();
@@ -1001,6 +1025,7 @@ export default function CleaningPage() {
                     type GroupedLogEntry = {
                       key: string;
                       log: (typeof logs)[number];
+                      logIds: string[];
                       isGroup: boolean;
                       groupName: string | null;
                       siteCount: number;
@@ -1022,11 +1047,13 @@ export default function CleaningPage() {
                         const existing = seenGroupEvents.get(eventKey);
                         if (existing) {
                           existing.siteCount += 1;
+                          existing.logIds.push(l.id);
                           continue;
                         }
                         const entry: GroupedLogEntry = {
                           key: `grp-${l.id}`,
                           log: l,
+                          logIds: [l.id],
                           isGroup: true,
                           groupName,
                           siteCount: 1,
@@ -1037,6 +1064,7 @@ export default function CleaningPage() {
                         consolidated.push({
                           key: l.id,
                           log: l,
+                          logIds: [l.id],
                           isGroup: false,
                           groupName: null,
                           siteCount: 1,
@@ -1044,7 +1072,7 @@ export default function CleaningPage() {
                       }
                     }
 
-                    return consolidated.map(({ key, log: l, isGroup, groupName, siteCount }) => {
+                    return consolidated.map(({ key, log: l, logIds, isGroup, groupName, siteCount }) => {
                       const crew = isAdmin
                         ? resolveCleaningLogCrew(l, [...logVisits, ...canonicalVisits], allTeams)
                         : null;
@@ -1104,16 +1132,34 @@ export default function CleaningPage() {
                             </div>
                           </TableCell>
                           <TableCell className="py-3.5 px-6 text-right">
-                            <CleaningEvidenceLinks
-                              safetyPhotoUrl={(l as any).safety_photo_url}
-                              beforePhotoUrl={l.before_photo_url}
-                              afterPhotoUrl={l.after_photo_url}
-                              damagePhotoUrl={(l as any).damage_photo_url}
-                              damageObserved={(l as any).damage_observed}
-                              damageType={(l as any).damage_type}
-                              remarks={l.remarks}
-                              className="justify-end"
-                            />
+                            <div className="flex flex-col items-end gap-1.5">
+                              <CleaningEvidenceLinks
+                                safetyPhotoUrl={(l as any).safety_photo_url}
+                                beforePhotoUrl={l.before_photo_url}
+                                afterPhotoUrl={l.after_photo_url}
+                                damagePhotoUrl={(l as any).damage_photo_url}
+                                damageObserved={(l as any).damage_observed}
+                                damageType={(l as any).damage_type}
+                                remarks={l.remarks}
+                                className="justify-end"
+                              />
+                              {isSuperAdmin &&
+                                (l as any).attempt_status !== "attempted_not_completed" &&
+                                (l.before_photo_url || l.after_photo_url) && (
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="sm"
+                                    disabled={swappingKey === key}
+                                    onClick={() => handleSwapBeforeAfter(key, logIds)}
+                                    className="h-6 px-2 text-[10px] text-muted-foreground hover:text-foreground gap-1"
+                                    title="Swap Before and After photos"
+                                  >
+                                    <ArrowLeftRight className="h-3 w-3" />
+                                    {swappingKey === key ? "Swapping..." : "Swap Before/After"}
+                                  </Button>
+                                )}
+                            </div>
                           </TableCell>
                         </TableRow>
                       );
