@@ -36,6 +36,13 @@ function parseGroupInfo(rationale: string | null | undefined) {
   if (!m) return null;
   return { locationId: m[1], locationName: m[2], count: Number(m[3]) || 1, cleanText: rationale.replace(GROUP_TAG_RE, "").trim() };
 }
+
+function getTeamMemberNames(team: any): string[] {
+  const members = Array.isArray(team?.technician_team_members) ? team.technician_team_members : [];
+  return members
+    .map((m: any) => m?.profiles?.full_name || m?.profiles?.username || null)
+    .filter((n: any): n is string => typeof n === "string" && n.trim().length > 0);
+}
 import { Site, TechnicianTeam, CleaningPlanAssignment, SiteCleaningRule } from "@/lib/types";
 import { validateAssignmentConstraint, getIsoWeekday, validateDragDropCellPlacement, buildGeographicClusters } from "@/lib/cleaning-scheduler";
 
@@ -349,6 +356,12 @@ export function PlannerMatrix({
                 )}
               </div>
 
+              {getTeamMemberNames(team).length > 0 && (
+                <div className="text-[11px] text-muted-foreground leading-snug">
+                  {getTeamMemberNames(team).join(", ")}
+                </div>
+              )}
+
               <div className="grid grid-cols-3 gap-2 text-xs font-mono border-t pt-2 text-muted-foreground">
                 <div>
                   <div className="text-[10px] uppercase font-sans">Visits</div>
@@ -461,6 +474,11 @@ export function PlannerMatrix({
                         />
                         <span className="text-foreground font-bold text-sm break-words leading-tight">{team.name}</span>
                       </div>
+                      {getTeamMemberNames(team).length > 0 && (
+                        <div className="pl-5 text-[11px] font-normal text-muted-foreground leading-snug">
+                          {getTeamMemberNames(team).join(", ")}
+                        </div>
+                      )}
                     </td>
 
                     {/* Generous Width Day Cells */}
@@ -697,7 +715,14 @@ export function PlannerMatrix({
                               className="h-2.5 w-2.5 rounded-full shrink-0"
                               style={{ backgroundColor: t.color_code || "#10b981" }}
                             />
-                            <span className="truncate flex-1">{t.name}</span>
+                            <span className="min-w-0 flex-1">
+                              <span className="block truncate">{t.name}</span>
+                              {getTeamMemberNames(t).length > 0 && (
+                                <span className="block truncate text-[10px] font-normal text-muted-foreground">
+                                  {getTeamMemberNames(t).join(", ")}
+                                </span>
+                              )}
+                            </span>
                             {checked && <CheckCircle2 className="h-3.5 w-3.5 text-primary shrink-0" />}
                           </button>
                         );
