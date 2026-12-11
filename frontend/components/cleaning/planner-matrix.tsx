@@ -72,12 +72,12 @@ export function PlannerMatrix({
 }: PlannerMatrixProps) {
   const [selectedAssignment, setSelectedAssignment] = useState<CleaningPlanAssignment | null>(null);
   const [editDialogOpen, setEditDialogOpen] = useState(false);
-  const [targetTeamId, setTargetTeamId] = useState("");
+  const [targetTeamIds, setTargetTeamIds] = useState<string[]>([]);
   const [targetDateStr, setTargetDateStr] = useState("");
 
   const [manualDialogOpen, setManualDialogOpen] = useState(false);
   const [manualSiteId, setManualSiteId] = useState("");
-  const [manualTeamId, setManualTeamId] = useState("");
+  const [manualTeamIds, setManualTeamIds] = useState<string[]>([]);
   const [manualDateStr, setManualDateStr] = useState("");
 
   // Drag & Drop Rescheduling State
@@ -219,24 +219,92 @@ export function PlannerMatrix({
     setHoveredCellKey(null);
   }
 
+  function getRequiredTeamsForTarget(siteOrGroupId: string): number {
+    if (!siteOrGroupId) return 1;
+    if (siteOrGroupId.startsWith("group:")) {
+      const locId = siteOrGroupId.slice(6);
+      const loc = locations.find((l) => l.id === locId);
+      const memberSites: Site[] = loc?.sites || sites.filter((s) => s.cleaning_location_id === locId);
+      const maxRuleTeams = memberSites.reduce(
+        (max, s) => Math.max(max, Number(ruleMap.get(s.id)?.required_teams || 1)),
+        1
+      );
+      const fromTechs = loc?.required_technicians ? Math.ceil(Number(loc.required_technicians) / 2) : 1;
+      return Math.max(1, maxRuleTeams, fromTechs);
+    }
+    const site = siteMap.get(siteOrGroupId);
+    const ruleTeams = Number(ruleMap.get(siteOrGroupId)?.required_teams || 1);
+    const loc = site?.cleaning_location_id
+      ? locations.find((l) => l.id === site.cleaning_location_id)
+      : null;
+    const fromTechs = loc?.required_technicians ? Math.ceil(Number(loc.required_technicians) / 2) : 1;
+    return Math.max(1, ruleTeams, fromTechs);
+  }
+
+  function getSiblingTeamAssignments(assign: CleaningPlanAssignment): CleaningPlanAssignment[] {
+    const cleanDate = assign.scheduled_date.split("T")[0];
+    const grp = parseGroupInfo(assign.scheduler_rationale);
+    return assignments.filter((a) => {
+      if (a.scheduled_date.split("T")[0] !== cleanDate) return false;
+      if (grp) {
+        const aGrp = parseGroupInfo(a.scheduler_rationale);
+        return aGrp?.locationId === grp.locationId;
+      }
+      return a.site_id === assign.site_id;
+    });
+  }
+
   function handleOpenEdit(assign: CleaningPlanAssignment) {
     setSelectedAssignment(assign);
-    setTargetTeamId(assign.team_id);
+    const siblings = getSiblingTeamAssignments(assign);
+    const existingTeamIds = Array.from(new Set(siblings.map((s) => s.team_id).filter(Boolean)));
+    setTargetTeamIds(existingTeamIds.length > 0 ? existingTeamIds : [assign.team_id]);
     setTargetDateStr(assign.scheduled_date);
     setEditDialogOpen(true);
   }
 
   function handleSaveEdit() {
-    if (selectedAssignment && targetTeamId && targetDateStr) {
-      onUpdateAssignment(selectedAssignment.id, targetTeamId, targetDateStr);
-      setEditDialogOpen(false);
-      setSelectedAssignment(null);
+    if (!selectedAssignment || targetTeamIds.length === 0 || !targetDateStr) {
+      toast.error("Please select at least one team and a scheduled date.");
+      return;
     }
+
+    const cleanDate = targetDateStr.split("T")[0];
+    const grp = parseGroupInfo(selectedAssignment.scheduler_rationale);
+    const targetRef = grp ? `group:${grp.locationId}` : selectedAssignment.site_id;
+    const siblings = getSiblingTeamAssignments(selectedAssignment);
+    const siblingByTeam = new Map(siblings.map((s) => [s.team_id, s]));
+
+    // Case 1: User replaced 1 team with 1 different team -> update in place
+    if (siblings.length === 1 && targetTeamIds.length === 1) {
+      onUpdateAssignment(siblings[0].id, targetTeamIds[0], cleanDate);
+    } else {
+      // Update any retained team assignments (e.g. if date changed)
+      for (const s of siblings) {
+        if (targetTeamIds.includes(s.team_id)) {
+          if (s.scheduled_date.split("T")[0] !== cleanDate) {
+            onUpdateAssignment(s.id, s.team_id, cleanDate);
+          }
+        } else {
+          onRemoveAssignment(s.id);
+        }
+      }
+      // Add any newly selected teams on the same site + date
+      for (const tId of targetTeamIds) {
+        if (!siblingByTeam.has(tId)) {
+          onAddManualAssignment(targetRef, tId, cleanDate);
+        }
+      }
+    }
+
+    setEditDialogOpen(false);
+    setSelectedAssignment(null);
   }
 
   function handleOpenManual(teamId?: string, day?: number) {
     setManualSiteId(sites[0]?.id || "");
-    setManualTeamId(teamId || teams[0]?.id || "");
+    const initialTeam = teamId || teams[0]?.id || "";
+    setManualTeamIds(initialTeam ? [initialTeam] : []);
 
     const dayStr = day ? String(day).padStart(2, "0") : "01";
     const mStr = String(month).padStart(2, "0");
@@ -245,10 +313,14 @@ export function PlannerMatrix({
   }
 
   function handleSaveManual() {
-    if (manualSiteId && manualTeamId && manualDateStr) {
-      onAddManualAssignment(manualSiteId, manualTeamId, manualDateStr);
-      setManualDialogOpen(false);
+    if (!manualSiteId || manualTeamIds.length === 0 || !manualDateStr) {
+      toast.error("Please select a site/group, at least one team, and a date.");
+      return;
     }
+    for (const tId of manualTeamIds) {
+      onAddManualAssignment(manualSiteId, tId, manualDateStr);
+    }
+    setManualDialogOpen(false);
   }
 
   return (
@@ -582,21 +654,63 @@ export function PlannerMatrix({
                 </div>
               )}
 
-              <div className="space-y-2">
-                <Label>Assigned Team</Label>
-                <Select value={targetTeamId} onValueChange={setTargetTeamId}>
-                  <SelectTrigger className="text-xs h-9">
-                    <SelectValue placeholder="Select Team" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {teams.map((t) => (
-                      <SelectItem key={t.id} value={t.id} className="text-xs">
-                        {t.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
+              {(() => {
+                const grp = parseGroupInfo(selectedAssignment.scheduler_rationale);
+                const reqTeams = getRequiredTeamsForTarget(
+                  grp ? `group:${grp.locationId}` : selectedAssignment.site_id
+                );
+                return (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <Label>Assigned Team{reqTeams > 1 ? "s" : ""}</Label>
+                      <span
+                        className={`text-[11px] font-mono px-2 py-0.5 rounded-full border ${
+                          targetTeamIds.length >= reqTeams
+                            ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30"
+                            : "bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30"
+                        }`}
+                      >
+                        {targetTeamIds.length} / {reqTeams} {reqTeams === 1 ? "team" : "teams"} selected
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      {teams.map((t) => {
+                        const checked = targetTeamIds.includes(t.id);
+                        return (
+                          <button
+                            key={t.id}
+                            type="button"
+                            onClick={() => {
+                              setTargetTeamIds((prev) =>
+                                prev.includes(t.id)
+                                  ? prev.filter((id) => id !== t.id)
+                                  : [...prev, t.id]
+                              );
+                            }}
+                            className={`flex items-center gap-2 px-3 py-2 rounded-lg border text-xs font-medium transition-colors text-left ${
+                              checked
+                                ? "bg-primary/10 border-primary text-foreground ring-1 ring-primary/30"
+                                : "bg-background border-border text-muted-foreground hover:bg-muted/40"
+                            }`}
+                          >
+                            <span
+                              className="h-2.5 w-2.5 rounded-full shrink-0"
+                              style={{ backgroundColor: t.color_code || "#10b981" }}
+                            />
+                            <span className="truncate flex-1">{t.name}</span>
+                            {checked && <CheckCircle2 className="h-3.5 w-3.5 text-primary shrink-0" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {reqTeams > 1 && targetTeamIds.length < reqTeams && (
+                      <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                        This site is configured to require {reqTeams} teams. Select {reqTeams - targetTeamIds.length} more team{reqTeams - targetTeamIds.length === 1 ? "" : "s"}.
+                      </p>
+                    )}
+                  </div>
+                );
+              })()}
 
               <div className="space-y-2">
                 <Label>Scheduled Date</Label>
@@ -677,21 +791,60 @@ export function PlannerMatrix({
               </Select>
             </div>
 
-            <div className="space-y-2">
-              <Label>Assigned Team</Label>
-              <Select value={manualTeamId} onValueChange={setManualTeamId}>
-                <SelectTrigger className="text-xs h-9">
-                  <SelectValue placeholder="Select Team" />
-                </SelectTrigger>
-                <SelectContent>
-                  {teams.map((t) => (
-                    <SelectItem key={t.id} value={t.id} className="text-xs">
-                      {t.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
+            {(() => {
+              const reqTeams = getRequiredTeamsForTarget(manualSiteId);
+              return (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <Label>Assigned Team{reqTeams > 1 ? "s" : ""}</Label>
+                    <span
+                      className={`text-[11px] font-mono px-2 py-0.5 rounded-full border ${
+                        manualTeamIds.length >= reqTeams
+                          ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30"
+                          : "bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30"
+                      }`}
+                    >
+                      {manualTeamIds.length} / {reqTeams} {reqTeams === 1 ? "team" : "teams"} selected
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    {teams.map((t) => {
+                      const checked = manualTeamIds.includes(t.id);
+                      return (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => {
+                            setManualTeamIds((prev) =>
+                              prev.includes(t.id)
+                                ? prev.filter((id) => id !== t.id)
+                                : [...prev, t.id]
+                            );
+                          }}
+                          className={`flex items-center gap-2 px-3 py-2 rounded-lg border text-xs font-medium transition-colors text-left ${
+                            checked
+                              ? "bg-primary/10 border-primary text-foreground ring-1 ring-primary/30"
+                              : "bg-background border-border text-muted-foreground hover:bg-muted/40"
+                          }`}
+                        >
+                          <span
+                            className="h-2.5 w-2.5 rounded-full shrink-0"
+                            style={{ backgroundColor: t.color_code || "#10b981" }}
+                          />
+                          <span className="truncate flex-1">{t.name}</span>
+                          {checked && <CheckCircle2 className="h-3.5 w-3.5 text-primary shrink-0" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {reqTeams > 1 && manualTeamIds.length < reqTeams && (
+                    <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                      This site requires {reqTeams} teams. Select {reqTeams - manualTeamIds.length} more team{reqTeams - manualTeamIds.length === 1 ? "" : "s"}.
+                    </p>
+                  )}
+                </div>
+              );
+            })()}
 
             <div className="space-y-2">
               <Label>Scheduled Date</Label>

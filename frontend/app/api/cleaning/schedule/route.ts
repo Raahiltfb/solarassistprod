@@ -612,6 +612,7 @@ export async function POST(req: Request) {
         .eq("plan_id", plan.id)
         .eq("site_id", primarySite.id)
         .eq("scheduled_date", scheduledDate)
+        .eq("team_id", resolvedTeamId)
         .maybeSingle();
 
       if (existingAssign) {
@@ -658,12 +659,14 @@ export async function POST(req: Request) {
     if (isGroup) {
       const { data: existingLocVisits } = await service
         .from("cleaning_visits")
-        .select("id, scheduled_date, visit_sequence_in_month, status")
+        .select("id, scheduled_date, assigned_team_id, visit_sequence_in_month, status")
         .eq("cleaning_location_id", location.id)
         .eq("cycle_period", cyclePeriod)
         .neq("status", "cancelled");
 
-      const visitOnDate = (existingLocVisits || []).find((v: any) => v.scheduled_date === scheduledDate);
+      const visitOnDate = (existingLocVisits || []).find(
+        (v: any) => v.scheduled_date === scheduledDate && v.assigned_team_id === resolvedTeamId
+      );
       if (visitOnDate) {
         await service
           .from("cleaning_visits")
@@ -726,12 +729,14 @@ export async function POST(req: Request) {
     } else {
       const { data: existingSiteVisits } = await service
         .from("cleaning_visits")
-        .select("id, scheduled_date, visit_sequence_in_month, status")
+        .select("id, scheduled_date, assigned_team_id, visit_sequence_in_month, status")
         .eq("site_id", primarySite.id)
         .eq("cycle_period", cyclePeriod)
         .neq("status", "cancelled");
 
-      const visitOnDate = (existingSiteVisits || []).find((v: any) => v.scheduled_date === scheduledDate);
+      const visitOnDate = (existingSiteVisits || []).find(
+        (v: any) => v.scheduled_date === scheduledDate && v.assigned_team_id === resolvedTeamId
+      );
       if (visitOnDate) {
         await service
           .from("cleaning_visits")
@@ -790,6 +795,7 @@ export async function POST(req: Request) {
       .select("id")
       .eq("site_id", primarySite.id)
       .eq("scheduled_date", scheduledDate)
+      .eq("team_id", resolvedTeamId)
       .eq("type", "cleaning")
       .neq("status", "cancelled")
       .maybeSingle();
