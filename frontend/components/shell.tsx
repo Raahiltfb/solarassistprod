@@ -58,10 +58,10 @@ const NAV = [
   },
   {
     href: "/overview",
-    label: "Fleet Overview",
-    mobileLabel: "Fleet",
+    label: "Director's View",
+    mobileLabel: "Director",
     icon: Activity,
-    roles: ["super_admin", "epc_admin"],
+    roles: ["super_admin"],
     subPaths: [],
   },
   {

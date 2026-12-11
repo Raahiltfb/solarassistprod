@@ -202,7 +202,7 @@ export default async function FleetOverviewPage() {
             <Activity className="h-7 w-7 text-primary" />
             <span>
               {canViewFinancials
-                ? "Executive Commercial & Fleet Operations"
+                ? "Director's View"
                 : "Fleet Operations & Asset Performance"}
             </span>
           </h1>
