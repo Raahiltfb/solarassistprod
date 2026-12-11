@@ -465,6 +465,63 @@ export default async function ClientPortfolioPage() {
     }
   }
 
+  // Consolidate Cleaning Schedule rows by Site Group for multi-site group clients (e.g. Alcove),
+  // while individual-owner clients (e.g. Majestica flat owners) still see their own individual site.
+  type DisplayScheduleRow = {
+    key: string;
+    displayName: string;
+    location: string;
+    lastCleanedOn: string | null;
+    resolution: (typeof siteCleanings)[number]["resolution"];
+    isGroup: boolean;
+    siteCount: number;
+    href: string;
+  };
+
+  const displaySiteCleanings: DisplayScheduleRow[] = [];
+  const seenScheduleGroups = new Set<string>();
+
+  for (const sc of siteCleanings) {
+    const locId = sc.site.cleaning_location_id || null;
+    const locInfo = locId ? locationGovernanceMap.get(locId) : null;
+    const ownedCount = locId ? clientSitesPerLocation.get(locId) || 0 : 0;
+
+    if (locId && locInfo && ownedCount > 1) {
+      if (seenScheduleGroups.has(locId)) continue;
+      seenScheduleGroups.add(locId);
+
+      const groupEntries = siteCleanings.filter((item) => item.site.cleaning_location_id === locId);
+      const scheduledEntry = groupEntries.find((e) => e.resolution.isScheduled) || groupEntries[0];
+      const latestCleaned = groupEntries
+        .map((e) => e.site.last_cleaned_on)
+        .filter(Boolean)
+        .sort()
+        .reverse()[0] || null;
+
+      displaySiteCleanings.push({
+        key: `sched-grp-${locId}`,
+        displayName: locInfo.name,
+        location: scheduledEntry.site.location || "",
+        lastCleanedOn: latestCleaned,
+        resolution: scheduledEntry.resolution,
+        isGroup: true,
+        siteCount: groupEntries.length,
+        href: "/client/sites",
+      });
+    } else {
+      displaySiteCleanings.push({
+        key: sc.site.id,
+        displayName: sc.site.name,
+        location: sc.site.location || "",
+        lastCleanedOn: sc.site.last_cleaned_on || null,
+        resolution: sc.resolution,
+        isGroup: false,
+        siteCount: 1,
+        href: `/client/sites/${sc.site.id}`,
+      });
+    }
+  }
+
   return (
     <div className="space-y-6 sm:space-y-10 pb-8" data-testid="client-portfolio-page">
       <ClientGlobalPopups events={serviceEvents} />
@@ -1115,20 +1172,27 @@ export default async function ClientPortfolioPage() {
           <CardContent className="p-0">
             {/* Sleek Mobile Card List */}
             <div className="md:hidden divide-y">
-              {siteCleanings.map(({ site: s, resolution: res }) => {
-                const daysAgo = s.last_cleaned_on
-                  ? Math.round((new Date(todayStr + "T00:00:00").getTime() - new Date(s.last_cleaned_on.slice(0, 10) + "T00:00:00").getTime()) / 86400000)
+              {displaySiteCleanings.map(({ key, displayName, lastCleanedOn, resolution: res, isGroup, siteCount, href }) => {
+                const daysAgo = lastCleanedOn
+                  ? Math.round((new Date(todayStr + "T00:00:00").getTime() - new Date(lastCleanedOn.slice(0, 10) + "T00:00:00").getTime()) / 86400000)
                   : null;
 
                 return (
                   <Link
-                    key={`mobile-clean-${s.id}`}
-                    href={`/client/sites/${s.id}`}
+                    key={`mobile-clean-${key}`}
+                    href={href}
                     className="block p-3.5 hover:bg-muted/20 transition-colors space-y-2.5"
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <div className="font-semibold text-sm text-foreground truncate">{s.name}</div>
+                        <div className="font-semibold text-sm text-foreground truncate">
+                          {displayName}
+                          {isGroup && siteCount > 1 && (
+                            <span className="text-[11px] font-normal text-muted-foreground ml-1.5 font-mono">
+                              ({siteCount} sites)
+                            </span>
+                          )}
+                        </div>
                         <div className="text-[11px] text-muted-foreground">Every {res.cycleDays} days</div>
                       </div>
                       <Badge
@@ -1150,7 +1214,7 @@ export default async function ClientPortfolioPage() {
                       <div>
                         <div className="text-[10px] text-muted-foreground">Last Cleaned</div>
                         <div className="font-medium text-foreground">
-                          {s.last_cleaned_on ? formatDate(s.last_cleaned_on) : "Never"}
+                          {lastCleanedOn ? formatDate(lastCleanedOn) : "Never"}
                         </div>
                         {daysAgo !== null && (
                           <div className="text-[10px] text-muted-foreground">
@@ -1189,23 +1253,30 @@ export default async function ClientPortfolioPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y">
-                  {siteCleanings.map(({ site: s, resolution: res }) => {
-                    const daysAgo = s.last_cleaned_on
-                      ? Math.round((new Date(todayStr + "T00:00:00").getTime() - new Date(s.last_cleaned_on.slice(0, 10) + "T00:00:00").getTime()) / 86400000)
+                  {displaySiteCleanings.map(({ key, displayName, location, lastCleanedOn, resolution: res, isGroup, siteCount, href }) => {
+                    const daysAgo = lastCleanedOn
+                      ? Math.round((new Date(todayStr + "T00:00:00").getTime() - new Date(lastCleanedOn.slice(0, 10) + "T00:00:00").getTime()) / 86400000)
                       : null;
 
                     return (
-                      <tr key={s.id} className="hover:bg-muted/10 transition-colors">
+                      <tr key={key} className="hover:bg-muted/10 transition-colors">
                         <td className="py-3 px-4 font-medium text-foreground">
-                          <div>{s.name}</div>
+                          <div>
+                            {displayName}
+                            {isGroup && siteCount > 1 && (
+                              <span className="text-[11px] font-normal text-muted-foreground ml-1.5 font-mono">
+                                ({siteCount} sites)
+                              </span>
+                            )}
+                          </div>
                           <div className="text-[11px] text-muted-foreground flex items-center gap-1">
-                            <MapPin className="h-3 w-3" /> {s.location}
+                            <MapPin className="h-3 w-3" /> {location}
                           </div>
                         </td>
                         <td className="py-3 px-4">
-                          {s.last_cleaned_on ? (
+                          {lastCleanedOn ? (
                             <div>
-                              <div className="font-medium text-foreground">{formatDate(s.last_cleaned_on)}</div>
+                              <div className="font-medium text-foreground">{formatDate(lastCleanedOn)}</div>
                               <div className="text-[10px] text-muted-foreground">
                                 {daysAgo === 0 ? "Completed today" : daysAgo === 1 ? "1 day ago" : `${daysAgo} days ago`}
                               </div>
@@ -1245,9 +1316,9 @@ export default async function ClientPortfolioPage() {
                           </Badge>
                         </td>
                         <td className="py-3 px-4 text-right">
-                          <Link href={`/client/sites/${s.id}`}>
+                          <Link href={href}>
                             <Button variant="ghost" size="sm" className="h-7 text-xs gap-1">
-                              View Site <ChevronRight className="h-3 w-3" />
+                              {isGroup ? "View Sites" : "View Site"} <ChevronRight className="h-3 w-3" />
                             </Button>
                           </Link>
                         </td>
