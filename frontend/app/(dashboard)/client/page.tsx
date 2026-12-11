@@ -393,76 +393,95 @@ export default async function ClientPortfolioPage() {
   }
 
   return (
-    <div className="space-y-10" data-testid="client-portfolio-page">
+    <div className="space-y-6 sm:space-y-10 pb-8" data-testid="client-portfolio-page">
       <ClientGlobalPopups events={serviceEvents} />
 
       {/* Portfolio Header */}
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b pb-5">
-        <div>
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 border-b pb-4 sm:pb-5">
+        <div className="min-w-0">
           <div className="flex items-center gap-2">
-            <span className="text-xs uppercase tracking-wider font-semibold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 px-2.5 py-0.5 rounded-full">
+            <span className="text-[11px] sm:text-xs uppercase tracking-wider font-semibold text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 px-2.5 py-0.5 rounded-full">
               Customer Portal
             </span>
-            <span className="text-xs text-muted-foreground">• Portfolio Executive Hub</span>
+            <span className="hidden sm:inline text-xs text-muted-foreground">• Portfolio Executive Hub</span>
           </div>
-          <h1 className="text-3xl font-display font-semibold tracking-tight mt-1">
+          <h1 className="text-2xl sm:text-3xl font-display font-semibold tracking-tight mt-1 truncate">
             {portfolioName}
           </h1>
-          <p className="text-sm text-muted-foreground mt-0.5 max-w-3xl">
+          <p className="hidden sm:block text-sm text-muted-foreground mt-0.5 max-w-3xl">
             24/7 automated telemetry supervision, preventive module care, and verified field operations for your solar installations.
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5">
-          <Link href="/client/reports">
-            <Button variant="outline" className="gap-2 text-xs">
-              <BarChart3 className="h-4 w-4" /> Monthly Reports
+        <div className="grid grid-cols-2 sm:flex items-center gap-2 sm:gap-2.5 w-full sm:w-auto">
+          <Link href="/client/reports" className="w-full sm:w-auto">
+            <Button variant="outline" size="sm" className="w-full sm:w-auto gap-1.5 text-xs h-9">
+              <BarChart3 className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+              <span className="sm:hidden">Reports</span>
+              <span className="hidden sm:inline">Monthly Reports</span>
             </Button>
           </Link>
-          <Link href="/client/sites">
-            <Button className="gap-2 text-xs">
-              <Building2 className="h-4 w-4" /> View All Sites ({sites.length})
+          <Link href="/client/sites" className="w-full sm:w-auto">
+            <Button size="sm" className="w-full sm:w-auto gap-1.5 text-xs h-9">
+              <Building2 className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+              <span className="sm:hidden">Sites ({sites.length})</span>
+              <span className="hidden sm:inline">View All Sites ({sites.length})</span>
             </Button>
           </Link>
         </div>
       </div>
 
-      {/* Customer Question Navigation / Quick Links Bar */}
-      <div className="flex flex-wrap items-center gap-2 p-2 bg-muted/30 rounded-xl border text-xs">
-        <span className="font-semibold text-muted-foreground px-2 flex items-center gap-1.5 shrink-0">
+      {/* Customer Question Navigation / Quick Links Bar — Single horizontal scroll strip on mobile */}
+      <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar py-0.5 -mx-1 px-1 sm:mx-0 sm:flex-wrap sm:p-2 sm:bg-muted/30 sm:rounded-xl sm:border text-xs">
+        <span className="hidden sm:flex font-semibold text-muted-foreground px-2 items-center gap-1.5 shrink-0">
           <HelpCircle className="h-3.5 w-3.5 text-primary" /> Key Questions:
         </span>
-        <a href="#performance" className="px-3 py-1.5 rounded-lg bg-card hover:bg-accent border font-medium text-foreground transition-colors flex items-center gap-1.5">
-          <Sun className="h-3.5 w-3.5 text-amber-500" /> 1. Plant Performance
+        <a href="#performance" className="shrink-0 whitespace-nowrap px-3 py-1.5 rounded-full sm:rounded-lg bg-card hover:bg-accent border font-medium text-foreground transition-colors flex items-center gap-1.5">
+          <Sun className="h-3.5 w-3.5 text-amber-500" />
+          <span className="sm:hidden">Performance</span>
+          <span className="hidden sm:inline">1. Plant Performance</span>
         </a>
-        <a href="#active-care" className="px-3 py-1.5 rounded-lg bg-card hover:bg-accent border font-medium text-foreground transition-colors flex items-center gap-1.5">
-          <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" /> 2. System Issues & Care
+        <a href="#active-care" className="shrink-0 whitespace-nowrap px-3 py-1.5 rounded-full sm:rounded-lg bg-card hover:bg-accent border font-medium text-foreground transition-colors flex items-center gap-1.5">
+          <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" />
+          <span className="sm:hidden">Issues &amp; Care</span>
+          <span className="hidden sm:inline">2. System Issues &amp; Care</span>
         </a>
-        <a href="#cleaning-schedule" className="px-3 py-1.5 rounded-lg bg-card hover:bg-accent border font-medium text-foreground transition-colors flex items-center gap-1.5">
-          <SprayCan className="h-3.5 w-3.5 text-primary" /> 3. Cleaning Schedule
+        <a href="#cleaning-schedule" className="shrink-0 whitespace-nowrap px-3 py-1.5 rounded-full sm:rounded-lg bg-card hover:bg-accent border font-medium text-foreground transition-colors flex items-center gap-1.5">
+          <SprayCan className="h-3.5 w-3.5 text-primary" />
+          <span className="sm:hidden">Cleaning</span>
+          <span className="hidden sm:inline">3. Cleaning Schedule</span>
         </a>
-        <a href="#work-evidence" className="px-3 py-1.5 rounded-lg bg-card hover:bg-accent border font-medium text-foreground transition-colors flex items-center gap-1.5">
-          <Camera className="h-3.5 w-3.5 text-blue-500" /> 4. Field Work & Evidence
+        <a href="#work-evidence" className="shrink-0 whitespace-nowrap px-3 py-1.5 rounded-full sm:rounded-lg bg-card hover:bg-accent border font-medium text-foreground transition-colors flex items-center gap-1.5">
+          <Camera className="h-3.5 w-3.5 text-blue-500" />
+          <span className="sm:hidden">Photos</span>
+          <span className="hidden sm:inline">4. Field Work &amp; Evidence</span>
         </a>
-        <a href="#reports-analytics" className="px-3 py-1.5 rounded-lg bg-card hover:bg-accent border font-medium text-foreground transition-colors flex items-center gap-1.5">
-          <BarChart3 className="h-3.5 w-3.5 text-purple-500" /> 5. Reports & Analytics
+        <a href="#reports-analytics" className="shrink-0 whitespace-nowrap px-3 py-1.5 rounded-full sm:rounded-lg bg-card hover:bg-accent border font-medium text-foreground transition-colors flex items-center gap-1.5">
+          <BarChart3 className="h-3.5 w-3.5 text-purple-500" />
+          <span className="sm:hidden">Analytics</span>
+          <span className="hidden sm:inline">5. Reports &amp; Analytics</span>
         </a>
-        <a href="#operational-history" className="px-3 py-1.5 rounded-lg bg-card hover:bg-accent border font-medium text-foreground transition-colors flex items-center gap-1.5">
-          <Clock className="h-3.5 w-3.5 text-muted-foreground" /> Operational Log
+        <a href="#operational-history" className="shrink-0 whitespace-nowrap px-3 py-1.5 rounded-full sm:rounded-lg bg-card hover:bg-accent border font-medium text-foreground transition-colors flex items-center gap-1.5">
+          <Clock className="h-3.5 w-3.5 text-muted-foreground" />
+          <span className="sm:hidden">History</span>
+          <span className="hidden sm:inline">Operational Log</span>
         </a>
       </div>
 
       {/* QUESTION 1: Is my solar plant performing properly? */}
-      <section id="performance" className="space-y-4 scroll-mt-20">
+      <section id="performance" className="space-y-3 sm:space-y-4 scroll-mt-20">
         <div className="flex items-center justify-between">
           <div>
-            <div className="flex items-center gap-2">
-              <Badge variant="outline" className="text-xs bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20">
-                Question 1
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+              <Badge variant="outline" className="text-[10px] sm:text-xs bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20">
+                Q1
               </Badge>
-              <h2 className="text-xl font-bold tracking-tight">Is my solar plant performing properly?</h2>
+              <h2 className="text-base sm:text-xl font-bold tracking-tight">
+                <span className="sm:hidden">Plant Performance</span>
+                <span className="hidden sm:inline">Is my solar plant performing properly?</span>
+              </h2>
             </div>
-            <p className="text-xs text-muted-foreground mt-0.5">
+            <p className="hidden sm:block text-xs text-muted-foreground mt-0.5">
               Live power generation output, verified operating status, and portfolio health score.
             </p>
           </div>
@@ -473,63 +492,61 @@ export default async function ClientPortfolioPage() {
           ? "bg-gradient-to-r from-emerald-500/10 via-card to-card border-emerald-500/30"
           : "bg-gradient-to-r from-amber-500/10 via-card to-card border-amber-500/30"
           }`}>
-          <CardContent className="p-6">
-            <div className="flex flex-wrap items-center justify-between gap-6">
-              <div className="flex items-start gap-4">
-                <div className={`flex items-center justify-center h-14 w-14 rounded-2xl shrink-0 ${allSystemsHealthy
+          <CardContent className="p-4 sm:p-6">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 sm:gap-6">
+              <div className="flex items-start gap-3 sm:gap-4">
+                <div className={`flex items-center justify-center h-10 w-10 sm:h-14 sm:w-14 rounded-xl sm:rounded-2xl shrink-0 ${allSystemsHealthy
                   ? "bg-emerald-500/20 text-emerald-600 dark:text-emerald-400"
                   : "bg-amber-500/20 text-amber-600 dark:text-amber-400"
                   }`}>
                   {allSystemsHealthy ? (
-                    <ShieldCheck className="h-8 w-8" />
+                    <ShieldCheck className="h-5 w-5 sm:h-8 sm:w-8" />
                   ) : (
-                    <AlertCircle className="h-8 w-8" />
+                    <AlertCircle className="h-5 w-5 sm:h-8 sm:w-8" />
                   )}
                 </div>
 
-                <div className="space-y-1">
-                  <div className="flex items-center gap-2">
-                    <h3 className="text-xl font-bold tracking-tight text-foreground">
+                <div className="space-y-1 min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                    <h3 className="text-base sm:text-xl font-bold tracking-tight text-foreground leading-snug">
                       {allSystemsHealthy
-                        ? "All Solar Systems Operating Normally"
+                        ? "All Systems Normal"
                         : `${attentionSitesCount} ${attentionSitesCount === 1 ? 'Site Needs' : 'Sites Need'} Attention`}
                     </h3>
                     <span
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium whitespace-nowrap border ${
+                      className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] sm:text-xs font-medium whitespace-nowrap border ${
                         allSystemsHealthy
                           ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/25"
                           : "bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/25"
                       }`}
                     >
                       <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${allSystemsHealthy ? "bg-emerald-500 animate-pulse" : "bg-amber-500"}`} />
-                      <span>{allSystemsHealthy ? "Operating Smoothly" : "Solar Assist Managing"}</span>
+                      <span>{allSystemsHealthy ? "Smooth" : "Managing"}</span>
                     </span>
                   </div>
-                  <p className="text-sm text-muted-foreground max-w-2xl">
+                  <p className="text-xs sm:text-sm text-muted-foreground max-w-2xl leading-relaxed">
                     {allSystemsHealthy ? (
-                      `All ${sites.length} solar installations are actively generating clean electricity. Solar Assist 24/7 automated O&M supervision is active with zero open faults.`
+                      `All ${sites.length} installations are generating normally under 24/7 supervision.`
                     ) : (
-                      `Solar Assist is actively managing operational items at ${sitesNeedingAttention.join(", ")}. Certified technicians and automated telemetry verification are supervising recovery.`
+                      `Solar Assist is actively supervising recovery at ${sitesNeedingAttention.join(", ")}.`
                     )}
                   </p>
                 </div>
               </div>
 
-              <div className="flex items-center gap-6 bg-background/80 backdrop-blur px-5 py-3 rounded-xl border">
-                <div>
-                  <div className="text-xs text-muted-foreground">Sites Operational</div>
-                  <div className="text-lg font-bold font-mono text-foreground">{onlineSitesCount} / {sites.length}</div>
+              <div className="grid grid-cols-3 divide-x bg-background/80 backdrop-blur py-2.5 sm:py-3 rounded-xl border w-full lg:w-auto lg:min-w-[340px] text-center sm:text-left">
+                <div className="px-2.5 sm:px-4">
+                  <div className="text-[10px] sm:text-xs text-muted-foreground">Online</div>
+                  <div className="text-sm sm:text-lg font-bold font-mono text-foreground">{onlineSitesCount}/{sites.length}</div>
                 </div>
-                <div className="h-8 w-px bg-border" />
-                <div>
-                  <div className="text-xs text-muted-foreground">Current Generation</div>
-                  <div className="text-lg font-bold font-mono text-foreground">{currentPowerKw.toFixed(1)} kW</div>
+                <div className="px-2.5 sm:px-4">
+                  <div className="text-[10px] sm:text-xs text-muted-foreground">Live Power</div>
+                  <div className="text-sm sm:text-lg font-bold font-mono text-foreground">{currentPowerKw.toFixed(1)} kW</div>
                 </div>
-                <div className="h-8 w-px bg-border" />
-                <div>
-                  <div className="text-xs text-muted-foreground">System Health</div>
-                  <div className="text-lg font-bold font-mono text-emerald-600 dark:text-emerald-400">
-                    {healthResult.score} / 100
+                <div className="px-2.5 sm:px-4">
+                  <div className="text-[10px] sm:text-xs text-muted-foreground">Health</div>
+                  <div className="text-sm sm:text-lg font-bold font-mono text-emerald-600 dark:text-emerald-400">
+                    {healthResult.score}<span className="text-[10px] sm:text-xs font-normal text-muted-foreground">/100</span>
                   </div>
                 </div>
               </div>
@@ -537,20 +554,20 @@ export default async function ClientPortfolioPage() {
           </CardContent>
         </Card>
 
-        {/* 4 Headline Customer Metric Cards */}
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+        {/* 4 Headline Customer Metric Cards — Sleek 2x2 Bento on Mobile */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
           {/* Metric 1: Energy Produced Today */}
           <Card className="hover:shadow-sm transition-shadow">
-            <CardHeader className="pb-2">
-              <CardDescription className="text-xs font-medium uppercase tracking-wider flex items-center justify-between">
-                <span>Energy Produced Today</span>
-                <Sun className="h-4 w-4 text-emerald-500" />
+            <CardHeader className="p-3.5 sm:p-6 pb-1.5 sm:pb-2">
+              <CardDescription className="text-[10px] sm:text-xs font-medium uppercase tracking-wider flex items-center justify-between gap-1">
+                <span className="truncate">Energy Today</span>
+                <Sun className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-emerald-500 shrink-0" />
               </CardDescription>
-              <CardTitle className="text-3xl font-bold font-mono text-foreground mt-1">
+              <CardTitle className="text-xl sm:text-3xl font-bold font-mono text-foreground mt-0.5 sm:mt-1 truncate">
                 {kWh(todayGenerationKwh)}
               </CardTitle>
             </CardHeader>
-            <CardContent className="pt-0">
+            <CardContent className="p-3.5 sm:p-6 pt-0 hidden sm:block">
               <p className="text-xs text-muted-foreground">
                 Units of clean electricity generated today across your portfolio
               </p>
@@ -559,16 +576,17 @@ export default async function ClientPortfolioPage() {
 
           {/* Metric 2: Today's Specific Yield */}
           <Card className="hover:shadow-sm transition-shadow">
-            <CardHeader className="pb-2">
-              <CardDescription className="text-xs font-medium uppercase tracking-wider flex items-center justify-between">
-                <span>Today's Specific Yield</span>
-                <Activity className="h-4 w-4 text-amber-500" />
+            <CardHeader className="p-3.5 sm:p-6 pb-1.5 sm:pb-2">
+              <CardDescription className="text-[10px] sm:text-xs font-medium uppercase tracking-wider flex items-center justify-between gap-1">
+                <span className="truncate">Specific Yield</span>
+                <Activity className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-amber-500 shrink-0" />
               </CardDescription>
-              <CardTitle className="text-3xl font-bold font-mono text-foreground mt-1">
-                {todaySpecificYield.toFixed(2)} <span className="text-sm font-sans font-normal text-muted-foreground">kWh/kWp</span>
+              <CardTitle className="text-xl sm:text-3xl font-bold font-mono text-foreground mt-0.5 sm:mt-1 truncate">
+                {todaySpecificYield.toFixed(2)}{" "}
+                <span className="text-[10px] sm:text-sm font-sans font-normal text-muted-foreground">kWh/kWp</span>
               </CardTitle>
             </CardHeader>
-            <CardContent className="pt-0">
+            <CardContent className="p-3.5 sm:p-6 pt-0 hidden sm:block">
               <p className="text-xs text-muted-foreground flex items-start gap-1">
                 <Info className="h-3.5 w-3.5 text-primary shrink-0 mt-0.5" />
                 <span>Electricity generated relative to installed solar capacity.</span>
@@ -578,24 +596,26 @@ export default async function ClientPortfolioPage() {
 
           {/* Metric 3: System Health Score with Explainability */}
           <Card className="hover:shadow-sm transition-shadow">
-            <CardHeader className="pb-2">
-              <CardDescription className="text-xs font-medium uppercase tracking-wider flex items-center justify-between">
-                <span>System Health</span>
-                <ShieldCheck className="h-4 w-4 text-emerald-500" />
+            <CardHeader className="p-3.5 sm:p-6 pb-1 sm:pb-2">
+              <CardDescription className="text-[10px] sm:text-xs font-medium uppercase tracking-wider flex items-center justify-between gap-1">
+                <span className="truncate">System Health</span>
+                <ShieldCheck className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-emerald-500 shrink-0" />
               </CardDescription>
-              <CardTitle className="text-3xl font-bold font-mono text-foreground mt-1">
-                {healthResult.score} <span className="text-sm font-sans font-normal text-muted-foreground">/ 100</span>
+              <CardTitle className="text-xl sm:text-3xl font-bold font-mono text-foreground mt-0.5 sm:mt-1">
+                {healthResult.score}{" "}
+                <span className="text-[10px] sm:text-sm font-sans font-normal text-muted-foreground">/ 100</span>
               </CardTitle>
             </CardHeader>
-            <CardContent className="pt-0 space-y-2">
-              <p className="text-xs text-muted-foreground leading-normal">
+            <CardContent className="p-3.5 sm:p-6 pt-0 space-y-1.5 sm:space-y-2">
+              <p className="hidden sm:block text-xs text-muted-foreground leading-normal">
                 {healthResult.summary}
               </p>
               <ClientHealthBreakdownModal
                 healthResult={healthResult}
                 trigger={
-                  <button type="button" className="text-xs text-primary font-medium hover:underline flex items-center gap-1">
-                    <span>View explainable factors</span>
+                  <button type="button" className="text-[11px] sm:text-xs text-primary font-medium hover:underline flex items-center gap-0.5 sm:gap-1">
+                    <span className="sm:hidden">Details</span>
+                    <span className="hidden sm:inline">View explainable factors</span>
                     <ArrowUpRight className="h-3 w-3" />
                   </button>
                 }
@@ -605,16 +625,16 @@ export default async function ClientPortfolioPage() {
 
           {/* Metric 4: Financial Savings */}
           <Card className="hover:shadow-sm transition-shadow">
-            <CardHeader className="pb-2">
-              <CardDescription className="text-xs font-medium uppercase tracking-wider flex items-center justify-between">
-                <span>Estimated Lifetime Savings</span>
-                <Coins className="h-4 w-4 text-emerald-500" />
+            <CardHeader className="p-3.5 sm:p-6 pb-1.5 sm:pb-2">
+              <CardDescription className="text-[10px] sm:text-xs font-medium uppercase tracking-wider flex items-center justify-between gap-1">
+                <span className="truncate">Est. Savings</span>
+                <Coins className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-emerald-500 shrink-0" />
               </CardDescription>
-              <CardTitle className="text-3xl font-bold font-mono text-foreground mt-1">
-                {savingsResult ? savingsResult.formatted : "Not configured"}
+              <CardTitle className="text-xl sm:text-3xl font-bold font-mono text-foreground mt-0.5 sm:mt-1 truncate">
+                {savingsResult ? savingsResult.formatted : "Not set"}
               </CardTitle>
             </CardHeader>
-            <CardContent className="pt-0">
+            <CardContent className="p-3.5 sm:p-6 pt-0 hidden sm:block">
               <p className="text-xs text-muted-foreground">
                 {avgTariff ? `Calculated at ₹${avgTariff.toFixed(2)}/kWh grid tariff` : "Set grid tariff in settings to calculate financial savings"}
               </p>
@@ -739,16 +759,19 @@ export default async function ClientPortfolioPage() {
       </section>
 
       {/* QUESTION 2: Is anything wrong, and what is being done about it? */}
-      <section id="active-care" className="space-y-4 scroll-mt-20">
-        <div className="flex items-center justify-between">
+      <section id="active-care" className="space-y-3 sm:space-y-4 scroll-mt-20">
+        <div className="flex items-center justify-between gap-2">
           <div>
-            <div className="flex items-center gap-2">
-              <Badge variant="outline" className="text-xs bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20">
-                Question 2
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+              <Badge variant="outline" className="text-[10px] sm:text-xs bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20">
+                Q2
               </Badge>
-              <h2 className="text-xl font-bold tracking-tight">Is anything wrong, and what is being done about it?</h2>
+              <h2 className="text-base sm:text-xl font-bold tracking-tight">
+                <span className="sm:hidden">System Issues &amp; Care</span>
+                <span className="hidden sm:inline">Is anything wrong, and what is being done about it?</span>
+              </h2>
             </div>
-            <p className="text-xs text-muted-foreground mt-0.5">
+            <p className="hidden sm:block text-xs text-muted-foreground mt-0.5">
               Transparent 24/7 supervision from automated fault detection to field intervention and telemetry verification.
             </p>
           </div>
@@ -913,16 +936,19 @@ export default async function ClientPortfolioPage() {
       </section>
 
       {/* QUESTION 3: When is the next cleaning, and when was the last one completed? */}
-      <section id="cleaning-schedule" className="space-y-4 scroll-mt-20">
+      <section id="cleaning-schedule" className="space-y-3 sm:space-y-4 scroll-mt-20">
         <div className="flex items-center justify-between">
           <div>
-            <div className="flex items-center gap-2">
-              <Badge variant="outline" className="text-xs bg-primary/10 text-primary border-primary/20">
-                Question 3
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+              <Badge variant="outline" className="text-[10px] sm:text-xs bg-primary/10 text-primary border-primary/20">
+                Q3
               </Badge>
-              <h2 className="text-xl font-bold tracking-tight">When is the next cleaning, and when was the last one completed?</h2>
+              <h2 className="text-base sm:text-xl font-bold tracking-tight">
+                <span className="sm:hidden">Cleaning Schedule</span>
+                <span className="hidden sm:inline">When is the next cleaning, and when was the last one completed?</span>
+              </h2>
             </div>
-            <p className="text-xs text-muted-foreground mt-0.5">
+            <p className="hidden sm:block text-xs text-muted-foreground mt-0.5">
               Scheduled solar module washing to prevent soiling degradation and maintain peak yield.
             </p>
           </div>
@@ -998,23 +1024,86 @@ export default async function ClientPortfolioPage() {
 
         {/* Comprehensive Cleaning Schedule Matrix */}
         <Card className="border shadow-sm overflow-hidden">
-          <CardHeader className="pb-3 border-b bg-card">
-            <div className="flex items-center justify-between">
+          <CardHeader className="p-4 sm:p-6 pb-3 border-b bg-card">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <CardTitle className="text-base font-semibold flex items-center gap-2">
-                  <SprayCan className="h-4 w-4 text-primary" /> Fleet Cleaning & Routine Maintenance Care
+                <CardTitle className="text-sm sm:text-base font-semibold flex items-center gap-2">
+                  <SprayCan className="h-4 w-4 text-primary shrink-0" /> Cleaning Schedule
                 </CardTitle>
-                <CardDescription className="text-xs">
+                <CardDescription className="hidden sm:block text-xs">
                   Authoritative schedule derived from monthly O&M planning, active work orders, and site routine cadences.
                 </CardDescription>
               </div>
-              <Badge variant="outline" className="text-xs font-mono">
-                {upcomingVisits.length} Upcoming Scheduled
+              <Badge variant="outline" className="text-[11px] sm:text-xs font-mono">
+                {upcomingVisits.length} Upcoming
               </Badge>
             </div>
           </CardHeader>
-          <CardContent className="pt-4 p-0">
-            <div className="overflow-x-auto">
+          <CardContent className="p-0">
+            {/* Sleek Mobile Card List */}
+            <div className="md:hidden divide-y">
+              {siteCleanings.map(({ site: s, resolution: res }) => {
+                const daysAgo = s.last_cleaned_on
+                  ? Math.round((new Date(todayStr + "T00:00:00").getTime() - new Date(s.last_cleaned_on.slice(0, 10) + "T00:00:00").getTime()) / 86400000)
+                  : null;
+
+                return (
+                  <Link
+                    key={`mobile-clean-${s.id}`}
+                    href={`/client/sites/${s.id}`}
+                    className="block p-3.5 hover:bg-muted/20 transition-colors space-y-2.5"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-semibold text-sm text-foreground truncate">{s.name}</div>
+                        <div className="text-[11px] text-muted-foreground">Every {res.cycleDays} days</div>
+                      </div>
+                      <Badge
+                        variant={
+                          res.completedToday
+                            ? "success"
+                            : res.isWithin2Days
+                            ? "warning"
+                            : res.isScheduled
+                            ? "secondary"
+                            : "outline"
+                        }
+                        className="capitalize text-[10px] shrink-0"
+                      >
+                        {res.displayStatus}
+                      </Badge>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 rounded-lg bg-muted/30 border border-border/50 p-2.5 text-xs">
+                      <div>
+                        <div className="text-[10px] text-muted-foreground">Last Cleaned</div>
+                        <div className="font-medium text-foreground">
+                          {s.last_cleaned_on ? formatDate(s.last_cleaned_on) : "Never"}
+                        </div>
+                        {daysAgo !== null && (
+                          <div className="text-[10px] text-muted-foreground">
+                            {daysAgo === 0 ? "Completed today" : daysAgo === 1 ? "1 day ago" : `${daysAgo}d ago`}
+                          </div>
+                        )}
+                      </div>
+                      <div>
+                        <div className="text-[10px] text-muted-foreground">Next Service</div>
+                        <div className="font-semibold text-emerald-600 dark:text-emerald-400">
+                          {res.formattedDate}
+                        </div>
+                        {res.daysUntil !== null && (
+                          <div className="text-[10px] text-muted-foreground">
+                            {res.daysUntil === 0 ? "Today" : res.daysUntil === 1 ? "Tomorrow" : `In ${res.daysUntil}d`}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </Link>
+                );
+              })}
+            </div>
+
+            {/* Desktop Table */}
+            <div className="hidden md:block overflow-x-auto pt-2">
               <table className="w-full text-xs">
                 <thead>
                   <tr className="border-b bg-muted/30 text-muted-foreground">
@@ -1100,16 +1189,19 @@ export default async function ClientPortfolioPage() {
       </section>
 
       {/* QUESTION 4: What work has been performed, and what evidence confirms completion? */}
-      <section id="work-evidence" className="space-y-4 scroll-mt-20">
+      <section id="work-evidence" className="space-y-3 sm:space-y-4 scroll-mt-20">
         <div className="flex items-center justify-between">
           <div>
-            <div className="flex items-center gap-2">
-              <Badge variant="outline" className="text-xs bg-blue-500/10 text-blue-600 dark:text-blue-400 border-blue-500/20">
-                Question 4
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+              <Badge variant="outline" className="text-[10px] sm:text-xs bg-blue-500/10 text-blue-600 dark:text-blue-400 border-blue-500/20">
+                Q4
               </Badge>
-              <h2 className="text-xl font-bold tracking-tight">What work has been performed, and what evidence confirms completion?</h2>
+              <h2 className="text-base sm:text-xl font-bold tracking-tight">
+                <span className="sm:hidden">Field Work &amp; Photos</span>
+                <span className="hidden sm:inline">What work has been performed, and what evidence confirms completion?</span>
+              </h2>
             </div>
-            <p className="text-xs text-muted-foreground mt-0.5">
+            <p className="hidden sm:block text-xs text-muted-foreground mt-0.5">
               Photographic verification, safety check logs, and technician field remarks.
             </p>
           </div>
@@ -1117,24 +1209,24 @@ export default async function ClientPortfolioPage() {
 
         {/* Cleaning Logs & Service Proofs List */}
         <Card className="border shadow-sm overflow-hidden">
-          <CardHeader className="pb-3 border-b bg-card">
-            <div className="flex items-center justify-between">
+          <CardHeader className="p-4 sm:p-6 pb-3 border-b bg-card">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <CardTitle className="text-base font-semibold flex items-center gap-2">
-                  <Camera className="h-4 w-4 text-blue-500" /> Completed Field Service & Photographic Proofs
+                <CardTitle className="text-sm sm:text-base font-semibold flex items-center gap-2">
+                  <Camera className="h-4 w-4 text-blue-500 shrink-0" /> Completed Visits &amp; Proofs
                 </CardTitle>
-                <CardDescription className="text-xs">
-                  Inspect high-resolution Before & After photos, safety confirmations, and technician sign-offs.
+                <CardDescription className="hidden sm:block text-xs">
+                  Inspect high-resolution Before &amp; After photos, safety confirmations, and technician sign-offs.
                 </CardDescription>
               </div>
-              <Badge variant="outline" className="text-xs font-mono">
-                {cleaningLogs.length} Recorded Visits
+              <Badge variant="outline" className="text-[11px] sm:text-xs font-mono">
+                {cleaningLogs.length} Visits
               </Badge>
             </div>
           </CardHeader>
-          <CardContent className="pt-4 space-y-4">
+          <CardContent className="p-3 sm:p-6 pt-3 sm:pt-4 space-y-3 sm:space-y-4">
             {cleaningLogs.length === 0 ? (
-              <div className="text-xs text-muted-foreground text-center py-10 space-y-2">
+              <div className="text-xs text-muted-foreground text-center py-8 sm:py-10 space-y-2">
                 <CheckCircle2 className="h-8 w-8 text-emerald-500 mx-auto" />
                 <div>No historical cleaning logs recorded yet. Proofs will populate as technicians complete field work.</div>
               </div>
@@ -1143,24 +1235,26 @@ export default async function ClientPortfolioPage() {
                 const siteName = log.sites?.name || (sitesMap.get(log.site_id)?.name) || "Solar Site";
 
                 return (
-                  <div key={log.id} className="p-4 border rounded-xl bg-card/60 space-y-3 text-xs">
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2">
-                      <div className="flex items-center gap-2">
+                  <div key={log.id} className="p-3 sm:p-4 border rounded-xl bg-card/60 space-y-2.5 sm:space-y-3 text-xs">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 sm:gap-2 border-b pb-2">
+                      <div className="flex items-center gap-2 min-w-0">
                         <CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0" />
-                        <div>
+                        <div className="min-w-0 truncate">
                           <span className="font-semibold text-sm text-foreground">{siteName}</span>
-                          <span className="text-muted-foreground text-xs ml-2">• Module Washing & Safety Inspection</span>
+                          <span className="hidden sm:inline text-muted-foreground text-xs ml-2">• Module Washing &amp; Safety Inspection</span>
                         </div>
                       </div>
-                      <div className="flex items-center gap-2 text-muted-foreground">
-                        <Clock className="h-3.5 w-3.5" />
-                        <span>{formatDateTime(log.performed_at)}</span>
+                      <div className="flex items-center justify-between sm:justify-end gap-2 text-muted-foreground pl-6 sm:pl-0">
+                        <span className="inline-flex items-center gap-1 text-[11px]">
+                          <Clock className="h-3 w-3 shrink-0" />
+                          {formatDateTime(log.performed_at)}
+                        </span>
                         {log.client_acknowledged ? (
-                          <Badge variant="success" className="text-[10px]">
+                          <Badge variant="success" className="text-[10px] shrink-0">
                             <Check className="h-3 w-3 mr-1" /> Acknowledged
                           </Badge>
                         ) : (
-                          <Badge variant="outline" className="text-[10px] text-amber-600 dark:text-amber-400 border-amber-500/30">
+                          <Badge variant="outline" className="text-[10px] text-amber-600 dark:text-amber-400 border-amber-500/30 shrink-0">
                             Pending Review
                           </Badge>
                         )}
@@ -1183,11 +1277,11 @@ export default async function ClientPortfolioPage() {
 
                     {/* Acknowledgment action */}
                     {!log.client_acknowledged && (
-                      <div className="pt-1 flex items-center justify-between border-t text-[11px] text-muted-foreground">
-                        <span>Confirm that cleaning results have been reviewed</span>
-                        <form action={acknowledgeCleaning}>
+                      <div className="pt-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-t text-[11px] text-muted-foreground">
+                        <span className="hidden sm:inline">Confirm that cleaning results have been reviewed</span>
+                        <form action={acknowledgeCleaning} className="w-full sm:w-auto">
                           <input type="hidden" name="logId" value={log.id} />
-                          <Button type="submit" size="sm" variant="outline" className="text-xs h-7 gap-1">
+                          <Button type="submit" size="sm" variant="outline" className="w-full sm:w-auto text-xs h-8 sm:h-7 gap-1">
                             <CheckCircle2 className="h-3 w-3 text-emerald-500" /> Acknowledge Service Visit
                           </Button>
                         </form>
@@ -1202,16 +1296,19 @@ export default async function ClientPortfolioPage() {
       </section>
 
       {/* QUESTION 5: Where can I find reports and historical performance? */}
-      <section id="reports-analytics" className="space-y-4 scroll-mt-20">
+      <section id="reports-analytics" className="space-y-3 sm:space-y-4 scroll-mt-20">
         <div className="flex items-center justify-between">
           <div>
-            <div className="flex items-center gap-2">
-              <Badge variant="outline" className="text-xs bg-purple-500/10 text-purple-600 dark:text-purple-400 border-purple-500/20">
-                Question 5
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+              <Badge variant="outline" className="text-[10px] sm:text-xs bg-purple-500/10 text-purple-600 dark:text-purple-400 border-purple-500/20">
+                Q5
               </Badge>
-              <h2 className="text-xl font-bold tracking-tight">Where can I find reports and historical performance?</h2>
+              <h2 className="text-base sm:text-xl font-bold tracking-tight">
+                <span className="sm:hidden">Reports &amp; Analytics</span>
+                <span className="hidden sm:inline">Where can I find reports and historical performance?</span>
+              </h2>
             </div>
-            <p className="text-xs text-muted-foreground mt-0.5">
+            <p className="hidden sm:block text-xs text-muted-foreground mt-0.5">
               Interactive solar production analytics and official monthly performance statements.
             </p>
           </div>
