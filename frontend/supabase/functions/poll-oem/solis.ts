@@ -22,6 +22,7 @@ export class SolisAdapter implements OemAdapter {
   private keySecret: string;
   private apiUrl: string;
   private bulkDevicesPromise: Promise<Map<string, NormalizedDevice[]> | null> | null = null;
+  private bulkDeviceRawMap: Map<string, any> = new Map();
   private bulkAlertsPromise: Promise<Map<string, NormalizedAlert[]> | null> | null = null;
 
   constructor(keyId: string, keySecret: string, apiUrl?: string) {
@@ -30,26 +31,27 @@ export class SolisAdapter implements OemAdapter {
     this.apiUrl = apiUrl || "https://www.soliscloud.com:13333";
   }
 
-  private async _callSolis(endpoint: string, bodyDict: Record<string, any>): Promise<any> {
+  private async _callSolis(endpoint: string, bodyDict: Record<string, any>, timeoutMs = 18000): Promise<any> {
     const body = JSON.stringify(bodyDict);
     const contentMd5 = crypto.createHash("md5").update(body, "utf8").digest("base64");
-    const dateStr = new Date().toUTCString();
-    const encryptStr = `POST\n${contentMd5}\napplication/json\n${dateStr}\n${endpoint}`;
-    
-    const sign = crypto.createHmac("sha1", this.keySecret)
-      .update(encryptStr, "utf8")
-      .digest("base64");
 
-    const headers = {
-      "Content-Type": "application/json",
-      "Content-MD5": contentMd5,
-      "Date": dateStr,
-      "Authorization": `API ${this.keyId}:${sign}`
-    };
-
-    const maxRetries = 2;
+    const maxRetries = 3;
     for (let attempt = 0; attempt < maxRetries; attempt++) {
       try {
+        // Fresh Date + HMAC signature on every retry attempt
+        const dateStr = new Date().toUTCString();
+        const encryptStr = `POST\n${contentMd5}\napplication/json\n${dateStr}\n${endpoint}`;
+        const sign = crypto.createHmac("sha1", this.keySecret)
+          .update(encryptStr, "utf8")
+          .digest("base64");
+
+        const headers = {
+          "Content-Type": "application/json",
+          "Content-MD5": contentMd5,
+          "Date": dateStr,
+          "Authorization": `API ${this.keyId}:${sign}`
+        };
+
         const url = `${this.apiUrl}${endpoint}`;
         console.log(`Solis API Request: POST ${url} | Attempt ${attempt + 1}`);
         
@@ -57,7 +59,7 @@ export class SolisAdapter implements OemAdapter {
           method: "POST",
           headers,
           body,
-          signal: AbortSignal.timeout(10000)
+          signal: AbortSignal.timeout(timeoutMs)
         });
 
         if (!response.ok) {
@@ -79,14 +81,13 @@ export class SolisAdapter implements OemAdapter {
           return { code: "-1", msg: err.message };
         }
       }
-      // Short backoff between retries to stay well within Edge Function wall-clock limits
-      await new Promise(resolve => setTimeout(resolve, 400));
+      await new Promise(resolve => setTimeout(resolve, 600 * (attempt + 1)));
     }
     return { code: "-1", msg: "Failed after max retries" };
   }
 
   async listStations(): Promise<NormalizedStation[]> {
-    const res = await this._callSolis("/v1/api/userStationList", { pageNo: 1, pageSize: 100 });
+    const res = await this._callSolis("/v1/api/userStationList", { pageNo: 1, pageSize: 100 }, 25000);
     if (!res || res.code !== "0") {
       throw new Error(`Solis userStationList API error [${res?.code}]: ${res?.msg}`);
     }
@@ -179,7 +180,7 @@ export class SolisAdapter implements OemAdapter {
     let totalLoaded = 0;
 
     while (pageNo <= 5) {
-      const res = await this._callSolis("/v1/api/inverterList", { pageNo, pageSize });
+      const res = await this._callSolis("/v1/api/inverterList", { pageNo, pageSize }, 25000);
       if (!res || res.code !== "0") {
         return pageNo === 1 ? null : map;
       }
@@ -188,6 +189,9 @@ export class SolisAdapter implements OemAdapter {
 
       let hasStationId = false;
       for (const d of records) {
+        if (d.id !== undefined && d.id !== null) {
+          this.bulkDeviceRawMap.set(String(d.id), d);
+        }
         if (d.stationId !== undefined && d.stationId !== null) {
           hasStationId = true;
           const sid = String(d.stationId);
@@ -233,9 +237,79 @@ export class SolisAdapter implements OemAdapter {
     return devices;
   }
 
+  private _buildTelemetryFromBulk(d: any): NormalizedTelemetry | null {
+    if (!d) return null;
+    const ts = d.dataTimestamp || d.updateTime;
+    let lastSeenAt = new Date().toISOString();
+    let diffMinutes = 99999;
+    if (ts) {
+      const parsedMs = parseInt(ts);
+      if (!isNaN(parsedMs) && parsedMs > 0) {
+        lastSeenAt = new Date(parsedMs).toISOString();
+        diffMinutes = (Date.now() - parsedMs) / (1000 * 60);
+      }
+    }
+    const acPowerKw = parseFloat(d.pac || "0.0");
+    const dailyGenerationKwh = parseFloat(d.eToday || "0.0");
+    const capacityKw = parseFloat(d.power || "0.0");
+    const rawEtotal = parseFloat(d.eTotal || "0.0");
+    const eTotalStr = String(d.eTotalStr || "kWh").toUpperCase();
+    let totalGenerationKwh = rawEtotal;
+    if (eTotalStr.includes("M")) totalGenerationKwh = rawEtotal * 1000.0;
+    else if (eTotalStr.includes("G")) totalGenerationKwh = rawEtotal * 1000000.0;
+    let specificYield = parseFloat(d.fullHour || "0.0");
+    if (specificYield === 0.0 && capacityKw > 0) {
+      specificYield = Math.round((dailyGenerationKwh / capacityKw) * 100) / 100;
+    }
+    const stateVal = d.state;
+    const isFresh = diffMinutes <= 120;
+    const onlineStatus = isFresh && ((stateVal === 1 || stateVal === "1") || acPowerKw > 0.05) &&
+      !(stateVal === 2 || stateVal === "2" || stateVal === 4 || stateVal === "4" || stateVal === 5 || stateVal === "5");
+
+    return {
+      timestamp: lastSeenAt,
+      ac_power_kw: acPowerKw,
+      dc_power_kw: acPowerKw,
+      energy_kwh: dailyGenerationKwh,
+      efficiency_pct: 95.0,
+      temperature_c: parseFloat(d.inverterTemperature || "35.0"),
+      daily_generation_kwh: dailyGenerationKwh,
+      total_generation_kwh: totalGenerationKwh,
+      specific_yield: specificYield,
+      online_status: onlineStatus,
+      last_update: lastSeenAt,
+      frequency_hz: 50.0,
+      reactive_power_kvar: 0.0,
+      power_factor: 1.0,
+      current_r_a: 0.0,
+      current_s_a: 0.0,
+      current_t_a: 0.0,
+      voltage_r_v: 0.0,
+      voltage_s_v: 0.0,
+      voltage_t_v: 0.0,
+      apparent_power_kva: 0.0,
+    };
+  }
+
   async fetchTelemetry(deviceId: string): Promise<[NormalizedTelemetry | null, NormalizedStringTelemetry[]]> {
-    const detailRes = await this._callSolis("/v1/api/inverterDetail", { id: deviceId });
+    const bulkRec = this.bulkDeviceRawMap.get(String(deviceId));
+    if (bulkRec) {
+      const ts = bulkRec.dataTimestamp || bulkRec.updateTime;
+      const parsedMs = ts ? parseInt(ts) : 0;
+      const diffHours = parsedMs > 0 ? (Date.now() - parsedMs) / (1000 * 3600) : 9999;
+      // Skip slow per-inverter detail calls for long-offline (>24h) inverters to prevent Edge Function wall-clock timeouts
+      if (diffHours > 24) {
+        return [null, []];
+      }
+    }
+
+    const detailRes = await this._callSolis("/v1/api/inverterDetail", { id: deviceId }, 15000);
     if (!detailRes || detailRes.code !== "0") {
+      // Fallback to fresh bulk inverterList metrics if inverterDetail transiently timed out
+      if (bulkRec) {
+        console.warn(`[Solis] inverterDetail fallback to bulk inverterList for device ${deviceId}`);
+        return [this._buildTelemetryFromBulk(bulkRec), []];
+      }
       return [null, []];
     }
 

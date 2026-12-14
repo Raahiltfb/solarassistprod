@@ -44,8 +44,12 @@ export class FestonAdapter implements OemAdapter {
   private email?: string;
   private username?: string;
   private password?: string;
+  private companyId?: number;
   private accessToken?: string;
   private tokenExpiry: number = 0;
+  private tokenWasRefreshed: boolean = false;
+  private refreshPromise: Promise<string> | null = null;
+  private bulkDevicesPromise: Promise<any[] | null> | null = null;
 
   constructor(options: {
     appId?: string;
@@ -55,6 +59,7 @@ export class FestonAdapter implements OemAdapter {
     email?: string;
     username?: string;
     password?: string;
+    companyId?: number;
     accessToken?: string;
   } = {}) {
     const getEnv = (k: string) => typeof Deno !== "undefined" ? Deno.env.get(k) : undefined;
@@ -65,58 +70,129 @@ export class FestonAdapter implements OemAdapter {
     this.email = options.email || getEnv("SOLAROS_EMAIL");
     this.username = options.username || getEnv("SOLAROS_USERNAME");
     this.password = options.password || getEnv("SOLAROS_PASSWORD");
+    const envComp = getEnv("SOLAROS_COMPANY_ID");
+    this.companyId = options.companyId ?? (envComp ? Number(envComp) : undefined);
     this.accessToken = options.accessToken || getEnv("SOLAROS_ACCESS_TOKEN");
+    if (this.accessToken) {
+      this.tokenExpiry = this._parseJwtExpiry(this.accessToken);
+    }
+  }
+
+  private _parseJwtExpiry(token: string): number {
+    try {
+      const parts = token.split(".");
+      if (parts.length !== 3) return 0;
+      const b64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+      const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
+      const payload = JSON.parse(atob(padded));
+      if (typeof payload?.exp === "number") return payload.exp;
+    } catch {
+      // Not a JWT or malformed
+    }
+    return 0;
+  }
+
+  private _isAuthErrorPayload(resJson: any): boolean {
+    if (!resJson || typeof resJson !== "object") return false;
+    const code = String(resJson.code ?? "");
+    const msg = String(resJson.msg ?? resJson.message ?? "").toLowerCase();
+    return (
+      code === "2101019" ||
+      code === "2101018" ||
+      code === "2101017" ||
+      code === "401" ||
+      msg.includes("invalid token") ||
+      msg.includes("token expired") ||
+      msg.includes("unauthorized") ||
+      msg.includes("auth fail")
+    );
+  }
+
+  public getRefreshedToken(): string | null {
+    return this.tokenWasRefreshed && this.accessToken ? this.accessToken : null;
   }
 
   public async getAccessToken(forceRefresh = false): Promise<string> {
     const now = Date.now() / 1000;
-    if (!forceRefresh && this.accessToken && this.tokenExpiry > now + 300) {
-      return this.accessToken;
+    const hasCredentials = Boolean(this.password && (this.email || this.username));
+
+    // Reuse existing token ONLY if not force-refreshing AND it has > 1 hour remaining
+    // (or if we have no credentials to refresh it with)
+    if (!forceRefresh && this.accessToken) {
+      if (this.tokenExpiry > now + 3600) {
+        return this.accessToken;
+      }
+      if (!hasCredentials) {
+        return this.accessToken;
+      }
+      console.log(
+        `[Feston] Existing SolarOS token expired or expiring soon (exp=${this.tokenExpiry ? new Date(this.tokenExpiry * 1000).toISOString() : "unknown"}). Auto-refreshing...`
+      );
     }
 
-    if (this.accessToken && !forceRefresh) {
-      return this.accessToken;
-    }
-
-    if (!this.password || (!this.email && !this.username)) {
+    if (!hasCredentials) {
       if (this.accessToken) {
         return this.accessToken;
       }
       throw new Error("Missing SolarOS credentials (SOLAROS_EMAIL/SOLAROS_PASSWORD or SOLAROS_ACCESS_TOKEN).");
     }
 
-    const sha256Pass = crypto.createHash("sha256").update(this.password, "utf8").digest("hex").toLowerCase();
-    const url = `${this.apiUrl}/v1.0/account/token?appId=${encodeURIComponent(this.appId)}`;
-    const payload: Record<string, any> = {
-      appSecret: this.appSecret,
-      password: sha256Pass
-    };
-    if (this.email) payload.email = this.email;
-    else if (this.username) payload.username = this.username;
-
-    const res = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload)
-    });
-
-    if (!res.ok) {
-      throw new Error(`SolarOS token request failed with HTTP ${res.status}: ${await res.text()}`);
+    // Deduplicate concurrent token refreshes across parallel station workers
+    if (this.refreshPromise) {
+      return await this.refreshPromise;
     }
 
-    const data = await res.json();
-    if (!data.success || data.code !== "1000000") {
-      throw new Error(`SolarOS token error [${data.code}]: ${data.msg || "Authentication failed"}`);
-    }
+    this.refreshPromise = (async () => {
+      const rawPass = this.password!.trim();
+      const sha256Pass = /^[a-f0-9]{64}$/i.test(rawPass)
+        ? rawPass.toLowerCase()
+        : crypto.createHash("sha256").update(rawPass, "utf8").digest("hex").toLowerCase();
+      const url = `${this.apiUrl}/v1.0/account/token?appId=${encodeURIComponent(this.appId)}`;
+      const payload: Record<string, any> = {
+        appSecret: this.appSecret,
+        password: sha256Pass
+      };
+      if (this.email) payload.email = this.email;
+      else if (this.username) payload.username = this.username;
+      if (this.companyId !== undefined && !isNaN(this.companyId)) {
+        payload.companyId = this.companyId;
+      }
 
-    this.accessToken = data.accessToken;
-    const expiresIn = Number(data.expiresIn || 5183999);
-    this.tokenExpiry = now + expiresIn;
-    return this.accessToken!;
+      console.log(`[Feston] Requesting fresh 60-day SolarOS Bearer token from ${this.apiUrl}/v1.0/account/token`);
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(20000)
+      });
+
+      if (!res.ok) {
+        throw new Error(`SolarOS token request failed with HTTP ${res.status}: ${await res.text()}`);
+      }
+
+      const data = await res.json();
+      if (!data.success || data.code !== "1000000" || !data.accessToken) {
+        throw new Error(`SolarOS token error [${data.code}]: ${data.msg || "Authentication failed"}`);
+      }
+
+      this.accessToken = data.accessToken;
+      const parsedExp = this._parseJwtExpiry(data.accessToken);
+      const expiresIn = Number(data.expiresIn || 5183999);
+      this.tokenExpiry = parsedExp > now ? parsedExp : (now + expiresIn);
+      this.tokenWasRefreshed = true;
+      console.log(`[Feston] Acquired fresh SolarOS Bearer token (valid until ${new Date(this.tokenExpiry * 1000).toISOString()}).`);
+      return this.accessToken!;
+    })();
+
+    try {
+      return await this.refreshPromise;
+    } finally {
+      this.refreshPromise = null;
+    }
   }
 
   private async _callPlatform(endpoint: string, method = "POST", bodyDict?: Record<string, any>, params?: Record<string, any>): Promise<any> {
-    const token = await this.getAccessToken();
+    let token = await this.getAccessToken();
     let url = `${this.platformUrl}${endpoint}`;
     if (params) {
       const q = new URLSearchParams();
@@ -126,6 +202,7 @@ export class FestonAdapter implements OemAdapter {
       url += (url.includes("?") ? "&" : "?") + q.toString();
     }
 
+    let refreshedOnce = false;
     for (let attempt = 1; attempt <= 3; attempt++) {
       try {
         const init: RequestInit = {
@@ -133,19 +210,33 @@ export class FestonAdapter implements OemAdapter {
           headers: {
             "Content-Type": "application/json",
             "Authorization": `Bearer ${token}`
-          }
+          },
+          signal: AbortSignal.timeout(20000)
         };
         if (method.toUpperCase() === "POST" && bodyDict) {
           init.body = JSON.stringify(bodyDict);
         }
 
         const res = await fetch(url, init);
+        if ((res.status === 401 || res.status === 403) && !refreshedOnce) {
+          console.warn(`[Feston] Platform API returned HTTP ${res.status} on ${endpoint}. Refreshing token...`);
+          refreshedOnce = true;
+          token = await this.getAccessToken(true);
+          continue;
+        }
         if (res.ok) {
-          return await res.json();
+          const resJson = await res.json();
+          if (this._isAuthErrorPayload(resJson) && !refreshedOnce) {
+            console.warn(`[Feston] Platform API returned auth error [${resJson.code}] on ${endpoint}. Refreshing token...`);
+            refreshedOnce = true;
+            token = await this.getAccessToken(true);
+            continue;
+          }
+          return resJson;
         }
       } catch (err: any) {
         console.warn(`[Feston] Platform API call error on ${endpoint} (attempt ${attempt}): ${err.message}`);
-        await new Promise((r) => setTimeout(r, 1000));
+        await new Promise((r) => setTimeout(r, 800 * attempt));
       }
     }
     return { code: "-1", msg: "Platform request failed" };
@@ -155,6 +246,7 @@ export class FestonAdapter implements OemAdapter {
     let token = await this.getAccessToken();
     const url = `${this.apiUrl}${endpoint}`;
 
+    let refreshedOnce = false;
     for (let attempt = 1; attempt <= 3; attempt++) {
       try {
         const res = await fetch(url, {
@@ -163,21 +255,30 @@ export class FestonAdapter implements OemAdapter {
             "Content-Type": "application/json",
             "Authorization": `Bearer ${token}`
           },
-          body: JSON.stringify(bodyDict)
+          body: JSON.stringify(bodyDict),
+          signal: AbortSignal.timeout(20000)
         });
 
-        if (res.status === 401) {
-          console.warn("[Feston] SolarOS returned 401 Unauthorized. Refreshing token...");
+        if ((res.status === 401 || res.status === 403) && !refreshedOnce) {
+          console.warn(`[Feston] SolarOS returned HTTP ${res.status}. Refreshing token...`);
+          refreshedOnce = true;
           token = await this.getAccessToken(true);
           continue;
         }
 
         if (res.ok) {
-          return await res.json();
+          const resJson = await res.json();
+          if (this._isAuthErrorPayload(resJson) && !refreshedOnce) {
+            console.warn(`[Feston] SolarOS returned auth error [${resJson.code}: ${resJson.msg}]. Refreshing token...`);
+            refreshedOnce = true;
+            token = await this.getAccessToken(true);
+            continue;
+          }
+          return resJson;
         }
       } catch (err: any) {
         console.warn(`[Feston] SolarOS API call error on ${endpoint} (attempt ${attempt}): ${err.message}`);
-        await new Promise((r) => setTimeout(r, 1000 * attempt));
+        await new Promise((r) => setTimeout(r, 800 * attempt));
       }
     }
     return { code: "-1", msg: "SolarOS OpenAPI call failed after retries", success: false };
@@ -242,6 +343,9 @@ export class FestonAdapter implements OemAdapter {
     while (true) {
       const res = await this._callSolaros("/v1.0/station/list", { page, size });
       if (!res?.success && res?.code !== "1000000") {
+        if (page === 1) {
+          throw new Error(`SolarOS station/list failed [${res?.code}]: ${res?.msg || "unknown error"}`);
+        }
         break;
       }
 
@@ -294,16 +398,21 @@ export class FestonAdapter implements OemAdapter {
     const devices: NormalizedDevice[] = [];
     const stId = plantId;
 
-    // Primary: Platform deviceList
+    // Primary: Platform deviceList (cached once per sync run across all stations)
     try {
-      const resPlatform = await this._callPlatform(
-        "/maintain-s/power/system/deviceList",
-        "POST",
-        { page: 1, size: 100 }
-      );
+      if (!this.bulkDevicesPromise) {
+        this.bulkDevicesPromise = this._callPlatform(
+          "/maintain-s/power/system/deviceList",
+          "POST",
+          { page: 1, size: 100 }
+        ).then((resPlatform) =>
+          resPlatform?.total !== undefined && Array.isArray(resPlatform.data) ? resPlatform.data : null
+        ).catch(() => null);
+      }
+      const allPlatformDevices = await this.bulkDevicesPromise;
 
-      if (resPlatform?.total !== undefined && Array.isArray(resPlatform.data)) {
-        for (const d of resPlatform.data) {
+      if (allPlatformDevices) {
+        for (const d of allPlatformDevices) {
           if (String(d.siteId) === String(stId) && d.deviceType === "INVERTER") {
             const devId = String(d.deviceId);
             const sn = String(d.deviceSn || devId);
@@ -322,7 +431,7 @@ export class FestonAdapter implements OemAdapter {
             });
           }
         }
-        console.log(`[Feston] Discovered ${devices.length} inverter(s) for plant ${plantId} via SolarOS Platform.`);
+        console.log(`[Feston] Discovered ${devices.length} inverter(s) for plant ${plantId} via SolarOS Platform (bulk cached).`);
         return devices;
       }
     } catch (err: any) {
@@ -343,6 +452,9 @@ export class FestonAdapter implements OemAdapter {
       });
 
       if (!res?.success && res?.code !== "1000000") {
+        if (page === 1) {
+          throw new Error(`SolarOS station/list failed [${res?.code}]: ${res?.msg || "unknown error"}`);
+        }
         break;
       }
 

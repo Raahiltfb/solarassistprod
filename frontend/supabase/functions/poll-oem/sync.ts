@@ -521,7 +521,9 @@ function getAdapterForIntegration(integ: Record<string, any>): OemAdapter {
     const email = getEnv("SOLAROS_EMAIL") || config.email;
     const username = getEnv("SOLAROS_USERNAME") || config.username;
     const password = getEnv("SOLAROS_PASSWORD") || config.password;
-    const accessToken = getEnv("SOLAROS_ACCESS_TOKEN") || config.access_token;
+    const companyId = config.company_id !== undefined ? Number(config.company_id) : (getEnv("SOLAROS_COMPANY_ID") ? Number(getEnv("SOLAROS_COMPANY_ID")) : undefined);
+    // Prefer DB-persisted auto-refreshed access_token over static env var
+    const accessToken = config.access_token || getEnv("SOLAROS_ACCESS_TOKEN");
 
     return new FestonAdapter({
       appId,
@@ -531,6 +533,7 @@ function getAdapterForIntegration(integ: Record<string, any>): OemAdapter {
       email,
       username,
       password,
+      companyId,
       accessToken
     });
   } else if (provider === "suryalogix" || provider === "suryalog") {
@@ -797,17 +800,35 @@ export async function pollAndSyncAll(
           return { provider, metrics, updatedPlantsMapping: plantsMapping };
         }
 
-        // List stations dynamically
+        // List stations dynamically (with DB station-mapping fallback if OEM station-list endpoint transiently times out)
         let stations: NormalizedStation[] = [];
         try {
           stations = await adapter.listStations();
           metrics.stations_fetched = stations.length;
           console.log(`Adapter discovered ${stations.length} station(s) for ${provider}`);
         } catch (stErr: any) {
-          metrics.status = "failed";
-          metrics.error_message = `List stations error: ${stErr.message}`;
-          metrics.error_count++;
-          return { provider, metrics, updatedPlantsMapping: plantsMapping };
+          console.warn(`[${provider}] listStations failed (${stErr.message}). Checking cached station mappings fallback...`);
+          const { data: cachedMappings } = await supabase
+            .from("oem_station_mappings")
+            .select("external_station_id, site_id, station_name, sites(name, capacity_kwp, location, timezone)")
+            .eq("oem", provider);
+
+          if (provider === "solis" && cachedMappings && cachedMappings.length > 0) {
+            stations = cachedMappings.map((m: any) => ({
+              plant_id: String(m.external_station_id),
+              name: m.sites?.name || m.station_name || `Solis Plant ${m.external_station_id}`,
+              capacity_kwp: Number(m.sites?.capacity_kwp || 0),
+              location: m.sites?.location || "India",
+              timezone: m.sites?.timezone || "Asia/Kolkata",
+            }));
+            metrics.stations_fetched = stations.length;
+            console.log(`[${provider}] Recovered ${stations.length} cached station(s) from DB fallback.`);
+          } else {
+            metrics.status = "failed";
+            metrics.error_message = `List stations error: ${stErr.message}`;
+            metrics.error_count++;
+            return { provider, metrics, updatedPlantsMapping: plantsMapping };
+          }
         }
 
         const updatedPlantsMapping: Array<{ plant_id: string; site_id: string }> = [];
@@ -1294,12 +1315,23 @@ export async function pollAndSyncAll(
           }
         });
 
-        // Persist updated plants config in oem_integrations
+        // Persist updated plants config (and any refreshed OAuth token) in oem_integrations
         try {
+          const nextConfig: Record<string, any> = {
+            ...config,
+            plants: updatedPlantsMapping.length > 0 ? updatedPlantsMapping : plantsMapping,
+          };
+          if (adapter instanceof FestonAdapter) {
+            const refreshedToken = adapter.getRefreshedToken();
+            if (refreshedToken) {
+              nextConfig.access_token = refreshedToken;
+              console.log(`[Feston] Persisting newly refreshed 60-day SolarOS token to oem_integrations.`);
+            }
+          }
           await supabase
             .from("oem_integrations")
             .update({
-              config: { ...config, plants: updatedPlantsMapping },
+              config: nextConfig,
               last_sync_at: new Date().toISOString()
             })
             .eq("id", integ.id);
