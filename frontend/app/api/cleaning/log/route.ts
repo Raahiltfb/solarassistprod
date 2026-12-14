@@ -73,7 +73,7 @@ export async function POST(req: NextRequest) {
     // Fetch & authorize target sites
     let sitesQ = service
       .from("sites")
-      .select("id, org_id, name, cleaning_cycle_days")
+      .select("id, org_id, name, cleaning_cycle_days, cleaning_location_id")
       .in("id", targetSiteIds);
 
     if (profile.org_id === DEMO_ORG_ID) {
@@ -160,14 +160,22 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Sync coordinated cleaning_visits (if logging a site group)
-    if (selectedGroupId) {
+    // Sync coordinated cleaning_visits (for explicit group logs OR sites belonging to a cleaning_location_id)
+    const targetGroupIds = Array.from(
+      new Set([
+        ...(selectedGroupId ? [selectedGroupId] : []),
+        ...targetSites.map((s: any) => s.cleaning_location_id).filter(Boolean),
+      ])
+    );
+
+    if (targetGroupIds.length > 0) {
       const { data: coordVisits } = await service
         .from("cleaning_visits")
         .select("*")
-        .eq("cleaning_location_id", selectedGroupId)
-        .in("status", ["published", "scheduled", "en_route", "in_progress", "planned", "approved"])
-        .order("target_due_date", { ascending: false });
+        .in("cleaning_location_id", targetGroupIds)
+        .in("status", ["published", "en_route", "in_progress", "planned", "approved"])
+        .lte("scheduled_date", todayDate)
+        .order("scheduled_date", { ascending: false });
 
       for (const cv of coordVisits || []) {
         if (isNotDone) {
@@ -214,14 +222,15 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // Sync canonical per-site cleaning_visits records
+    // Sync canonical per-site cleaning_visits records (only visits scheduled on/before today so future cycle visits remain published)
     const logBySiteId = new Map(insertedLogs.map((l: any) => [l.site_id, l.id]));
     const { data: activeVisits } = await service
       .from("cleaning_visits")
       .select("*")
       .in("site_id", authorizedSiteIds)
-      .in("status", ["published", "scheduled", "en_route", "in_progress", "planned", "approved"])
-      .order("target_due_date", { ascending: false });
+      .in("status", ["published", "en_route", "in_progress", "planned", "approved"])
+      .lte("scheduled_date", todayDate)
+      .order("scheduled_date", { ascending: false });
 
     for (const activeVisit of activeVisits || []) {
       if (isNotDone) {

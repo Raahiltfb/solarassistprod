@@ -225,7 +225,7 @@ function TechnicianRouteContent() {
           .select(`*, sites(*), cleaning_locations(id, name, address, required_technicians, estimated_duration_days), cleaning_visit_items(site_id, sites(*))`)
           .or(visitOrFilter)
           .gte("scheduled_date", todayStr)
-          .in("status", ["published", "scheduled", "planned", "approved", "en_route", "in_progress", "completed"])
+          .in("status", ["published", "planned", "approved", "en_route", "in_progress", "completed"])
           .order("scheduled_date", { ascending: true }),
       ]);
 

@@ -449,15 +449,27 @@ export default function CleaningPage() {
                 </TableHeader>
                 <TableBody>
                   {canonicalVisits.map((cv: any) => {
-                    const lastCleanedStr = cv.sites?.last_cleaned_on;
-                    const cycleDays = cv.sites?.cleaning_cycle_days || 15;
+                    const groupMemberSites = cv.cleaning_location_id
+                      ? sites.filter((s: any) => s.cleaning_location_id === cv.cleaning_location_id)
+                      : [];
+                    const groupLastCleaned =
+                      groupMemberSites
+                        .map((s: any) => s.last_cleaned_on)
+                        .filter(Boolean)
+                        .sort()
+                        .reverse()[0] || null;
+                    const lastCleanedStr = cv.sites?.last_cleaned_on || groupLastCleaned;
+                    const cycleDays =
+                      cv.sites?.cleaning_cycle_days ||
+                      groupMemberSites[0]?.cleaning_cycle_days ||
+                      15;
                     const siteMetrics = computeSiteCleaningOverdue({
                       last_cleaned_on: lastCleanedStr,
                       next_cleaning_date: cv.target_due_date,
                       cleaning_cycle_days: cycleDays,
                     });
-                    const daysOverdue = cv.status === "completed" ? 0 : siteMetrics.daysOverdue;
-                    const missedCleanings = cv.status === "completed" ? 0 : siteMetrics.missedCleanings;
+                    const daysOverdue = cv.status === "completed" || cv.status === "acknowledged" ? 0 : siteMetrics.daysOverdue;
+                    const missedCleanings = cv.status === "completed" || cv.status === "acknowledged" ? 0 : siteMetrics.missedCleanings;
 
                     return (
                       <TableRow key={cv.id} className="hover:bg-muted/30">

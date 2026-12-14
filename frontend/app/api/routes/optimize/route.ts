@@ -81,7 +81,7 @@ export async function POST(req: Request) {
       .from("cleaning_visits")
       .select("*, sites(id, name, location, latitude, longitude)")
       .eq("scheduled_date", date)
-      .in("status", ["planned", "approved", "published", "required", "scheduled", "in_progress", "completed"]);
+      .in("status", ["planned", "approved", "published", "required", "in_progress", "completed"]);
 
     if (teamIds.length > 0) {
       cvQuery = cvQuery.or(`assigned_technician_id.eq.${technician_id},assigned_team_id.in.(${teamIds.join(",")})`);

@@ -202,7 +202,7 @@ function RoutePlannerContent() {
         .from("cleaning_visits")
         .select("*, sites(*)")
         .eq("scheduled_date", selectedDate)
-        .in("status", ["planned", "approved", "published", "required", "scheduled", "in_progress", "completed"]);
+        .in("status", ["planned", "approved", "published", "required", "in_progress", "completed"]);
 
       if (teamIds.length > 0) {
         techCvQuery = techCvQuery.or(`assigned_technician_id.eq.${selectedTechId},assigned_team_id.in.(${teamIds.join(",")})`);

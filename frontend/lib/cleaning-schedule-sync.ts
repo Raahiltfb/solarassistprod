@@ -515,7 +515,7 @@ export async function reconcileAllSiteCleaningSchedules(supabase: any) {
     .from("cleaning_visits")
     .select("id, site_id, scheduled_date, status")
     .gte("scheduled_date", todayStr)
-    .in("status", ["published", "scheduled", "planned", "approved"]);
+    .in("status", ["published", "planned", "approved"]);
 
   // Fetch all upcoming cleaning work orders
   const { data: workOrders } = await supabase

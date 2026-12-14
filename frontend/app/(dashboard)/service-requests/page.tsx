@@ -189,7 +189,7 @@ function ServiceRequestsContent() {
         .select("*, sites(id, name, location, client_id, org_id, last_cleaned_on), cleaning_locations(id, name, address), cleaning_visit_items(site_id, sites(id, name, location, client_id, org_id, last_cleaned_on))")
         .or(visitOr)
         .gte("scheduled_date", todayIST)
-        .in("status", ["published", "scheduled", "planned", "approved", "en_route", "in_progress", "completed"])
+        .in("status", ["published", "planned", "approved", "en_route", "in_progress", "completed"])
         .order("scheduled_date", { ascending: true });
 
       // Normalize any cleaning work orders whose site was already cleaned on or after scheduled_date

@@ -95,7 +95,7 @@ export default async function ClientSiteDetailPage({ params }: { params: Promise
     .from("cleaning_visits")
     .select("*, sites(name), cleaning_locations(id, name)")
     .gte("scheduled_date", todayStr)
-    .in("status", ["published", "scheduled", "planned", "approved", "en_route", "in_progress"])
+    .in("status", ["published", "planned", "approved", "en_route", "in_progress"])
     .order("scheduled_date", { ascending: true });
 
   if (site.cleaning_location_id) {

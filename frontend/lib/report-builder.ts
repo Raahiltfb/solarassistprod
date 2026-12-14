@@ -177,7 +177,7 @@ export async function buildMonthlyReportData({
         .select("*, sites(name)")
         .in("site_id", siteIds)
         .gte("scheduled_date", todayStr)
-        .in("status", ["published", "scheduled", "planned", "approved"])
+        .in("status", ["published", "planned", "approved"])
         .order("scheduled_date", { ascending: true }),
       serviceClient
         .from("work_orders")
