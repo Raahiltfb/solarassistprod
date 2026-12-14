@@ -509,11 +509,7 @@ export function PlannerMatrix({
                           onDragOver={(e) => handleDragOver(e, team.id, dateStr)}
                           onDrop={(e) => handleDrop(e, team.id, dateStr)}
                           onClick={() => {
-                            if (cellAssigns.length > 0) {
-                              handleOpenEdit(cellAssigns[0]);
-                            } else {
-                              handleOpenManual(team.id, day);
-                            }
+                            handleOpenManual(team.id, day);
                           }}
                           className={`relative p-2 border-r border-b text-center align-top cursor-pointer transition-all min-w-[200px] ${
                             isHovered && isValidTarget
@@ -611,10 +607,21 @@ export function PlannerMatrix({
                                 </div>
                               ))}
 
-                            {cellAssigns.length === 0 && cellSr.length === 0 && (
-                              <span className="text-xs text-muted-foreground/20 hover:text-muted-foreground py-6 font-mono">
+                            {cellAssigns.length === 0 && cellSr.length === 0 ? (
+                              <span className="text-xs text-muted-foreground/30 hover:text-muted-foreground py-6 font-mono">
                                 + Add
                               </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleOpenManual(team.id, day);
+                                }}
+                                className="w-full py-1 px-2 mt-auto rounded-md border border-dashed border-border/70 text-[11px] font-mono text-muted-foreground hover:text-primary hover:border-primary/50 hover:bg-primary/5 transition-colors"
+                              >
+                                + Add another
+                              </button>
                             )}
                           </div>
                         </td>
