@@ -159,7 +159,7 @@ export class FestonAdapter implements OemAdapter {
       }
 
       console.log(`[Feston] Requesting fresh 60-day SolarOS Bearer token from ${this.apiUrl}/v1.0/account/token`);
-      const res = await fetch(url, {
+      let res = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
@@ -170,7 +170,22 @@ export class FestonAdapter implements OemAdapter {
         throw new Error(`SolarOS token request failed with HTTP ${res.status}: ${await res.text()}`);
       }
 
-      const data = await res.json();
+      let data = await res.json();
+      if ((!data.success || data.code !== "1000000") && String(data.code) === "2101020" && payload.companyId !== undefined) {
+        console.warn("[Feston] SolarOS rejected companyId (2101020). Retrying token request without companyId...");
+        delete payload.companyId;
+        res = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(20000)
+        });
+        if (!res.ok) {
+          throw new Error(`SolarOS token retry failed with HTTP ${res.status}: ${await res.text()}`);
+        }
+        data = await res.json();
+      }
+
       if (!data.success || data.code !== "1000000" || !data.accessToken) {
         throw new Error(`SolarOS token error [${data.code}]: ${data.msg || "Authentication failed"}`);
       }
