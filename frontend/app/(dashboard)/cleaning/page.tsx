@@ -84,6 +84,32 @@ export default function CleaningPage() {
   const isAdmin = userRole === "super_admin" || userRole === "epc_admin";
   const isSuperAdmin = userRole === "super_admin";
   const [swappingKey, setSwappingKey] = useState<string | null>(null);
+  const [deletingKey, setDeletingKey] = useState<string | null>(null);
+
+  async function handleDeleteCleaningLog(key: string, logIds: string[], label: string) {
+    if (!window.confirm(`Delete this cleaning log for "${label}"? This cannot be undone.`)) {
+      return;
+    }
+    setDeletingKey(key);
+    try {
+      const res = await fetch("/api/cleaning/log", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ logIds }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error(data.error || "Failed to delete cleaning log");
+        return;
+      }
+      toast.success(`Deleted cleaning log for ${label}.`);
+      load();
+    } catch (err: any) {
+      toast.error(err?.message || "Network error deleting cleaning log");
+    } finally {
+      setDeletingKey(null);
+    }
+  }
 
   async function handleSwapBeforeAfter(key: string, logIds: string[]) {
     setSwappingKey(key);
@@ -114,7 +140,7 @@ export default function CleaningPage() {
     const { data: { user } } = await sb.auth.getUser();
     const [profRes, lRes, sRes, locRes, tRes, teamsRes, rRes, cvRes, lvRes] = await Promise.all([
       user ? sb.from("profiles").select("role").eq("id", user.id).maybeSingle() : Promise.resolve({ data: null }),
-      sb.from("cleaning_logs").select("*, sites(name, cleaning_cycle_days, last_cleaned_on), profiles!cleaning_logs_performed_by_fkey(id, full_name)").order("performed_at", { ascending: false }),
+      sb.from("cleaning_logs").select("*, sites(name, cleaning_cycle_days, last_cleaned_on), profiles!cleaning_logs_performed_by_fkey(id, full_name, username)").order("performed_at", { ascending: false }),
       sb.from("sites").select("*").order("name"),
       sb.from("cleaning_locations").select("*").order("name"),
       sb.from("profiles").select("*").eq("role", "technician").order("full_name"),
@@ -1117,7 +1143,19 @@ export default function CleaningPage() {
                           </TableCell>
                           {isAdmin && crew && (
                             <TableCell className="py-3.5 px-4">
-                              <CleaningLogCrewInfo crew={crew} />
+                              <div className="space-y-1">
+                                <CleaningLogCrewInfo crew={crew} />
+                                {((l as any).profiles?.username || (l as any).profiles?.full_name) && (
+                                  <div className="text-[11px] text-muted-foreground">
+                                    Logged by:{" "}
+                                    <span className="font-mono font-medium text-foreground">
+                                      {(l as any).profiles?.username
+                                        ? `@${(l as any).profiles.username}`
+                                        : (l as any).profiles?.full_name}
+                                    </span>
+                                  </div>
+                                )}
+                              </div>
                             </TableCell>
                           )}
                           {isAdmin && (
@@ -1155,22 +1193,44 @@ export default function CleaningPage() {
                                 remarks={l.remarks}
                                 className="justify-end"
                               />
-                              {isSuperAdmin &&
-                                (l as any).attempt_status !== "attempted_not_completed" &&
-                                (l.before_photo_url || l.after_photo_url) && (
+                              <div className="flex items-center justify-end gap-1 flex-wrap">
+                                {isSuperAdmin &&
+                                  (l as any).attempt_status !== "attempted_not_completed" &&
+                                  (l.before_photo_url || l.after_photo_url) && (
+                                    <Button
+                                      type="button"
+                                      variant="ghost"
+                                      size="sm"
+                                      disabled={swappingKey === key}
+                                      onClick={() => handleSwapBeforeAfter(key, logIds)}
+                                      className="h-6 px-2 text-[10px] text-muted-foreground hover:text-foreground gap-1"
+                                      title="Swap Before and After photos"
+                                    >
+                                      <ArrowLeftRight className="h-3 w-3" />
+                                      {swappingKey === key ? "Swapping..." : "Swap Before/After"}
+                                    </Button>
+                                  )}
+                                {isAdmin && (
                                   <Button
                                     type="button"
                                     variant="ghost"
                                     size="sm"
-                                    disabled={swappingKey === key}
-                                    onClick={() => handleSwapBeforeAfter(key, logIds)}
-                                    className="h-6 px-2 text-[10px] text-muted-foreground hover:text-foreground gap-1"
-                                    title="Swap Before and After photos"
+                                    disabled={deletingKey === key}
+                                    onClick={() =>
+                                      handleDeleteCleaningLog(
+                                        key,
+                                        logIds,
+                                        isGroup && groupName ? groupName : (l.sites?.name ?? "this site")
+                                      )
+                                    }
+                                    className="h-6 px-2 text-[10px] text-destructive hover:text-destructive hover:bg-destructive/10 gap-1"
+                                    title="Delete this cleaning log"
                                   >
-                                    <ArrowLeftRight className="h-3 w-3" />
-                                    {swappingKey === key ? "Swapping..." : "Swap Before/After"}
+                                    <Trash2 className="h-3 w-3" />
+                                    {deletingKey === key ? "Deleting..." : "Delete"}
                                   </Button>
                                 )}
+                              </div>
                             </div>
                           </TableCell>
                         </TableRow>

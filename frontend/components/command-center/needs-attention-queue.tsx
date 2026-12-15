@@ -49,7 +49,7 @@ export interface ExtendedTicket extends Ticket {
 }
 
 export interface ExtendedWorkOrder extends WorkOrder {
-  sites?: { name: string } | null;
+  sites?: { name: string; last_cleaned_on?: string | null } | null;
   profiles?: { full_name: string } | null;
 }
 
@@ -776,7 +776,13 @@ export function NeedsAttentionQueue({
       .filter(
         (wo) =>
           !unassignedWorkOrders.some((u) => u.id === wo.id) &&
-          !tickets.some((t) => t.id === wo.ticket_id && t.status !== "resolved")
+          !tickets.some((t) => t.id === wo.ticket_id && t.status !== "resolved") &&
+          !(
+            wo.type === "cleaning" &&
+            wo.scheduled_date &&
+            wo.sites?.last_cleaned_on &&
+            wo.sites.last_cleaned_on >= wo.scheduled_date
+          )
       )
       .map((wo) => ({
         id: `wo-overdue-${wo.id}`,

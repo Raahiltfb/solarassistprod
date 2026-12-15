@@ -94,6 +94,42 @@ export async function POST(req: NextRequest) {
 
     const authorizedSiteIds = targetSites.map((s) => s.id);
 
+    // Prevent duplicate same-day cleaning logs for the same site (IST calendar day)
+    const performedMs = new Date(completedAtIso).getTime();
+    const IST_OFFSET_MS = 5.5 * 3600_000;
+    const istDateStr = new Date(performedMs + IST_OFFSET_MS).toISOString().slice(0, 10);
+    const istDayStartIso = new Date(`${istDateStr}T00:00:00+05:30`).toISOString();
+    const istDayEndIso = new Date(`${istDateStr}T23:59:59.999+05:30`).toISOString();
+
+    const { data: existingTodayLogs } = await service
+      .from("cleaning_logs")
+      .select("id, site_id, performed_by, performed_at")
+      .in("site_id", authorizedSiteIds)
+      .gte("performed_at", istDayStartIso)
+      .lte("performed_at", istDayEndIso)
+      .limit(1);
+
+    if (existingTodayLogs && existingTodayLogs.length > 0) {
+      const existing = existingTodayLogs[0];
+      let loggedByLabel = "another technician";
+      if (existing.performed_by) {
+        const { data: loggerProf } = await service
+          .from("profiles")
+          .select("username, full_name")
+          .eq("id", existing.performed_by)
+          .maybeSingle();
+        if (loggerProf?.username) {
+          loggedByLabel = loggerProf.username;
+        } else if (loggerProf?.full_name) {
+          loggedByLabel = loggerProf.full_name;
+        }
+      }
+      return NextResponse.json(
+        { error: `Cleaning already logged by ${loggedByLabel}` },
+        { status: 409 }
+      );
+    }
+
     const logRows = targetSites.map((site) => {
       const cycleDays = site.cleaning_cycle_days || 15;
       const nextDue = new Date(Date.now() + cycleDays * 86400_000).toISOString().slice(0, 10);
@@ -291,7 +327,7 @@ export async function POST(req: NextRequest) {
         .in("site_id", authorizedSiteIds)
         .eq("type", "cleaning")
         .lte("scheduled_date", todayDate)
-        .in("status", ["scheduled", "en_route", "in_progress", "open"]);
+        .in("status", ["draft", "scheduled", "en_route", "in_progress"]);
     }
 
     return NextResponse.json({
@@ -301,6 +337,100 @@ export async function POST(req: NextRequest) {
   } catch (err: any) {
     return NextResponse.json(
       { error: err?.message || "Failed to submit cleaning log." },
+      { status: 500 }
+    );
+  }
+}
+
+const DELETE_ALLOWED_ROLES = new Set(["super_admin", "epc_admin"]);
+
+export async function DELETE(req: NextRequest) {
+  try {
+    const sb = await createClient();
+    const {
+      data: { user },
+    } = await sb.auth.getUser();
+
+    if (!user) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const service = createServiceClient();
+    const { data: profile } = await service
+      .from("profiles")
+      .select("id, role, org_id")
+      .eq("id", user.id)
+      .single();
+
+    if (!profile || !DELETE_ALLOWED_ROLES.has(profile.role)) {
+      return NextResponse.json(
+        { error: "Only Admins and Super Admins can delete cleaning logs." },
+        { status: 403 }
+      );
+    }
+
+    const body = await req.json().catch(() => ({}));
+    const logIds: string[] = Array.isArray(body.logIds)
+      ? body.logIds.filter((id: any) => typeof id === "string" && id.trim().length > 0)
+      : [];
+
+    if (logIds.length === 0) {
+      return NextResponse.json({ error: "At least one logId is required." }, { status: 400 });
+    }
+
+    // Fetch affected site_ids before deletion so we can keep last_cleaned_on accurate
+    const { data: toDelete } = await service
+      .from("cleaning_logs")
+      .select("id, site_id")
+      .in("id", logIds);
+
+    const affectedSiteIds = Array.from(
+      new Set((toDelete || []).map((r: any) => r.site_id).filter(Boolean))
+    ) as string[];
+
+    // Clear any execution_log_id FK references on cleaning_visits before deleting logs
+    await service
+      .from("cleaning_visits")
+      .update({ execution_log_id: null })
+      .in("execution_log_id", logIds);
+
+    const { error: delErr } = await service
+      .from("cleaning_logs")
+      .delete()
+      .in("id", logIds);
+
+    if (delErr) {
+      return NextResponse.json({ error: delErr.message }, { status: 500 });
+    }
+
+    // Recalculate last_cleaned_on for affected sites from their remaining latest completed log
+    for (const sId of affectedSiteIds) {
+      const { data: latestRemaining } = await service
+        .from("cleaning_logs")
+        .select("performed_at")
+        .eq("site_id", sId)
+        .eq("attempt_status", "completed")
+        .neq("is_cycle_complete", false)
+        .order("performed_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      const nextLastCleaned = latestRemaining?.performed_at
+        ? new Date(new Date(latestRemaining.performed_at).getTime() + 5.5 * 3600_000)
+            .toISOString()
+            .slice(0, 10)
+        : null;
+
+      await service
+        .from("sites")
+        .update({ last_cleaned_on: nextLastCleaned })
+        .eq("id", sId);
+    }
+
+    return NextResponse.json({ ok: true, deletedCount: logIds.length });
+  } catch (err: any) {
+    return NextResponse.json(
+      { error: err?.message || "Failed to delete cleaning log." },
       { status: 500 }
     );
   }

@@ -248,7 +248,7 @@ export default async function DashboardPage() {
       .limit(100),
     sb
       .from("work_orders")
-      .select("*, sites(name), profiles!work_orders_technician_id_fkey(full_name)")
+      .select("*, sites(name, last_cleaned_on), profiles!work_orders_technician_id_fkey(full_name)")
       .in("status", ["draft", "scheduled", "en_route", "in_progress"])
       .order("created_at", { ascending: false })
       .limit(100),
