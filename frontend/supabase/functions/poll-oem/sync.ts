@@ -808,21 +808,48 @@ export async function pollAndSyncAll(
           console.log(`Adapter discovered ${stations.length} station(s) for ${provider}`);
         } catch (stErr: any) {
           console.warn(`[${provider}] listStations failed (${stErr.message}). Checking cached station mappings fallback...`);
-          const { data: cachedMappings } = await supabase
-            .from("oem_station_mappings")
-            .select("external_station_id, site_id, station_name, sites(name, capacity_kwp, location, timezone)")
-            .eq("oem", provider);
+          const isSolisBlocked = adapter instanceof SolisAdapter && adapter.isAuthOrRateBlocked();
+          if (provider === "solis" && !isSolisBlocked) {
+            const { data: cachedMappings } = await supabase
+              .from("oem_station_mappings")
+              .select("external_station_id, site_id, station_name, sites(name, capacity_kwp, location, timezone)")
+              .eq("oem", provider);
 
-          if (provider === "solis" && cachedMappings && cachedMappings.length > 0) {
-            stations = cachedMappings.map((m: any) => ({
-              plant_id: String(m.external_station_id),
-              name: m.sites?.name || m.station_name || `Solis Plant ${m.external_station_id}`,
-              capacity_kwp: Number(m.sites?.capacity_kwp || 0),
-              location: m.sites?.location || "India",
-              timezone: m.sites?.timezone || "Asia/Kolkata",
-            }));
-            metrics.stations_fetched = stations.length;
-            console.log(`[${provider}] Recovered ${stations.length} cached station(s) from DB fallback.`);
+            if (cachedMappings && cachedMappings.length > 0) {
+              stations = cachedMappings.map((m: any) => ({
+                plant_id: String(m.external_station_id),
+                name: m.sites?.name || m.station_name || `Solis Plant ${m.external_station_id}`,
+                capacity_kwp: Number(m.sites?.capacity_kwp || 0),
+                location: m.sites?.location || "India",
+                timezone: m.sites?.timezone || "Asia/Kolkata",
+              }));
+              metrics.stations_fetched = stations.length;
+              console.log(`[${provider}] Recovered ${stations.length} cached station(s) from oem_station_mappings fallback.`);
+            } else if (plantsMapping.length > 0) {
+              const mappedSiteIds = plantsMapping.map((p) => p.site_id).filter(Boolean);
+              const { data: fallbackSites } = await supabase
+                .from("sites")
+                .select("id, name, capacity_kwp, location, timezone")
+                .in("id", mappedSiteIds);
+              const siteById = new Map((fallbackSites || []).map((s: any) => [s.id, s]));
+              stations = plantsMapping.map((pm) => {
+                const s: any = siteById.get(pm.site_id);
+                return {
+                  plant_id: String(pm.plant_id),
+                  name: s?.name || `Solis Plant ${pm.plant_id}`,
+                  capacity_kwp: Number(s?.capacity_kwp || 0),
+                  location: s?.location || "India",
+                  timezone: s?.timezone || "Asia/Kolkata",
+                };
+              });
+              metrics.stations_fetched = stations.length;
+              console.log(`[${provider}] Recovered ${stations.length} cached station(s) from config.plants fallback.`);
+            } else {
+              metrics.status = "failed";
+              metrics.error_message = `List stations error: ${stErr.message}`;
+              metrics.error_count++;
+              return { provider, metrics, updatedPlantsMapping: plantsMapping };
+            }
           } else {
             metrics.status = "failed";
             metrics.error_message = `List stations error: ${stErr.message}`;
@@ -834,9 +861,9 @@ export async function pollAndSyncAll(
         const updatedPlantsMapping: Array<{ plant_id: string; site_id: string }> = [];
 
         // Fan out stations with provider-aware concurrency limit
-        // Solis now uses bulk inverterList + alarmList caching (1 call each), so 6 concurrent workers
-        // finishes all 35+ Solis stations well within Edge Function wall-clock limits.
-        const concurrencyLimit = (provider === "suryalogix" || provider === "suryalog") ? 1 : 6;
+        // Solis uses batch inverterDetailList + alarmList (3 API calls total), and serial station processing
+        // guarantees zero concurrent burst pressure against SolisCloud's 3 req / 5s limit.
+        const concurrencyLimit = (provider === "suryalogix" || provider === "suryalog" || provider === "solis") ? 1 : 6;
         await runWithConcurrency(stations, concurrencyLimit, async (station) => {
           const plantId = String(station.plant_id);
           try {
@@ -1382,6 +1409,11 @@ export async function pollAndSyncAll(
       finalStatus = "partial_success";
     }
 
+    const oemErrorSummary = Object.entries(oemResults)
+      .filter(([, m]) => m.error_message)
+      .map(([p, m]) => `${p}: ${m.error_message}`)
+      .join(" | ") || null;
+
     if (syncRunId) {
       await supabase
         .from("sync_runs")
@@ -1394,6 +1426,7 @@ export async function pollAndSyncAll(
           string_records: totalStringTelemetryInserted,
           alerts_processed: totalAlertsProcessed,
           error_count: totalErrorCount,
+          error_message: oemErrorSummary,
           duration_seconds: durationSeconds
         })
         .eq("id", syncRunId);
