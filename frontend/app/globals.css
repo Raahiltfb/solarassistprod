@@ -134,21 +134,37 @@
     display: none !important;
   }
 
-  /* Full-bleed print area without padding clipping */
+  /* Full-bleed print area without padding or flex/overflow clipping */
+  html,
+  body,
+  body > div,
+  .min-h-screen,
+  main,
+  .printable-report {
+    display: block !important;
+    overflow: visible !important;
+    height: auto !important;
+    max-height: none !important;
+  }
+
   main {
+    display: block !important;
     padding: 0 !important;
     margin: 0 !important;
     max-width: 100% !important;
     width: 100% !important;
   }
 
-  /* Avoid page breaks inside important sections */
+  /* Prevent flex/overflow wrappers from clipping multi-page PDF output in Chrome */
+  .printable-report .overflow-x-auto,
+  .printable-report .overflow-hidden {
+    overflow: visible !important;
+  }
+
+  /* Avoid page breaks inside small atomic blocks ONLY (never on whole tables or whole report) */
   .page-break-avoid,
   .recharts-responsive-container,
-  .report-metric-card,
-  .report-section,
-  .border.rounded-xl,
-  .border.rounded-2xl {
+  .report-metric-card {
     break-inside: avoid !important;
     page-break-inside: avoid !important;
   }

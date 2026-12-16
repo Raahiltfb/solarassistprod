@@ -786,7 +786,7 @@ export function ClientReportView({
 
         {/* Comparison Summary Table (Only in Compare Mode) */}
         {!isCleaningOnlyReport && isCompareMode && comparisonSeries.length > 0 && (
-          <div className="page-break-avoid space-y-3">
+          <div className="space-y-3">
             <div
               onClick={() => toggleSection("comparison")}
               className={cn(
@@ -1053,7 +1053,7 @@ export function ClientReportView({
 
         {/* Month-by-Month Consolidated Breakdown (Only when All Months is selected) */}
         {isAllMonths && monthlyBreakdown.length > 0 && (
-          <div className="page-break-avoid space-y-3 pt-2">
+          <div className="space-y-3 pt-2">
             <div
               onClick={() => toggleSection("monthly")}
               className={cn(
@@ -1194,7 +1194,7 @@ export function ClientReportView({
         )}
 
         {/* Day-by-Day Generation Table (Full Month 1 to 31, No 15-Day Clipping) */}
-        <div className="page-break-avoid space-y-3 pt-2">
+        <div className="space-y-3 pt-2">
           <div
             onClick={() => toggleSection("daily")}
             className={cn(
@@ -1314,7 +1314,7 @@ export function ClientReportView({
 
         {/* Inverter-Level Generation & Specific Yield Breakdown */}
         {!isCleaningOnlyReport && inverterGroups.length > 0 && (
-          <div className="page-break-avoid space-y-3 pt-2">
+          <div className="space-y-3 pt-2">
             <div
               onClick={() => toggleSection("inverters")}
               className={cn(
@@ -1422,7 +1422,7 @@ export function ClientReportView({
         )}
 
         {/* Preventive Panel Cleaning Section */}
-        <div className="page-break-avoid space-y-3 pt-4">
+        <div className="space-y-3 pt-4">
           <div
             onClick={() => toggleSection("cleanings")}
             className={cn(
@@ -1578,9 +1578,9 @@ export function ClientReportView({
                         return (
                           <div
                             key={`gallery-${key}`}
-                            className="page-break-avoid border rounded-xl p-3.5 space-y-3 bg-card/40 print:bg-white print:border-gray-300"
+                            className="border rounded-xl p-3.5 space-y-3 bg-card/40 print:bg-white print:border-gray-300"
                           >
-                            <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2 text-xs">
+                            <div className="page-break-avoid flex flex-wrap items-center justify-between gap-2 border-b pb-2 text-xs">
                               <div className="font-semibold text-foreground print:text-black">
                                 {label}
                                 {count > 1 && (
@@ -1601,7 +1601,7 @@ export function ClientReportView({
                               {photos.map((photo, idx) => (
                                 <div
                                   key={`${key}-img-${idx}`}
-                                  className="border rounded-lg overflow-hidden bg-muted/20 print:bg-gray-50 print:border-gray-300 flex flex-col"
+                                  className="page-break-avoid border rounded-lg overflow-hidden bg-muted/20 print:bg-gray-50 print:border-gray-300 flex flex-col"
                                 >
                                   <div className="aspect-[4/3] w-full bg-black/5 overflow-hidden">
                                     <img
@@ -1639,7 +1639,7 @@ export function ClientReportView({
 
         {/* Service Requests & Incident Verification Section (Hidden for cleaning-only reports with no incidents) */}
         {(!isCleaningOnlyReport || incidents.length > 0) && (
-        <div className="page-break-avoid space-y-3 pt-4">
+        <div className="space-y-3 pt-4">
           <div
             onClick={() => toggleSection("incidents")}
             className={cn(
