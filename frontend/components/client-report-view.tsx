@@ -241,6 +241,7 @@ export function ClientReportView({
 }: ClientReportViewProps) {
   const [siteFilter, setSiteFilter] = useState(selectedSiteId || "all");
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [reportMode, setReportMode] = useState<"full" | "cleaning_only">("full");
   const [compareChartType, setCompareChartType] = useState<"line" | "bar">(
     comparisonSeries.length > 3 ? "line" : "bar"
   );
@@ -307,9 +308,11 @@ export function ClientReportView({
     inverterGroups.some((g) => g.inverters.length > 0) ||
     generationDays.some((d) => d.generation_kwh > 0);
 
-  const isCleaningOnlyReport =
+  const isAutoCleaningOnly =
     (scopedSites.length > 0 && scopedSites.every((s) => s.service_tier === "cleaning_only")) ||
     !hasInverterTelemetry;
+
+  const isCleaningOnlyReport = isAutoCleaningOnly || reportMode === "cleaning_only";
 
   // Financial Savings
   const financialSavings = avgTariff ? totalGenerationKwh * avgTariff : null;
@@ -519,9 +522,39 @@ export function ClientReportView({
           </div>
         </div>
 
-        {/* Action Buttons: Expand/Collapse, Print/PDF & Archive Drawer */}
+        {/* Action Buttons: Report Mode Toggle, Expand/Collapse, Print/PDF & Archive Drawer */}
         <div className="flex items-center gap-2 flex-wrap">
-          {collapsible && (
+          {!isAutoCleaningOnly && (
+            <div className="inline-flex items-center rounded-md border bg-muted/40 p-0.5 text-xs">
+              <button
+                type="button"
+                onClick={() => setReportMode("full")}
+                className={cn(
+                  "px-2.5 py-1 rounded font-medium transition-colors",
+                  reportMode === "full"
+                    ? "bg-background text-foreground shadow-sm"
+                    : "text-muted-foreground hover:text-foreground"
+                )}
+              >
+                Full Report
+              </button>
+              <button
+                type="button"
+                onClick={() => setReportMode("cleaning_only")}
+                className={cn(
+                  "px-2.5 py-1 rounded font-medium transition-colors flex items-center gap-1",
+                  reportMode === "cleaning_only"
+                    ? "bg-background text-foreground shadow-sm"
+                    : "text-muted-foreground hover:text-foreground"
+                )}
+              >
+                <SprayCan className="h-3 w-3 text-emerald-600" />
+                <span>Cleaning-Only</span>
+              </button>
+            </div>
+          )}
+
+          {collapsible && !isCleaningOnlyReport && (
             <Button
               variant="outline"
               size="sm"
