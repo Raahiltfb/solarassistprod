@@ -585,12 +585,25 @@ export function analyzeStringAnomalies(
 
         let detectedType: AnomalyType | null = null;
 
+        // Severe Voltage Collapse / Shorted MPPT: String still draws current (>= 0.5A, often near Isc),
+        // but DC voltage collapsed by >60% below its own >=180V baseline (e.g. 545V -> 3V..69V).
+        // Must be checked BEFORE isDisconnected so a 30V/9A shorted string is diagnosed as Voltage Collapse, not Open Circuit.
+        const isSevereVoltageCollapse =
+          curr >= 0.5 &&
+          volt > 0 &&
+          volt < 150 &&
+          histVoltage >= 180 &&
+          volt < 0.4 * histVoltage &&
+          peerMedianCurrent >= 2.0;
+
         // String disconnected: String historically had active generation (histCurrent >= 1.5),
         // but now dropped to near zero (curr <= 0.2A or volt <= 50V) while >= 1 peer string is actively generating (peerMedianCurrent >= 2.0A).
         // Works for BOTH partial DC switch OFF (e.g. 2 of 4 strings dead) AND 2-string inverters (1 of 2 strings dead)!
-        const isDisconnected = (curr <= 0.2 || volt <= 50) && peerMedianCurrent >= 2.0 && histCurrent >= 1.5;
+        const isDisconnected = !isSevereVoltageCollapse && (curr <= 0.2 || volt <= 50) && peerMedianCurrent >= 2.0 && histCurrent >= 1.5;
 
-        if (isDisconnected) {
+        if (isSevereVoltageCollapse) {
+          detectedType = "voltage_droop";
+        } else if (isDisconnected) {
           detectedType = "string_disconnected";
         } else if (hasFullPeerGroup && isPeerCurrDev && isHistCurrDev && isExpCurrDev) {
           detectedType = "sustained_underperformance";
@@ -717,9 +730,6 @@ export function analyzeStringAnomalies(
       } else if (finalType === "string_disconnected") {
         severity = "critical";
         action = "CREATE_SERVICE_REQUEST";
-      } else if (finalType === "voltage_droop") {
-        severity = "high";
-        action = "CREATE_SERVICE_REQUEST";
       }
 
       const meanCurr = streak.sumCurrent / streak.count;
@@ -731,6 +741,29 @@ export function analyzeStringAnomalies(
       const meanPeerVolt = streak.sumPeerMedianVoltage / streak.count;
       const meanHistVolt = streak.sumHistVoltage / streak.count;
       const meanExpVolt = streak.sumExpVoltage / streak.count;
+
+      // Check whether this string exhibited low-voltage/high-current MPPT clamping earlier today
+      // (e.g., SolisCloud inverterDetail zeroes out <50V readings, making a shorted/clamped MPPT look like 0V/0A)
+      const strPts = stringTelemetryPointsMap.get(strId) || [];
+      const clampCutoffMs = latestTsMs - 8 * 3600_000;
+      const recentVoltageClampPt = strPts.find((p) => {
+        const pMs = new Date(p.timestamp).getTime();
+        const pv = Number(p.voltage_v || 0);
+        const pi = Number(p.current_a || 0);
+        return pMs >= clampCutoffMs && pv > 0 && pv < 150 && pi >= 1.5 && meanHistVolt >= 180;
+      });
+      const isVoltageCollapseFault =
+        (finalType === "voltage_droop" && meanVolt < 150 && meanHistVolt >= 180) ||
+        (finalType === "string_disconnected" && meanVolt <= 50 && Boolean(recentVoltageClampPt));
+
+      if (isVoltageCollapseFault) {
+        finalType = "voltage_droop";
+        severity = "critical";
+        action = "CREATE_SERVICE_REQUEST";
+      } else if (finalType === "voltage_droop") {
+        severity = "high";
+        action = "CREATE_SERVICE_REQUEST";
+      }
 
       const devAbsA = Math.round((meanCurr - meanPeerCurr) * 100) / 100;
       const devPct = meanPeerCurr > 0 
@@ -745,16 +778,24 @@ export function analyzeStringAnomalies(
 
       const durationHours = diffMins / 60.0;
       const baselineCurrent = Math.min(meanPeerCurr, meanHistCurr > 0 ? meanHistCurr : meanPeerCurr);
-      const deltaCurrent = Math.max(0, baselineCurrent - meanCurr);
-      const estLossKwh = Math.round((deltaCurrent * meanPeerVolt * durationHours / 1000.0) * 100) / 100;
+      const baselineVolt = meanPeerVolt > 0 ? meanPeerVolt : meanHistVolt;
+      const expectedPowerKw = (baselineCurrent * baselineVolt) / 1000.0;
+      const actualPowerKw = (meanCurr * meanVolt) / 1000.0;
+      const deltaPowerKw = Math.max(0, expectedPowerKw - actualPowerKw);
+      const estLossKwh = Math.round((deltaPowerKw * durationHours) * 100) / 100;
       const estLossInr = Math.round(estLossKwh * 7.5);
 
-      const benchmarkMethodology = `3-Way Cross-Validated: Peer-String Median (${meanPeerCurr.toFixed(1)}A), Historical Self Baseline (${meanHistCurr.toFixed(1)}A), and Design Target (${meanExpCurr.toFixed(1)}A)`;
+      const benchmarkMethodology = `3-Way Cross-Validated: Peer-String Median (${meanPeerCurr.toFixed(1)}A / ${meanPeerVolt.toFixed(0)}V), Historical Self Baseline (${meanHistCurr.toFixed(1)}A / ${meanHistVolt.toFixed(0)}V), and Design Target (${meanExpCurr.toFixed(1)}A)`;
 
       let explanationNotes = "";
       let recommendedAction = "";
 
-      if (finalType === "string_disconnected") {
+      if (isVoltageCollapseFault) {
+        const clampV = recentVoltageClampPt ? Number(recentVoltageClampPt.voltage_v || 0) : meanVolt;
+        const clampI = recentVoltageClampPt ? Number(recentVoltageClampPt.current_a || 0) : meanCurr;
+        explanationNotes = `Critical MPPT / String Voltage Collapse: String #${strObj.string_index} DC voltage crashed from ${meanHistVolt.toFixed(0)}V baseline (peer ${meanPeerVolt.toFixed(0)}V) down to ${clampV.toFixed(1)}V while drawing ${clampI.toFixed(1)}A near short-circuit current (power dropped >90%). Note: Current (A) alone may still appear normal in OEM apps on a clamped/shorted MPPT — verify Voltage (V) and Power (kW).`;
+        recommendedAction = `Urgent hardware inspection: check MPPT channel, DC boost stage, string insulation/ground fault, and DCDB surge/fuse path for String #${strObj.string_index} at ${invObj?.serial_number ? `SN: ${invObj.serial_number}` : invObj?.oem_device_id || "Inverter"}.`;
+      } else if (finalType === "string_disconnected") {
         const isZeroVoltage = meanVolt <= 50;
         const isAllIsolated = streak.includedPeers.length === 0 && isZeroVoltage;
         explanationNotes = isAllIsolated

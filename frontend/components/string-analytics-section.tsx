@@ -80,8 +80,13 @@ export function StringAnalyticsSection({
   useEffect(() => {
     if (initialMetric) {
       setMetric(initialMetric);
+    } else if (
+      invAnomalies.length > 0 &&
+      invAnomalies.every((a) => a.type === "voltage_droop")
+    ) {
+      setMetric("voltage_v");
     }
-  }, [initialMetric]);
+  }, [initialMetric, selectedInvId]);
 
   // Filter active anomalies for the currently selected inverter
   const invAnomalies = (anomalies || []).filter(
@@ -150,8 +155,9 @@ export function StringAnalyticsSection({
 
   const activeMetricConfig = defaultMetrics.find((m) => m.key === metric) || defaultMetrics[0];
 
-  // Group telemetry records by timestamp for Recharts overlay
+  // Group telemetry records by timestamp for Recharts overlay + keep full V/I/P lookup for multi-metric tooltips
   const timeMap = new Map<string, Record<string, number | null>>();
+  const fullPointMap = new Map<string, { current_a: number | null; voltage_v: number | null; power_kw: number | null }>();
   for (const r of telemetry) {
     const strObj = strings.find((s) => s.id === r.string_id);
     if (!strObj) continue;
@@ -160,6 +166,11 @@ export function StringAnalyticsSection({
     const existing = timeMap.get(r.timestamp) ?? {};
     existing[label] = r[metric] !== null && r[metric] !== undefined ? Number(r[metric]) : null;
     timeMap.set(r.timestamp, existing);
+    fullPointMap.set(`${r.timestamp}::${label}`, {
+      current_a: r.current_a !== null && r.current_a !== undefined ? Number(r.current_a) : null,
+      voltage_v: r.voltage_v !== null && r.voltage_v !== undefined ? Number(r.voltage_v) : null,
+      power_kw: r.power_kw !== null && r.power_kw !== undefined ? Number(r.power_kw) : null,
+    });
   }
 
   const chartData = Array.from(timeMap.entries()).map(([timestamp, values]) => ({
@@ -425,8 +436,12 @@ export function StringAnalyticsSection({
               <p className="text-amber-700/90 dark:text-amber-400 text-[11px] mt-0.5">
                 {invAnomalies.map((a) => (
                   <span key={a.id} className="mr-3 inline-block">
-                    <strong>String #{a.string_index}</strong>: {a.type.replace(/_/g, " ")} 
-                    {a.deviation_pct > 0 && ` (${a.deviation_pct.toFixed(0)}% drop)`}
+                    <strong>String #{a.string_index}</strong>:{" "}
+                    {a.type === "voltage_droop" && a.actual_voltage_v < 150 && a.historical_voltage_v >= 180
+                      ? `Voltage Collapse (${a.actual_voltage_v.toFixed(0)}V vs ${a.benchmark_voltage_v.toFixed(0)}V peer — check Voltage / Power tabs)`
+                      : a.type.replace(/_/g, " ")}
+                    {a.type !== "voltage_droop" && a.deviation_pct < 0 && ` (${a.deviation_pct.toFixed(0)}%)`}
+                    {a.type === "voltage_droop" && !(a.actual_voltage_v < 150 && a.historical_voltage_v >= 180) && a.voltage_deviation_pct < 0 && ` (${a.voltage_deviation_pct.toFixed(0)}% V)`}
                   </span>
                 ))}
               </p>
@@ -528,16 +543,27 @@ export function StringAnalyticsSection({
                       return String(t);
                     }
                   }}
-                  formatter={(value: any, name: any) => {
+                  formatter={(value: any, name: any, item: any) => {
                     const isIssueName = String(name).includes("⚠️");
                     const isNoData = value === null || value === undefined;
+                    const tsKey = item?.payload?.timestamp;
+                    const baseKey = item?.dataKey;
+                    const fullPt = tsKey && baseKey ? fullPointMap.get(`${tsKey}::${baseKey}`) : null;
                     return [
-                      <span>
+                      <span className="inline-flex items-center gap-1.5 flex-wrap">
                         <span className="font-mono font-bold">
                           {isNoData ? "— (No Data)" : `${Number(value).toFixed(2)} ${activeMetricConfig.unit}`}
                         </span>
+                        {fullPt && !isNoData && (
+                          <span className="font-mono text-[10px] text-muted-foreground">
+                            ({metric !== "voltage_v" && fullPt.voltage_v !== null ? `${fullPt.voltage_v.toFixed(1)} V` : ""}
+                            {metric !== "voltage_v" && metric !== "current_a" && fullPt.voltage_v !== null && fullPt.current_a !== null ? " · " : ""}
+                            {metric !== "current_a" && fullPt.current_a !== null ? `${fullPt.current_a.toFixed(2)} A` : ""}
+                            {metric !== "power_kw" && fullPt.power_kw !== null ? ` · ${fullPt.power_kw.toFixed(2)} kW` : ""})
+                          </span>
+                        )}
                         {isIssueName && (
-                          <span className="ml-1.5 px-1 py-0.5 text-[9px] rounded bg-amber-500/20 text-amber-700 dark:text-amber-400 font-bold">
+                          <span className="px-1 py-0.5 text-[9px] rounded bg-amber-500/20 text-amber-700 dark:text-amber-400 font-bold">
                             ANOMALY
                           </span>
                         )}
@@ -556,8 +582,21 @@ export function StringAnalyticsSection({
                 {selectedStringsInfo.map((str, idx) => {
                   const anomaly = stringAnomalyMap.get(Number(str.string_index));
                   const isIssue = !!anomaly;
+                  const isVoltageCollapse =
+                    isIssue &&
+                    anomaly.type === "voltage_droop" &&
+                    anomaly.actual_voltage_v < 150 &&
+                    anomaly.historical_voltage_v >= 180;
                   const lineName = isIssue
-                    ? `String #${str.string_index} ⚠️ [${anomaly.type === "string_disconnected" ? "DISCONNECTED" : "ISSUE"}]`
+                    ? `String #${str.string_index} ⚠️ [${
+                        anomaly.type === "string_disconnected"
+                          ? "DISCONNECTED"
+                          : isVoltageCollapse
+                          ? "VOLTAGE COLLAPSE"
+                          : anomaly.type === "voltage_droop"
+                          ? "LOW VOLTAGE"
+                          : "ISSUE"
+                      }]`
                     : `String #${str.string_index}`;
 
                   return (
