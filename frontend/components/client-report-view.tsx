@@ -624,7 +624,6 @@ export function ClientReportView({
           const totalPhotos = consolidatedCleanings.reduce((acc, { item: c }) => {
             return (
               acc +
-              parsePhotoUrls(c.safety_photo_url).length +
               parsePhotoUrls(c.before_photo_url).length +
               parsePhotoUrls(c.after_photo_url).length +
               parsePhotoUrls(c.damage_photo_url).length
@@ -680,7 +679,7 @@ export function ClientReportView({
                   {totalPhotos}
                 </div>
                 <p className="text-[10px] text-muted-foreground print:text-gray-600 truncate">
-                  Verified before, after &amp; safety photos
+                  Verified before &amp; after photos
                 </p>
               </div>
             </div>
@@ -1506,7 +1505,7 @@ export function ClientReportView({
                         <td className="p-2.5 text-right print:hidden">
                           <ClientEvidenceViewer
                             title={`Cleaning Evidence • ${c.site_name}`}
-                            safetyPhotoUrl={c.safety_photo_url}
+                            safetyPhotoUrl={isCleaningOnlyReport ? null : c.safety_photo_url}
                             beforePhotoUrl={c.before_photo_url}
                             afterPhotoUrl={c.after_photo_url}
                             damagePhotoUrl={c.damage_photo_url}
@@ -1526,13 +1525,15 @@ export function ClientReportView({
                 const visitsWithPhotos = consolidatedCleanings
                   .map(({ key, item: c, label, count }) => {
                     const photos: Array<{ url: string; tag: string; tone: string }> = [];
-                    parsePhotoUrls(c.safety_photo_url).forEach((url, idx, arr) =>
-                      photos.push({
-                        url,
-                        tag: arr.length > 1 ? `Safety / PPE (${idx + 1})` : "Safety / PPE",
-                        tone: "bg-blue-500/10 text-blue-700 border-blue-500/20 print:bg-blue-50 print:text-blue-800 print:border-blue-300",
-                      })
-                    );
+                    if (!isCleaningOnlyReport) {
+                      parsePhotoUrls(c.safety_photo_url).forEach((url, idx, arr) =>
+                        photos.push({
+                          url,
+                          tag: arr.length > 1 ? `Safety / PPE (${idx + 1})` : "Safety / PPE",
+                          tone: "bg-blue-500/10 text-blue-700 border-blue-500/20 print:bg-blue-50 print:text-blue-800 print:border-blue-300",
+                        })
+                      );
+                    }
                     parsePhotoUrls(c.before_photo_url).forEach((url, idx, arr) =>
                       photos.push({
                         url,
