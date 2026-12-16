@@ -585,11 +585,25 @@ export function ClientReportView({
 
       {/* Printable Report Document Wrapper */}
       <div className="printable-report bg-card border rounded-2xl shadow-sm p-6 sm:p-10 space-y-8 print:p-0 print:border-0 print:shadow-none print:bg-white print:text-black">
-        {/* Document Header */}
-        <div className="page-break-avoid border-b pb-6 space-y-4">
-          <div className="flex items-center justify-between gap-4">
-            <div className="flex flex-wrap items-center gap-2 sm:gap-2.5">
-              <span className="text-xs font-semibold uppercase tracking-wider text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 px-3 py-1 rounded-full border border-emerald-500/20 print:border-emerald-600 print:text-emerald-800">
+        {/* Document Header — Clean Executive Letterhead */}
+        <div className="page-break-avoid border-b pb-5 space-y-4">
+          {/* Top Letterhead Row: Prominent Logo Left + Report Metadata Right */}
+          <div className="flex items-center justify-between gap-6 border-b border-border/60 pb-4">
+            <div className="shrink-0 flex items-center">
+              <img
+                src="/logo-full.png"
+                alt="Solar Assist"
+                className="dark:hidden h-14 sm:h-16 print:h-[72px] w-auto object-contain print:block"
+              />
+              <img
+                src="/logo-full-dark-trans.png"
+                alt="Solar Assist"
+                className="hidden dark:block h-14 sm:h-16 print:h-[72px] w-auto object-contain print:hidden"
+              />
+            </div>
+
+            <div className="flex flex-col items-end text-right gap-1.5 min-w-0">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 px-3 py-1 rounded-full border border-emerald-500/25 print:border-emerald-600 print:text-emerald-800">
                 {isCleaningOnlyReport
                   ? isAllMonths
                     ? "Consolidated Preventive Cleaning Report"
@@ -602,7 +616,36 @@ export function ClientReportView({
                   ? "Side-by-Side Comparison Report"
                   : "Official O&M Performance Report"}
               </span>
-              <span className="text-xs text-muted-foreground">• {monthLabel}</span>
+              <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-0.5 text-xs text-muted-foreground print:text-gray-700">
+                <span>
+                  Reporting Period: <strong className="text-foreground print:text-black">{monthLabel}</strong>
+                </span>
+                <span className="text-border">•</span>
+                <span className="font-mono">
+                  Capacity: <strong className="text-foreground print:text-black">{totalCapacityKwp.toFixed(2)} kWp</strong>
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Site / Portfolio Title & Location */}
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+            <div className="space-y-1 min-w-0">
+              <h1 className="text-2xl sm:text-3xl font-display font-bold tracking-tight text-foreground print:text-black">
+                {selectedSite
+                  ? selectedSite.name
+                  : isCompareMode
+                  ? `${organizationName || clientName} — Comparison`
+                  : organizationName || clientName}
+              </h1>
+              {selectedSite?.location && (
+                <p className="text-xs text-muted-foreground print:text-gray-600 leading-relaxed max-w-2xl">
+                  {selectedSite.location}
+                </p>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
               {!isCleaningOnlyReport && (
                 <Badge variant="outline" className="text-[10px] font-mono">
                   {isAllMonths
@@ -615,36 +658,6 @@ export function ClientReportView({
                   {comparisonSeries.length} Sites / Meters Compared
                 </Badge>
               )}
-            </div>
-
-            <div className="shrink-0 flex items-center justify-end">
-              <img src="/logo-full.png" alt="Solar Assist" className="dark:hidden h-8 sm:h-11 print:h-14 w-auto object-contain print:block" />
-              <img src="/logo-full-dark-trans.png" alt="Solar Assist" className="hidden dark:block h-8 sm:h-11 w-auto object-contain print:hidden" />
-            </div>
-          </div>
-
-          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pt-1">
-            <div className="space-y-1">
-              <h1 className="text-2xl sm:text-3xl font-display font-bold tracking-tight text-foreground print:text-black">
-                {selectedSite
-                  ? selectedSite.name
-                  : isCompareMode
-                  ? `${organizationName || clientName} — Comparison`
-                  : organizationName || clientName}
-              </h1>
-              <p className="text-xs text-muted-foreground print:text-gray-600">
-                Prepared by Solar Assist Supervised O&M Operating System for {clientName}
-                {selectedSite?.location ? ` • ${selectedSite.location}` : ""}
-              </p>
-            </div>
-
-            <div className="flex sm:flex-col items-center sm:items-end justify-between sm:justify-center gap-2 sm:gap-1 text-xs text-muted-foreground print:text-gray-600 shrink-0 bg-muted/40 sm:bg-transparent p-2 sm:p-0 rounded-lg sm:rounded-none border sm:border-0">
-              <div>
-                Reporting Month: <strong className="text-foreground print:text-black">{monthLabel}</strong>
-              </div>
-              <div className="font-mono">
-                Total Capacity: <strong className="text-foreground print:text-black">{totalCapacityKwp.toFixed(2)} kWp</strong>
-              </div>
             </div>
           </div>
         </div>
