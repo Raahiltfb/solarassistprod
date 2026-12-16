@@ -34,7 +34,8 @@ import {
   Layers,
   FileText,
   Activity,
-  GitCompareArrows
+  GitCompareArrows,
+  Camera
 } from "lucide-react";
 import { 
   ResponsiveContainer, 
@@ -51,6 +52,7 @@ import {
 } from "recharts";
 import { cn, kWh, formatDate, formatDateTime } from "@/lib/utils";
 import { sanitizeClientRemarks } from "@/lib/client-sanitizer";
+import { parsePhotoUrls } from "@/lib/photo-evidence";
 import { ClientEvidenceViewer } from "@/components/client-evidence-viewer";
 
 export interface ReportSiteData {
@@ -61,6 +63,7 @@ export interface ReportSiteData {
   grid_tariff_inr_per_kwh?: number | null;
   last_cleaned_on?: string | null;
   cleaning_cycle_days: number;
+  service_tier?: string | null;
   next_scheduled_cleaning?: string | null;
 }
 
@@ -293,11 +296,20 @@ export function ClientReportView({
   const isWholeScope =
     siteFilter === "all" || siteFilter === "compare" || siteFilter === "compare_inverters";
 
-  const totalCapacityKwp = sites
-    .filter((s) => isWholeScope || s.id === siteFilter)
-    .reduce((sum, s) => sum + Number(s.capacity_kwp || 0), 0);
+  const scopedSites = sites.filter((s) => isWholeScope || s.id === siteFilter);
+
+  const totalCapacityKwp = scopedSites.reduce((sum, s) => sum + Number(s.capacity_kwp || 0), 0);
 
   const selectedSite = !isWholeScope ? sites.find((s) => s.id === siteFilter) : null;
+
+  const hasInverterTelemetry =
+    totalGenerationKwh > 0 ||
+    inverterGroups.some((g) => g.inverters.length > 0) ||
+    generationDays.some((d) => d.generation_kwh > 0);
+
+  const isCleaningOnlyReport =
+    (scopedSites.length > 0 && scopedSites.every((s) => s.service_tier === "cleaning_only")) ||
+    !hasInverterTelemetry;
 
   // Financial Savings
   const financialSavings = avgTariff ? totalGenerationKwh * avgTariff : null;
@@ -545,7 +557,11 @@ export function ClientReportView({
           <div className="flex items-center justify-between gap-4">
             <div className="flex flex-wrap items-center gap-2 sm:gap-2.5">
               <span className="text-xs font-semibold uppercase tracking-wider text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 px-3 py-1 rounded-full border border-emerald-500/20 print:border-emerald-600 print:text-emerald-800">
-                {isAllMonths
+                {isCleaningOnlyReport
+                  ? isAllMonths
+                    ? "Consolidated Preventive Cleaning Report"
+                    : "Official Preventive Cleaning Report"
+                  : isAllMonths
                   ? isCompareMode
                     ? "Consolidated Multi-Month Comparison Report"
                     : "Consolidated Full-Period O&M Report"
@@ -554,12 +570,14 @@ export function ClientReportView({
                   : "Official O&M Performance Report"}
               </span>
               <span className="text-xs text-muted-foreground">• {monthLabel}</span>
-              <Badge variant="outline" className="text-[10px] font-mono">
-                {isAllMonths
-                  ? `${monthlyBreakdown.length} ${monthlyBreakdown.length === 1 ? "Month" : "Months"} • ${generationDays.length} Days`
-                  : `${generationDays.length} Days Complete`}
-              </Badge>
-              {isCompareMode && comparisonSeries.length > 0 && (
+              {!isCleaningOnlyReport && (
+                <Badge variant="outline" className="text-[10px] font-mono">
+                  {isAllMonths
+                    ? `${monthlyBreakdown.length} ${monthlyBreakdown.length === 1 ? "Month" : "Months"} • ${generationDays.length} Days`
+                    : `${generationDays.length} Days Complete`}
+                </Badge>
+              )}
+              {!isCleaningOnlyReport && isCompareMode && comparisonSeries.length > 0 && (
                 <Badge variant="secondary" className="text-[10px] font-mono">
                   {comparisonSeries.length} Sites / Meters Compared
                 </Badge>
@@ -599,6 +617,75 @@ export function ClientReportView({
         </div>
 
         {/* Executive Summary Metrics Grid (4 Key Metric Cards) */}
+        {isCleaningOnlyReport ? (() => {
+          const completedCount = consolidatedCleanings.filter(
+            (entry) => entry.item.attempt_status !== "attempted_not_completed"
+          ).length;
+          const totalPhotos = consolidatedCleanings.reduce((acc, { item: c }) => {
+            return (
+              acc +
+              parsePhotoUrls(c.safety_photo_url).length +
+              parsePhotoUrls(c.before_photo_url).length +
+              parsePhotoUrls(c.after_photo_url).length +
+              parsePhotoUrls(c.damage_photo_url).length
+            );
+          }, 0);
+          return (
+            <div className="page-break-avoid grid grid-cols-2 md:grid-cols-4 gap-4">
+              <div className="p-4 border rounded-xl bg-card/60 print:bg-gray-50 print:border-gray-300 space-y-1 min-w-0 overflow-hidden">
+                <div className="text-[11px] uppercase tracking-wider font-semibold text-muted-foreground flex items-center justify-between">
+                  <span>Cleanings Completed</span>
+                  <SprayCan className="h-4 w-4 text-emerald-500 shrink-0" />
+                </div>
+                <div className="text-2xl sm:text-3xl font-bold font-mono text-foreground print:text-black truncate">
+                  {completedCount}
+                </div>
+                <p className="text-[10px] text-muted-foreground print:text-gray-600 truncate">
+                  {consolidatedCleanings.length} total visit{consolidatedCleanings.length === 1 ? "" : "s"} in {monthLabel}
+                </p>
+              </div>
+
+              <div className="p-4 border rounded-xl bg-card/60 print:bg-gray-50 print:border-gray-300 space-y-1 min-w-0 overflow-hidden">
+                <div className="text-[11px] uppercase tracking-wider font-semibold text-muted-foreground flex items-center justify-between">
+                  <span>Installed Capacity</span>
+                  <Layers className="h-4 w-4 text-amber-500 shrink-0" />
+                </div>
+                <div className="text-2xl sm:text-3xl font-bold font-mono text-foreground print:text-black truncate">
+                  {totalCapacityKwp.toFixed(1)} <span className="text-xs font-normal text-muted-foreground">kWp</span>
+                </div>
+                <p className="text-[10px] text-muted-foreground print:text-gray-600 truncate">
+                  Total DC capacity under care
+                </p>
+              </div>
+
+              <div className="p-4 border rounded-xl bg-card/60 print:bg-gray-50 print:border-gray-300 space-y-1 min-w-0 overflow-hidden">
+                <div className="text-[11px] uppercase tracking-wider font-semibold text-muted-foreground flex items-center justify-between">
+                  <span>Sites Covered</span>
+                  <ShieldCheck className="h-4 w-4 text-blue-500 shrink-0" />
+                </div>
+                <div className="text-2xl sm:text-3xl font-bold font-mono text-foreground print:text-black truncate">
+                  {scopedSites.length}
+                </div>
+                <p className="text-[10px] text-muted-foreground print:text-gray-600 truncate">
+                  Preventive module care scope
+                </p>
+              </div>
+
+              <div className="p-4 border rounded-xl bg-card/60 print:bg-gray-50 print:border-gray-300 space-y-1 min-w-0 overflow-hidden">
+                <div className="text-[11px] uppercase tracking-wider font-semibold text-muted-foreground flex items-center justify-between">
+                  <span>Photo Proofs</span>
+                  <Camera className="h-4 w-4 text-emerald-500 shrink-0" />
+                </div>
+                <div className="text-2xl sm:text-3xl font-bold font-mono text-foreground print:text-black truncate">
+                  {totalPhotos}
+                </div>
+                <p className="text-[10px] text-muted-foreground print:text-gray-600 truncate">
+                  Verified before, after &amp; safety photos
+                </p>
+              </div>
+            </div>
+          );
+        })() : (
         <div className="page-break-avoid grid grid-cols-2 md:grid-cols-4 gap-4">
           {/* 1. Total Generation */}
           <div className="p-4 border rounded-xl bg-card/60 print:bg-gray-50 print:border-gray-300 space-y-1 min-w-0 overflow-hidden">
@@ -674,8 +761,10 @@ export function ClientReportView({
             </div>
           )}
         </div>
+        )}
 
         {/* Environmental Offset Banner */}
+        {!isCleaningOnlyReport && (
         <div className="page-break-avoid p-4 rounded-xl border bg-emerald-500/10 border-emerald-500/20 print:bg-emerald-50 print:border-emerald-300 flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3">
             <div className="h-10 w-10 rounded-full bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shrink-0">
@@ -694,9 +783,10 @@ export function ClientReportView({
             <span>Equivalent to planting ~{treesEquivalent} mature trees</span>
           </div>
         </div>
+        )}
 
         {/* Comparison Summary Table (Only in Compare Mode) */}
-        {isCompareMode && comparisonSeries.length > 0 && (
+        {!isCleaningOnlyReport && isCompareMode && comparisonSeries.length > 0 && (
           <div className="page-break-avoid space-y-3">
             <div
               onClick={() => toggleSection("comparison")}
@@ -785,6 +875,8 @@ export function ClientReportView({
         )}
 
         {/* Daily / Monthly Production Summary Chart */}
+        {!isCleaningOnlyReport && (
+        <>
         <div className="page-break-avoid space-y-3 pt-2">
           <div
             onClick={() => toggleSection("chart")}
@@ -1218,9 +1310,11 @@ export function ClientReportView({
             )}
           </div>
         </div>
+        </>
+        )}
 
         {/* Inverter-Level Generation & Specific Yield Breakdown */}
-        {inverterGroups.length > 0 && (
+        {!isCleaningOnlyReport && inverterGroups.length > 0 && (
           <div className="page-break-avoid space-y-3 pt-2">
             <div
               onClick={() => toggleSection("inverters")}
@@ -1360,76 +1454,190 @@ export function ClientReportView({
             </div>
           </div>
 
-          <div className={cn(!openSections.cleanings && "hidden print:block")}>
+          <div className={cn("space-y-5", !isCleaningOnlyReport && !openSections.cleanings && "hidden print:block")}>
           {cleanings.length === 0 ? (
             <div className="p-6 text-center border rounded-xl bg-accent/20 print:bg-gray-50 text-xs text-muted-foreground print:text-gray-600">
               No module washing cycles were scheduled or logged in {monthLabel}. Washing is performed according to the cycle policy.
             </div>
           ) : (
-            <div className="border rounded-xl overflow-x-auto print:border-gray-300">
-              <table className="w-full text-xs text-left">
-                <thead className="bg-muted/50 print:bg-gray-100 border-b font-medium text-muted-foreground print:text-black">
-                  <tr>
-                    <th className="p-2.5">Site</th>
-                    <th className="p-2.5">Cleaning Date</th>
-                    <th className="p-2.5">Quality Verification</th>
-                    <th className="p-2.5">Roof & Condition Notes</th>
-                    <th className="p-2.5 text-right print:hidden">Photo Proof</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border print:divide-gray-200">
-                  {consolidatedCleanings.map(({ key, item: c, label, count }) => (
-                    <tr key={key} className="hover:bg-muted/20 print:hover:bg-transparent">
-                      <td className="p-2.5 font-semibold text-foreground print:text-black">
-                        {label}
-                        {count > 1 && (
-                          <span className="ml-1.5 text-[10px] font-normal font-mono text-muted-foreground">
-                            ({count} sites)
-                          </span>
-                        )}
-                      </td>
-                      <td className="p-2.5 text-muted-foreground print:text-gray-600">{formatDateTime(c.performed_at)}</td>
-                      <td className="p-2.5">
-                        {c.attempt_status === "attempted_not_completed" ? (
-                          <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-400 font-semibold print:text-amber-800">
-                            Attempted — Not Complete
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-medium print:text-emerald-800">
-                            <CheckCircle2 className="h-3 w-3" /> Certified Cleaned
-                          </span>
-                        )}
-                      </td>
-                      <td className="p-2.5 text-muted-foreground print:text-gray-600">
-                        {c.attempt_status === "attempted_not_completed"
-                          ? `Reason: ${c.not_done_reason || "See remarks"}`
-                          : c.damage_observed
-                          ? `Condition noted: ${c.damage_type || "minor note"}`
-                          : "Modules clean & verified"}
-                        {sanitizeClientRemarks(c.remarks) ? ` • Note: ${sanitizeClientRemarks(c.remarks)}` : ""}
-                      </td>
-                      <td className="p-2.5 text-right print:hidden">
-                        <ClientEvidenceViewer
-                          title={`Cleaning Evidence • ${c.site_name}`}
-                          safetyPhotoUrl={c.safety_photo_url}
-                          beforePhotoUrl={c.before_photo_url}
-                          afterPhotoUrl={c.after_photo_url}
-                          damagePhotoUrl={c.damage_photo_url}
-                          damageObserved={c.damage_observed}
-                          damageType={c.damage_type}
-                          remarks={c.remarks}
-                        />
-                      </td>
+            <>
+              <div className="border rounded-xl overflow-x-auto print:border-gray-300">
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-muted/50 print:bg-gray-100 border-b font-medium text-muted-foreground print:text-black">
+                    <tr>
+                      <th className="p-2.5">Site</th>
+                      <th className="p-2.5">Cleaning Date</th>
+                      <th className="p-2.5">Quality Verification</th>
+                      <th className="p-2.5">Roof & Condition Notes</th>
+                      <th className="p-2.5 text-right print:hidden">Photo Proof</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody className="divide-y divide-border print:divide-gray-200">
+                    {consolidatedCleanings.map(({ key, item: c, label, count }) => (
+                      <tr key={key} className="hover:bg-muted/20 print:hover:bg-transparent">
+                        <td className="p-2.5 font-semibold text-foreground print:text-black">
+                          {label}
+                          {count > 1 && (
+                            <span className="ml-1.5 text-[10px] font-normal font-mono text-muted-foreground">
+                              ({count} sites)
+                            </span>
+                          )}
+                        </td>
+                        <td className="p-2.5 text-muted-foreground print:text-gray-600">{formatDateTime(c.performed_at)}</td>
+                        <td className="p-2.5">
+                          {c.attempt_status === "attempted_not_completed" ? (
+                            <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-400 font-semibold print:text-amber-800">
+                              Attempted — Not Complete
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-medium print:text-emerald-800">
+                              <CheckCircle2 className="h-3 w-3" /> Certified Cleaned
+                            </span>
+                          )}
+                        </td>
+                        <td className="p-2.5 text-muted-foreground print:text-gray-600">
+                          {c.attempt_status === "attempted_not_completed"
+                            ? `Reason: ${c.not_done_reason || "See remarks"}`
+                            : c.damage_observed
+                            ? `Condition noted: ${c.damage_type || "minor note"}`
+                            : "Modules clean & verified"}
+                          {sanitizeClientRemarks(c.remarks) ? ` • Note: ${sanitizeClientRemarks(c.remarks)}` : ""}
+                        </td>
+                        <td className="p-2.5 text-right print:hidden">
+                          <ClientEvidenceViewer
+                            title={`Cleaning Evidence • ${c.site_name}`}
+                            safetyPhotoUrl={c.safety_photo_url}
+                            beforePhotoUrl={c.before_photo_url}
+                            afterPhotoUrl={c.after_photo_url}
+                            damagePhotoUrl={c.damage_photo_url}
+                            damageObserved={c.damage_observed}
+                            damageType={c.damage_type}
+                            remarks={c.remarks}
+                          />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Embedded Photographic Cleaning Verification Gallery (Included in Downloaded PDF / Print) */}
+              {(() => {
+                const visitsWithPhotos = consolidatedCleanings
+                  .map(({ key, item: c, label, count }) => {
+                    const photos: Array<{ url: string; tag: string; tone: string }> = [];
+                    parsePhotoUrls(c.safety_photo_url).forEach((url, idx, arr) =>
+                      photos.push({
+                        url,
+                        tag: arr.length > 1 ? `Safety / PPE (${idx + 1})` : "Safety / PPE",
+                        tone: "bg-blue-500/10 text-blue-700 border-blue-500/20 print:bg-blue-50 print:text-blue-800 print:border-blue-300",
+                      })
+                    );
+                    parsePhotoUrls(c.before_photo_url).forEach((url, idx, arr) =>
+                      photos.push({
+                        url,
+                        tag: arr.length > 1 ? `Before Cleaning (${idx + 1})` : "Before Cleaning",
+                        tone: "bg-amber-500/10 text-amber-800 border-amber-500/20 print:bg-amber-50 print:text-amber-800 print:border-amber-300",
+                      })
+                    );
+                    parsePhotoUrls(c.after_photo_url).forEach((url, idx, arr) =>
+                      photos.push({
+                        url,
+                        tag: arr.length > 1 ? `After Cleaning (${idx + 1})` : "After Cleaning",
+                        tone: "bg-emerald-500/10 text-emerald-700 border-emerald-500/20 print:bg-emerald-50 print:text-emerald-800 print:border-emerald-300",
+                      })
+                    );
+                    parsePhotoUrls(c.damage_photo_url).forEach((url, idx, arr) =>
+                      photos.push({
+                        url,
+                        tag: arr.length > 1 ? `Condition Noted (${idx + 1})` : "Condition Noted",
+                        tone: "bg-red-500/10 text-red-700 border-red-500/20 print:bg-red-50 print:text-red-800 print:border-red-300",
+                      })
+                    );
+                    return { key, c, label, count, photos };
+                  })
+                  .filter((v) => v.photos.length > 0);
+
+                if (visitsWithPhotos.length === 0) return null;
+
+                return (
+                  <div className="space-y-4 pt-2">
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-sm font-bold text-foreground print:text-black flex items-center gap-2">
+                        <Camera className="h-4 w-4 text-primary" /> Photographic Cleaning Verification
+                      </h3>
+                      <span className="text-[11px] font-mono text-muted-foreground print:text-gray-600">
+                        {visitsWithPhotos.reduce((sum, v) => sum + v.photos.length, 0)} Verified Photos
+                      </span>
+                    </div>
+
+                    <div className="space-y-4">
+                      {visitsWithPhotos.map(({ key, c, label, count, photos }) => {
+                        const cleanNote = sanitizeClientRemarks(c.remarks);
+                        return (
+                          <div
+                            key={`gallery-${key}`}
+                            className="page-break-avoid border rounded-xl p-3.5 space-y-3 bg-card/40 print:bg-white print:border-gray-300"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2 text-xs">
+                              <div className="font-semibold text-foreground print:text-black">
+                                {label}
+                                {count > 1 && (
+                                  <span className="ml-1.5 text-[10px] font-normal font-mono text-muted-foreground">
+                                    ({count} sites)
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-2 text-[11px] text-muted-foreground print:text-gray-600">
+                                <span>{formatDateTime(c.performed_at)}</span>
+                                <span className="font-medium text-emerald-700 print:text-emerald-800">
+                                  • {c.attempt_status === "attempted_not_completed" ? "Attempted — Not Complete" : "Certified Cleaned"}
+                                </span>
+                              </div>
+                            </div>
+
+                            <div className="grid grid-cols-2 sm:grid-cols-3 print:grid-cols-3 gap-3">
+                              {photos.map((photo, idx) => (
+                                <div
+                                  key={`${key}-img-${idx}`}
+                                  className="border rounded-lg overflow-hidden bg-muted/20 print:bg-gray-50 print:border-gray-300 flex flex-col"
+                                >
+                                  <div className="aspect-[4/3] w-full bg-black/5 overflow-hidden">
+                                    <img
+                                      src={photo.url}
+                                      alt={`${label} - ${photo.tag}`}
+                                      loading="eager"
+                                      className="w-full h-full object-cover"
+                                    />
+                                  </div>
+                                  <div className="px-2 py-1.5 border-t bg-card print:bg-white flex items-center justify-between">
+                                    <span className={cn("text-[10px] font-semibold px-1.5 py-0.5 rounded border", photo.tone)}>
+                                      {photo.tag}
+                                    </span>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+
+                            {cleanNote && (
+                              <p className="text-[11px] text-muted-foreground print:text-gray-700 pt-1">
+                                <span className="font-semibold text-foreground print:text-black">Service Note:</span> {cleanNote}
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()}
+            </>
           )}
           </div>
         </div>
 
-        {/* Service Requests & Incident Verification Section */}
+        {/* Service Requests & Incident Verification Section (Hidden for cleaning-only reports with no incidents) */}
+        {(!isCleaningOnlyReport || incidents.length > 0) && (
         <div className="page-break-avoid space-y-3 pt-4">
           <div
             onClick={() => toggleSection("incidents")}
@@ -1535,12 +1743,17 @@ export function ClientReportView({
           )}
           </div>
         </div>
+        )}
 
         {/* Certificate / Sign-off Footer */}
         <div className="page-break-avoid pt-6 border-t flex flex-wrap items-center justify-between gap-4 text-xs text-muted-foreground print:text-gray-600">
           <div className="space-y-1">
             <div className="font-semibold text-foreground print:text-black">Solar Assist O&M Supervised Operations</div>
-            <div>Continuous automated telemetry ingestion, string diagnostics, and proactive field servicing.</div>
+            <div>
+              {isCleaningOnlyReport
+                ? "Scheduled preventive solar module washing and photographic service verification."
+                : "Continuous automated telemetry ingestion, string diagnostics, and proactive field servicing."}
+            </div>
           </div>
 
           <div className="text-right">

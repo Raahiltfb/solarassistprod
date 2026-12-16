@@ -223,6 +223,7 @@ export async function buildMonthlyReportData({
       grid_tariff_inr_per_kwh: s.grid_tariff_inr_per_kwh,
       last_cleaned_on: s.last_cleaned_on,
       cleaning_cycle_days: s.cleaning_cycle_days || 30,
+      service_tier: s.service_tier || null,
       next_scheduled_cleaning: cleanRes.isScheduled
         ? cleanRes.scheduledDate
         : cleanRes.displayDate || null,
