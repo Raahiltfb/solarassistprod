@@ -1368,9 +1368,12 @@ export async function pollAndSyncAll(
 
                 await supabase.from("inverters").update(updatePayload).eq("id", invId);
 
-                // Daily rolling refresh of 30-day active baselines on strings table (non-blocking)
+                // Off-peak daily rolling refresh of 30-day active baselines (only once per night 01:00-04:00 IST,
+                // never during daytime user traffic, so Postgres stays fast and responsive)
                 const allRegStrIds = Object.values(stringMap);
-                if (needsBaselineRefresh && allRegStrIds.length > 0) {
+                const nowIstHour = (new Date().getUTCHours() + 5.5) % 24;
+                const isOffPeakNight = nowIstHour >= 1.0 && nowIstHour < 4.0;
+                if (isOffPeakNight && needsBaselineRefresh && allRegStrIds.length > 0) {
                   try {
                     await supabase.rpc("refresh_string_30d_baselines", { p_string_ids: allRegStrIds });
                   } catch (blErr: any) {

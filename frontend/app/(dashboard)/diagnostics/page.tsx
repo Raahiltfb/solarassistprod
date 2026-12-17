@@ -89,25 +89,9 @@ export default async function TechnicalIntelligencePage({
   const allTelemetry = telemetryRes.data ?? [];
   const fleetStringTelemetry = fleetStringTelemetryRes.data ?? [];
 
-  // 2b. Fetch 7-day recurring structural shadow dip history across active strings (chunked, non-blocking)
-  const allStringIds = allStrings.map((s) => s.id);
-  let shadowDipHistory: any[] = [];
-  if (allStringIds.length > 0) {
-    try {
-      const shadowChunks: string[][] = [];
-      for (let i = 0; i < allStringIds.length; i += 40) {
-        shadowChunks.push(allStringIds.slice(i, i + 40));
-      }
-      const shadowResults = await Promise.all(
-        shadowChunks.map((chunk) =>
-          sb.rpc("get_string_7d_shadow_dips", { p_string_ids: chunk })
-        )
-      );
-      shadowDipHistory = shadowResults.flatMap((r) => r.data ?? []);
-    } catch {
-      shadowDipHistory = [];
-    }
-  }
+  // Recurring structural shadow detection runs in-memory on fetched telemetry + cached strings metadata
+  // (never run heavy 7-day SQL window scans across all fleet strings on page load!)
+  const shadowDipHistory: any[] = [];
 
   // 3. Fetch targeted string telemetry for the active site's strings
   let activeSiteStringTelemetry: any[] = [];
