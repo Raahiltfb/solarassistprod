@@ -22,7 +22,7 @@ import {
   Info,
   Check
 } from "lucide-react";
-import { StringAnomaly } from "@/lib/string-anomaly-engine";
+import { isNonDispatchAnomaly, StringAnomaly } from "@/lib/string-anomaly-engine";
 import { SiteOption } from "@/components/ui/site-selector-combobox";
 
 interface FleetStringHealthOverviewProps {
@@ -60,16 +60,20 @@ export function FleetStringHealthOverview({
   const [viewMode, setViewMode] = useState<"cards" | "list">("cards");
   const [sortBy, setSortBy] = useState<"loss_inr" | "loss_kwh" | "issues" | "capacity" | "name">("loss_inr");
 
-  // Group anomalies by site
+  // Group actionable anomalies by site (exclude non-dispatch curtailment/recurring shadows from site alarm counts)
+  const actionableFleetAnomalies = useMemo(() => {
+    return fleetAnomalies.filter((a) => !isNonDispatchAnomaly(a.type));
+  }, [fleetAnomalies]);
+
   const siteAnomalyMap = useMemo(() => {
     const map = new Map<string, StringAnomaly[]>();
-    for (const anom of fleetAnomalies) {
+    for (const anom of actionableFleetAnomalies) {
       const list = map.get(anom.site_id) || [];
       list.push(anom);
       map.set(anom.site_id, list);
     }
     return map;
-  }, [fleetAnomalies]);
+  }, [actionableFleetAnomalies]);
 
   // Total metrics
   const totalSites = sites.length;
@@ -86,8 +90,8 @@ export function FleetStringHealthOverview({
   const healthySitesCount = Math.max(0, totalSites - sitesWithIssues.length);
 
   const stringAnomaliesOnly = useMemo(() => {
-    return fleetAnomalies.filter((a) => a.type !== "inverter_offline");
-  }, [fleetAnomalies]);
+    return actionableFleetAnomalies.filter((a) => a.type !== "inverter_offline");
+  }, [actionableFleetAnomalies]);
 
   const underperfSitesCount = useMemo(() => {
     return sites.filter((s) => {
@@ -112,12 +116,12 @@ export function FleetStringHealthOverview({
   }, [sites, siteAnomalyMap, siteIssuesMap]);
 
   const totalLossInr = useMemo(() => {
-    return fleetAnomalies.reduce((sum, a) => sum + (a.estimated_loss_inr || 0), 0);
-  }, [fleetAnomalies]);
+    return actionableFleetAnomalies.reduce((sum, a) => sum + (a.estimated_loss_inr || 0), 0);
+  }, [actionableFleetAnomalies]);
 
   const totalLossKwh = useMemo(() => {
-    return fleetAnomalies.reduce((sum, a) => sum + (a.estimated_loss_kwh || 0), 0);
-  }, [fleetAnomalies]);
+    return actionableFleetAnomalies.reduce((sum, a) => sum + (a.estimated_loss_kwh || 0), 0);
+  }, [actionableFleetAnomalies]);
 
   // Filter & sort sites
   const displayedSites = useMemo(() => {

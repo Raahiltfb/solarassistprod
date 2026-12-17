@@ -11,7 +11,7 @@ import { AlertTriangle, CheckCircle2, Clock, SprayCan, ArrowRight, Building2 } f
 import { getSiteStatus } from "@/lib/status-utils";
 import { formatDate } from "@/lib/utils";
 import { KpiCard } from "@/components/kpi-card";
-import { analyzeStringAnomalies, StringAnomaly } from "@/lib/string-anomaly-engine";
+import { analyzeStringAnomalies, isNonDispatchAnomaly, StringAnomaly } from "@/lib/string-anomaly-engine";
 
 import { FleetStatusBanner } from "@/components/command-center/fleet-status-banner";
 import {
@@ -301,7 +301,7 @@ export default async function DashboardPage() {
       chunks.map(async (c) => {
         const { data } = await sb
           .from("strings")
-          .select("id, inverter_id, string_index, capacity_kw, status")
+          .select("id, inverter_id, string_index, capacity_kw, status, historical_baseline_current_a, historical_baseline_voltage_v, historical_p90_current_a")
           .in("inverter_id", c);
         return data ?? [];
       })
@@ -433,7 +433,10 @@ export default async function DashboardPage() {
     fleetStringTelemetry,
     allStrings,
     monitoredInverters,
-    monitoredSites
+    monitoredSites,
+    [],
+    [],
+    { inverterTelemetryMap: latestTelemetryMap }
   );
 
   // Merge verified DB string deviation alerts (exact same guard as Technical Intelligence)
@@ -506,12 +509,12 @@ export default async function DashboardPage() {
     existingStringKeys.add(key);
   }
 
-  // Keep only active string-level anomalies (offline inverters stay strictly in Offline Sites)
+  // Keep only active actionable string-level anomalies (exclude non-dispatch curtailment/recurring shadows/overvoltage)
   const activeStringAnomalies = [...telemetryStringAnomalies, ...dbStringAnomalies].filter(
     (a) =>
       a.status === "active" &&
       a.type !== "inverter_offline" &&
-      a.type !== "global_low_production"
+      !isNonDispatchAnomaly(a.type)
   );
 
   // Group string anomalies by site for Command Center

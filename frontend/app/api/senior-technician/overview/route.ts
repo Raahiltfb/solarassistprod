@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { createClient, createServiceClient } from "@/lib/supabase/server";
 import { getInverterStatus, getSiteStatus } from "@/lib/status-utils";
-import { analyzeStringAnomalies, StringAnomaly } from "@/lib/string-anomaly-engine";
+import { analyzeStringAnomalies, isNonDispatchAnomaly, StringAnomaly } from "@/lib/string-anomaly-engine";
 import { getTodayIST, diffCalendarDays, computeSiteCleaningOverdue } from "@/lib/cleaning-schedule-sync";
 import { DEMO_ORG_ID } from "@/lib/demo-seed";
 
@@ -122,7 +122,7 @@ export async function GET() {
     for (let i = 0; i < invIds.length; i += 50) {
       const { data } = await service
         .from("strings")
-        .select("id, inverter_id, string_index, capacity_kw, status")
+        .select("id, inverter_id, string_index, capacity_kw, status, historical_baseline_current_a, historical_baseline_voltage_v, historical_p90_current_a")
         .in("inverter_id", invIds.slice(i, i + 50));
       if (data) allStrings.push(...data);
     }
@@ -147,7 +147,10 @@ export async function GET() {
       fleetStringTelemetry,
       allStrings,
       inverters,
-      sites
+      sites,
+      [],
+      [],
+      { inverterTelemetryMap: telMap }
     );
 
     const openAlerts = alertsRes.data ?? [];
@@ -224,7 +227,7 @@ export async function GET() {
       (a) =>
         a.status === "active" &&
         a.type !== "inverter_offline" &&
-        a.type !== "global_low_production"
+        !isNonDispatchAnomaly(a.type)
     );
 
     const tickets = ticketsRes.data ?? [];

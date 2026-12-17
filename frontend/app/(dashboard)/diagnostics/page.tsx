@@ -80,7 +80,7 @@ export default async function TechnicalIntelligencePage({
       "strings", 
       "inverter_id", 
       allInverterIds, 
-      "id, inverter_id, string_index, capacity_kw, status"
+      "id, inverter_id, string_index, capacity_kw, status, historical_baseline_current_a, historical_baseline_voltage_v, historical_p90_current_a"
     ),
     allInverterIds.length > 0
       ? sb.rpc("get_latest_telemetry", { inverter_ids: allInverterIds })
@@ -88,6 +88,26 @@ export default async function TechnicalIntelligencePage({
   ]);
   const allTelemetry = telemetryRes.data ?? [];
   const fleetStringTelemetry = fleetStringTelemetryRes.data ?? [];
+
+  // 2b. Fetch 7-day recurring structural shadow dip history across active strings (chunked, non-blocking)
+  const allStringIds = allStrings.map((s) => s.id);
+  let shadowDipHistory: any[] = [];
+  if (allStringIds.length > 0) {
+    try {
+      const shadowChunks: string[][] = [];
+      for (let i = 0; i < allStringIds.length; i += 40) {
+        shadowChunks.push(allStringIds.slice(i, i + 40));
+      }
+      const shadowResults = await Promise.all(
+        shadowChunks.map((chunk) =>
+          sb.rpc("get_string_7d_shadow_dips", { p_string_ids: chunk })
+        )
+      );
+      shadowDipHistory = shadowResults.flatMap((r) => r.data ?? []);
+    } catch {
+      shadowDipHistory = [];
+    }
+  }
 
   // 3. Fetch targeted string telemetry for the active site's strings
   let activeSiteStringTelemetry: any[] = [];
@@ -133,6 +153,7 @@ export default async function TechnicalIntelligencePage({
       allResolvedTickets={allResolvedTickets}
       activeAlerts={activeAlerts ?? []}
       latestTelemetryRecords={latestTelemetryRes.data ?? []}
+      shadowDipHistory={shadowDipHistory}
     />
   );
 }

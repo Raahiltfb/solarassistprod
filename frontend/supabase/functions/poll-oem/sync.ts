@@ -75,8 +75,13 @@ async function ensureSeniorTicketForAlert(
     if (
       codeUpper.includes("GRID") ||
       codeUpper.includes("NO-GRID") ||
+      codeUpper.includes("MPPT_CURTAILED") ||
+      codeUpper.includes("RECURRING_STRUCTURAL_SHADOW") ||
+      codeUpper.includes("GRID_OVERVOLTAGE_DERATING") ||
       titleUpper.includes("GRID OUTAGE") ||
       titleUpper.includes("GRID FAULT") ||
+      titleUpper.includes("MPPT CURTAILED") ||
+      titleUpper.includes("GRID OVERVOLTAGE DERATING") ||
       alertRow.requires_technician === false ||
       (sev === "low" && !alertRow.requires_technician)
     ) {
@@ -231,6 +236,29 @@ async function upsertSyntheticAlert(
   }
 }
 
+interface StringBaselineInfo {
+  id: string;
+  string_index: number;
+  historical_baseline_current_a?: number | null;
+  historical_baseline_voltage_v?: number | null;
+  historical_p90_current_a?: number | null;
+  baseline_updated_at?: string | null;
+}
+
+function calcMedianNum(values: number[]): number {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2.0 : sorted[mid];
+}
+
+const AC_OVERVOLTAGE_LIMIT_V = 253;
+const DISCONNECT_MIN_INTERVALS = 4; // >= 4 consecutive 15-min polling intervals (>= 60 min)
+const PEAK_SUN_START_IST = 9.0; // 09:00 IST
+const PEAK_SUN_END_IST = 16.0; // 16:00 IST
+const CURTAILMENT_VOC_RATIO = 0.85;
+const SAWTOOTH_MIN_CYCLES_24H = 2;
+
 async function analyzeStringsForAnomalies(
   supabase: any,
   invId: string,
@@ -240,10 +268,24 @@ async function analyzeStringsForAnomalies(
   telemetry: NormalizedTelemetry | null,
   oem: string,
   distLock?: EdgeDistributedLock,
-  registeredStringMap: Record<number, string> = {}
+  registeredStringMap: Record<number, string> = {},
+  stringBaselinesById: Record<string, StringBaselineInfo> = {}
 ): Promise<string[]> {
   const activeKeys: string[] = [];
   if (!telemetry || !stringTelemetries || stringTelemetries.length === 0) return activeKeys;
+
+  // Upgrade 5: AC Grid Overvoltage (> 253V) suppression — utility overvoltage derating is not a roof hardware fault
+  const maxAcPhaseVoltage = Math.max(
+    Number(telemetry.voltage_r_v || 0),
+    Number(telemetry.voltage_s_v || 0),
+    Number(telemetry.voltage_t_v || 0)
+  );
+  if (maxAcPhaseVoltage > AC_OVERVOLTAGE_LIMIT_V) {
+    console.log(
+      `[StringIntel] Suppressing hardware string faults on inverter ${invId}: AC grid overvoltage (${maxAcPhaseVoltage.toFixed(1)}V > ${AC_OVERVOLTAGE_LIMIT_V}V).`
+    );
+    return activeKeys;
+  }
 
   const registeredIndices = Object.keys(registeredStringMap).map(Number).sort((a, b) => a - b);
   const stByIndex = new Map<number, NormalizedStringTelemetry>();
@@ -259,56 +301,160 @@ async function analyzeStringsForAnomalies(
           .filter((s): s is NormalizedStringTelemetry => Boolean(s))
       : stringTelemetries;
 
-  // Producing strings: V > 50V and I >= 2.0A (confirmed active daylight production)
+  // Upgrade 2: Empirical Parallel-String Normalization using 30d P90_current / median(sibling P90_current)
+  const p90Values = registeredIndices
+    .map((idx) => Number(stringBaselinesById[registeredStringMap[idx]]?.historical_p90_current_a || 0))
+    .filter((v) => v >= 1.5);
+  const siblingMedianP90 = p90Values.length >= 2 ? calcMedianNum(p90Values) : 0;
+
+  const normFactorByIndex = new Map<number, { multiplier: number; normFactor: number }>();
+  for (const idx of registeredIndices) {
+    const sid = registeredStringMap[idx];
+    const p90 = Number(stringBaselinesById[sid]?.historical_p90_current_a || 0);
+    const ratio = siblingMedianP90 > 0 && p90 > 0 ? p90 / siblingMedianP90 : 1.0;
+    if (ratio >= 1.75 && ratio <= 2.25) {
+      normFactorByIndex.set(idx, { multiplier: 2.0, normFactor: 0.5 });
+    } else if (ratio >= 0.45 && ratio <= 0.55) {
+      normFactorByIndex.set(idx, { multiplier: 0.5, normFactor: 2.0 });
+    } else {
+      normFactorByIndex.set(idx, { multiplier: 1.0, normFactor: 1.0 });
+    }
+  }
+  const getNormFactor = (idx: number) => normFactorByIndex.get(idx)?.normFactor ?? 1.0;
+
+  // Producing strings: V > 50V and normalized I >= 2.0A (confirmed active daylight production)
   const producingStrings = scopedStrings.filter(
-    (st) => st.voltage_v > 50.0 && st.current_a >= 2.0
+    (st) => st.voltage_v > 50.0 && st.current_a * getNormFactor(st.string_index) >= 2.0
   );
 
-  // ── CHECK 1: Partial String Disconnection / DC Switch OFF / Blown Fuse ──
-  // Triggers even if ONLY 1 sibling string is actively producing (catches 1-of-2 on 2-string inverters
-  // AND 2-of-4 when a dual-MPPT DC switch like Maitri Anand DC Switch #1 is turned OFF!).
-  if (producingStrings.length >= 1 && registeredIndices.length >= 2) {
-    const prodCurrents = producingStrings.map((s) => s.current_a).sort((a, b) => a - b);
-    const prodPowers = producingStrings.map((s) => s.power_kw).sort((a, b) => a - b);
-    const pMid = Math.floor(prodCurrents.length / 2);
-    const peerMedianCurrent =
-      prodCurrents.length % 2 === 0
-        ? (prodCurrents[pMid - 1] + prodCurrents[pMid]) / 2.0
-        : prodCurrents[pMid];
-    const peerMedianPower =
-      prodPowers.length % 2 === 0
-        ? (prodPowers[pMid - 1] + prodPowers[pMid]) / 2.0
-        : prodPowers[pMid];
+  // Compute IST hour of telemetry timestamp (or current UTC)
+  const telDateObj = telemetry.timestamp ? new Date(telemetry.timestamp) : new Date();
+  const validTelDate = !isNaN(telDateObj.getTime()) ? telDateObj : new Date();
+  const istHours = (validTelDate.getUTCHours() + validTelDate.getUTCMinutes() / 60 + 5.5) % 24;
+  const isPeakSunWindowIST = istHours >= PEAK_SUN_START_IST && istHours <= PEAK_SUN_END_IST;
+
+  // ── CHECK 1: Confirmed Hardware Disconnect (Physics + Sawtooth + 4-Interval Persistence + Peak-Sun Gate) ──
+  if (isPeakSunWindowIST && producingStrings.length >= 1 && registeredIndices.length >= 2) {
+    const peerMedianNormCurrent = calcMedianNum(
+      producingStrings.map((s) => s.current_a * getNormFactor(s.string_index))
+    );
+    const peerMedianNormPower = calcMedianNum(
+      producingStrings.map((s) => s.power_kw * getNormFactor(s.string_index))
+    );
 
     const candidateDead = scopedStrings.filter(
       (st) => st.current_a <= 0.2 || st.voltage_v <= 50.0
     );
 
-    if (candidateDead.length > 0 && peerMedianCurrent >= 2.0) {
-      // Confirm each dead string actually had historical active production (>= 1.5A) so unpopulated slots never false-alarm
+    if (candidateDead.length > 0 && peerMedianNormCurrent >= 2.0) {
       const candidateDeadIds = candidateDead
         .map((st) => registeredStringMap[st.string_index])
         .filter(Boolean);
 
-      const confirmedDeadSet = new Set<string>();
-      if (candidateDeadIds.length > 0) {
-        const fourteenDaysAgo = new Date(Date.now() - 14 * 86400_000).toISOString();
+      // Fetch last 24h of string_telemetry for candidate dead strings to check BOTH:
+      // (a) 24h sawtooth/hunting (>= 2 drops <= 0.5A recovering >= 3.0A -> MPPT curtailment, NOT disconnect)
+      // (b) >= 4 consecutive flatline polling intervals (>= 60 min persistence)
+      const cutoff24hIso = new Date(validTelDate.getTime() - 24 * 3600_000).toISOString();
+      const { data: recent24hRows } = candidateDeadIds.length > 0
+        ? await supabase
+            .from("string_telemetry")
+            .select("string_id, timestamp, current_a, voltage_v")
+            .in("string_id", candidateDeadIds)
+            .gte("timestamp", cutoff24hIso)
+            .order("timestamp", { ascending: true })
+            .limit(candidateDeadIds.length * 110)
+        : { data: [] };
+
+      const historyByStrId = new Map<string, Array<{ timestamp: string; current_a: number; voltage_v: number }>>();
+      for (const row of recent24hRows || []) {
+        const list = historyByStrId.get(row.string_id) || [];
+        list.push({
+          timestamp: row.timestamp,
+          current_a: Number(row.current_a || 0),
+          voltage_v: Number(row.voltage_v || 0),
+        });
+        historyByStrId.set(row.string_id, list);
+      }
+
+      // 30-day rolling active baseline check (fallback query if baseline not yet populated on strings table)
+      const idsMissingBaseline = candidateDeadIds.filter((sid) => {
+        const b = stringBaselinesById[sid];
+        return !(Number(b?.historical_baseline_current_a || 0) >= 1.5 || Number(b?.historical_p90_current_a || 0) >= 2.5);
+      });
+      const fallback30dActiveSet = new Set<string>();
+      if (idsMissingBaseline.length > 0) {
+        const thirtyDaysAgo = new Date(Date.now() - 30 * 86400_000).toISOString();
         const { data: histActive } = await supabase
           .from("string_telemetry")
           .select("string_id")
-          .in("string_id", candidateDeadIds)
-          .gte("timestamp", fourteenDaysAgo)
+          .in("string_id", idsMissingBaseline)
+          .gte("timestamp", thirtyDaysAgo)
           .gte("current_a", 1.5)
-          .limit(20);
-
+          .limit(30);
         for (const row of histActive || []) {
-          confirmedDeadSet.add(row.string_id);
+          fallback30dActiveSet.add(row.string_id);
         }
       }
 
       const disconnectedStrings = candidateDead.filter((st) => {
         const sid = registeredStringMap[st.string_index];
-        return sid && confirmedDeadSet.has(sid);
+        if (!sid) return false;
+
+        const baseline = stringBaselinesById[sid];
+        const histCurr = Number(baseline?.historical_baseline_current_a || 0);
+        const histP90 = Number(baseline?.historical_p90_current_a || 0);
+        const histVolt = Number(baseline?.historical_baseline_voltage_v || 0);
+
+        // 1. Must have verified 30-day active generation history
+        const has30dActiveHistory = histCurr >= 1.5 || histP90 >= 2.5 || fallback30dActiveSet.has(sid);
+        if (!has30dActiveHistory) return false;
+
+        // 2. Open-Circuit Curtailment Physics Check:
+        // If I <= 0.2A but V_dc >= 0.85 * V_mpp, string is energized near V_oc and unloaded by MPPT/export limiter!
+        if (st.current_a <= 0.2 && histVolt >= 100 && st.voltage_v >= CURTAILMENT_VOC_RATIO * histVolt) {
+          return false;
+        }
+
+        const pts = historyByStrId.get(sid) || [];
+
+        // 3. 24-Hour Sawtooth / Hunting Check:
+        // >= 2 drops <= 0.5A recovering to >= 3.0A in last 24h -> MPPT curtailment hunting, NEVER emit disconnect!
+        let sawActive = false;
+        let inDrop = false;
+        let sawtoothCycles = 0;
+        for (const p of pts) {
+          if (p.current_a >= 3.0) {
+            if (inDrop) {
+              sawtoothCycles++;
+              inDrop = false;
+            }
+            sawActive = true;
+          } else if (p.current_a <= 0.5 && sawActive) {
+            inDrop = true;
+          }
+        }
+        if (sawtoothCycles >= SAWTOOTH_MIN_CYCLES_24H) {
+          return false;
+        }
+
+        // 4. Persistence Check: require >= 4 consecutive flatline polling intervals (>= 60 min coverage)
+        let consecutiveFlatline = 0;
+        let prevMs: number | null = null;
+        for (let i = pts.length - 1; i >= 0; i--) {
+          const p = pts[i];
+          const pMs = new Date(p.timestamp).getTime();
+          if (prevMs !== null && (prevMs - pMs) / 60000 > 45) break;
+          const isFlat = p.current_a <= 0.2 || p.voltage_v <= 50.0;
+          const isCurtailedPt = p.current_a <= 0.2 && histVolt >= 100 && p.voltage_v >= CURTAILMENT_VOC_RATIO * histVolt;
+          if (!isFlat || isCurtailedPt) break;
+          consecutiveFlatline++;
+          prevMs = pMs;
+        }
+        if (consecutiveFlatline < DISCONNECT_MIN_INTERVALS) {
+          return false;
+        }
+
+        return true;
       });
 
       if (disconnectedStrings.length > 0) {
@@ -318,10 +464,12 @@ async function analyzeStringsForAnomalies(
         const affectedStr = disconnectedStrings.map((d) => `String #${d.string_index}`).join(", ");
         const allZeroVoltage = disconnectedStrings.every((d) => d.voltage_v <= 50.0);
         const primaryDead = disconnectedStrings[0];
+        const primaryPeerExpectedCurr = peerMedianNormCurrent / getNormFactor(primaryDead.string_index);
+        const primaryPeerExpectedPower = peerMedianNormPower / getNormFactor(primaryDead.string_index);
         const title = `STRING DISCONNECTED (${affectedStr})`;
         const desc = allZeroVoltage
-          ? `${affectedStr} dropped to 0V / 0A while active sibling strings are generating ${peerMedianCurrent.toFixed(1)}A (${peerMedianPower.toFixed(2)} kW). DC isolator switch is likely OFF, tripped, or DC wiring disconnected.`
-          : `${affectedStr} dropped to ${primaryDead.current_a.toFixed(1)}A (Voc ${primaryDead.voltage_v.toFixed(0)}V) while active sibling strings are generating ${peerMedianCurrent.toFixed(1)}A. Likely blown DC fuse, open MC4, or string breaker trip.`;
+          ? `${affectedStr} flatlined at 0V / 0A for >= 4 consecutive intervals (60m+) during peak sun while active sibling strings are generating ${primaryPeerExpectedCurr.toFixed(1)}A (${primaryPeerExpectedPower.toFixed(2)} kW). DC isolator switch is likely OFF, tripped, or DC wiring disconnected.`
+          : `${affectedStr} flatlined at ${primaryDead.current_a.toFixed(1)}A (V_dc ${primaryDead.voltage_v.toFixed(0)}V) for >= 4 consecutive intervals (60m+) without MPPT curtailment while sibling strings generate ${primaryPeerExpectedCurr.toFixed(1)}A. Likely blown DC fuse or open MC4.`;
 
         try {
           await upsertSyntheticAlert(supabase, {
@@ -338,12 +486,12 @@ async function analyzeStringsForAnomalies(
               string_index: primaryDead.string_index,
               affected_strings: disconnectedStrings.map((d) => d.string_index),
               actual_current: primaryDead.current_a,
-              expected_current: peerMedianCurrent,
+              expected_current: Math.round(primaryPeerExpectedCurr * 100) / 100,
               deviation_pct: -100,
-              deviation_abs: peerMedianCurrent,
+              deviation_abs: Math.round(primaryPeerExpectedCurr * 100) / 100,
               voltage: primaryDead.voltage_v,
               actual_power_kw: primaryDead.power_kw,
-              expected_power_kw: peerMedianPower,
+              expected_power_kw: Math.round(primaryPeerExpectedPower * 100) / 100,
             },
             recommendedAction:
               allZeroVoltage
@@ -358,10 +506,7 @@ async function analyzeStringsForAnomalies(
     }
   }
 
-  // ── CHECK 2: ALL Strings Isolated (Main DC Switch OFF During Peak Daylight) ──
-  // Physics fact: even under heavy monsoon overcast during 09:30-15:30 IST, connected solar strings produce >150V Voc.
-  // Reading <= 50V & <= 0.2A across ALL registered strings while AC/Wi-Fi telemetry is fresh is only possible if the main DC switch is OFF!
-  const istHours = (new Date().getUTCHours() + 5.5) % 24;
+  // ── CHECK 2: ALL Strings Isolated (Main DC Switch OFF During Peak Daylight 09:30–15:30 IST) ──
   const isPeakDaylightIST = istHours >= 9.5 && istHours <= 15.5;
   const telAgeMins = telemetry.timestamp
     ? (Date.now() - new Date(telemetry.timestamp).getTime()) / 60000
@@ -377,15 +522,20 @@ async function analyzeStringsForAnomalies(
     scopedStrings.every((st) => st.voltage_v <= 50.0 && st.current_a <= 0.2)
   ) {
     const regIds = registeredIndices.map((idx) => registeredStringMap[idx]).filter(Boolean);
-    const { data: recentActiveStr } = await supabase
-      .from("string_telemetry")
-      .select("string_id")
-      .in("string_id", regIds)
-      .gte("current_a", 1.5)
-      .gte("timestamp", new Date(Date.now() - 21 * 86400_000).toISOString())
-      .limit(10);
+    const has30dBaseline = regIds.some((sid) => Number(stringBaselinesById[sid]?.historical_baseline_current_a || 0) >= 1.5);
+    let confirmedActive = has30dBaseline;
+    if (!confirmedActive && regIds.length > 0) {
+      const { data: recentActiveStr } = await supabase
+        .from("string_telemetry")
+        .select("string_id")
+        .in("string_id", regIds)
+        .gte("current_a", 1.5)
+        .gte("timestamp", new Date(Date.now() - 30 * 86400_000).toISOString())
+        .limit(10);
+      confirmedActive = Boolean(recentActiveStr && recentActiveStr.length > 0);
+    }
 
-    if (recentActiveStr && recentActiveStr.length > 0) {
+    if (confirmedActive) {
       const code = "STRING_ALL_DC_ISOLATED";
       activeKeys.push(`${code}:${invId}`);
       const affectedStr = registeredIndices.map((idx) => `String #${idx}`).join(", ");
@@ -418,7 +568,7 @@ async function analyzeStringsForAnomalies(
     }
   }
 
-  // ── CHECK 3: Sustained String Performance Deviation (Partial Degradation / Shading) ──
+  // ── CHECK 3: Sustained String Performance Deviation (Parallel-Normalized) ──
   if (scopedStrings.length < 2) return activeKeys;
   if (telemetry.dc_power_kw !== null && telemetry.dc_power_kw < 1.0) return activeKeys;
 
@@ -427,30 +577,36 @@ async function analyzeStringsForAnomalies(
   );
   if (activeStList.length < 2) return activeKeys;
 
-  const powers = activeStList.map((st) => st.power_kw).sort((a, b) => a - b);
-  const mid = Math.floor(powers.length / 2);
-  const medianPower = powers.length % 2 === 0 ? (powers[mid - 1] + powers[mid]) / 2.0 : powers[mid];
+  const medianNormPower = calcMedianNum(
+    activeStList.map((st) => st.power_kw * getNormFactor(st.string_index))
+  );
+  if (medianNormPower < MIN_STRING_POWER_KW) return activeKeys;
 
-  if (medianPower < MIN_STRING_POWER_KW) return activeKeys;
-
-  const currents = activeStList.map((st) => st.current_a).sort((a, b) => a - b);
-  const medianCurrent = currents.length % 2 === 0 ? (currents[mid - 1] + currents[mid]) / 2.0 : currents[mid];
+  const medianNormCurrent = calcMedianNum(
+    activeStList.map((st) => st.current_a * getNormFactor(st.string_index))
+  );
 
   const anomalousStrings: Array<{
     index: number;
     power: number;
+    expectedPower: number;
     current: number;
+    expectedCurrent: number;
     voltage: number;
     deviation: number;
   }> = [];
 
   for (const st of activeStList) {
-    if (st.power_kw < medianPower * (1 - STRING_DEVIATION_THRESHOLD) && (medianPower - st.power_kw) >= 0.35) {
-      const deviation = ((medianPower - st.power_kw) / medianPower) * 100;
+    const nf = getNormFactor(st.string_index);
+    const normPower = st.power_kw * nf;
+    if (normPower < medianNormPower * (1 - STRING_DEVIATION_THRESHOLD) && (medianNormPower - normPower) >= 0.35) {
+      const deviation = ((medianNormPower - normPower) / medianNormPower) * 100;
       anomalousStrings.push({
         index: st.string_index,
         power: st.power_kw,
+        expectedPower: Math.round((medianNormPower / nf) * 100) / 100,
         current: st.current_a,
+        expectedCurrent: Math.round((medianNormCurrent / nf) * 100) / 100,
         voltage: st.voltage_v,
         deviation,
       });
@@ -466,7 +622,7 @@ async function analyzeStringsForAnomalies(
   try {
     const affectedStr = anomalousStrings.map((a) => `String #${a.index}`).join(", ");
     const primaryAnom = anomalousStrings[0];
-    const desc = `Persistent string underperformance: ${affectedStr} operating ${primaryAnom.deviation.toFixed(1)}% below peer median (${medianPower.toFixed(2)} kW).`;
+    const desc = `Persistent string underperformance: ${affectedStr} operating ${primaryAnom.deviation.toFixed(1)}% below peer median (${primaryAnom.expectedPower.toFixed(2)} kW).`;
 
     await upsertSyntheticAlert(supabase, {
       orgId,
@@ -481,12 +637,12 @@ async function analyzeStringsForAnomalies(
       metricsData: {
         string_index: primaryAnom.index,
         actual_current: primaryAnom.current,
-        expected_current: medianCurrent,
+        expected_current: primaryAnom.expectedCurrent,
         deviation_pct: -Math.abs(primaryAnom.deviation),
-        deviation_abs: Math.abs(medianCurrent - primaryAnom.current),
+        deviation_abs: Math.round(Math.abs(primaryAnom.expectedCurrent - primaryAnom.current) * 100) / 100,
         voltage: primaryAnom.voltage,
         actual_power_kw: primaryAnom.power,
-        expected_power_kw: medianPower,
+        expected_power_kw: primaryAnom.expectedPower,
       },
       recommendedAction: "Field investigation required: inspect string DC connections, module shading, or diode failures.",
       distLock,
@@ -1070,15 +1226,23 @@ export async function pollAndSyncAll(
                   }
                 }
 
-                // Dynamic MPPT & String Discovery
+                // Dynamic MPPT & String Discovery (including 30-day rolling active baselines)
                 const { data: existingStrings } = await supabase
                   .from("strings")
-                  .select("id, string_index")
+                  .select("id, string_index, historical_baseline_current_a, historical_baseline_voltage_v, historical_p90_current_a, baseline_updated_at")
                   .eq("inverter_id", invId);
 
                 const stringMap: Record<number, string> = {};
+                const stringBaselinesById: Record<string, StringBaselineInfo> = {};
+                let needsBaselineRefresh = false;
+                const staleBaselineCutoffMs = Date.now() - 24 * 3600_000;
                 for (const s of (existingStrings || [])) {
                   stringMap[s.string_index] = s.id;
+                  stringBaselinesById[s.id] = s;
+                  const updMs = s.baseline_updated_at ? new Date(s.baseline_updated_at).getTime() : 0;
+                  if (!updMs || updMs < staleBaselineCutoffMs) {
+                    needsBaselineRefresh = true;
+                  }
                 }
 
                 // Seed String 1 if no strings exist
@@ -1204,6 +1368,16 @@ export async function pollAndSyncAll(
 
                 await supabase.from("inverters").update(updatePayload).eq("id", invId);
 
+                // Daily rolling refresh of 30-day active baselines on strings table (non-blocking)
+                const allRegStrIds = Object.values(stringMap);
+                if (needsBaselineRefresh && allRegStrIds.length > 0) {
+                  try {
+                    await supabase.rpc("refresh_string_30d_baselines", { p_string_ids: allRegStrIds });
+                  } catch (blErr: any) {
+                    console.warn(`[StringBaselines] Non-blocking refresh warning for ${invId}: ${blErr?.message || blErr}`);
+                  }
+                }
+
                 // Synthetic String Deviation & Disconnection Analysis
                 const synthAlerts = await analyzeStringsForAnomalies(
                   supabase,
@@ -1214,7 +1388,8 @@ export async function pollAndSyncAll(
                   telemetry,
                   provider,
                   distLock,
-                  stringMap
+                  stringMap,
+                  stringBaselinesById
                 );
                 for (const sa of synthAlerts) {
                   allSyntheticAlerts.add(sa);

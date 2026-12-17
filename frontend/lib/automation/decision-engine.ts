@@ -122,7 +122,25 @@ export function evaluateActionDecision({
     };
   }
 
-  // 2. Check NOTIFY Classification (External Grid Outage / Grid Down)
+  // 2. Check NOTIFY Classification (External Grid Outage / Grid Down / Grid Overvoltage Derating)
+  if (
+    codeUpper.includes("GRID_OVERVOLTAGE_DERATING") ||
+    titleUpper.includes("GRID OVERVOLTAGE DERATING")
+  ) {
+    return {
+      decision_class: "NOTIFY",
+      confidence_pct: 92,
+      reasoning: `Grid Overvoltage Derating detected on ${site?.name || "site"} (AC phase > 253V). Inverter is throttling output due to utility voltage — no roof hardware dispatch required.`,
+      affected_capacity_kwp: affectedCapacityKwp,
+      recurrence_count_7d: recentAlertsCount,
+      recommended_technician_id: null,
+      recommended_technician_name: null,
+      automated_ticket_created: false,
+      automated_job_created: false,
+      admin_override_required: false,
+    };
+  }
+
   if (
     codeUpper.includes("GRID") ||
     titleUpper.includes("GRID OUTAGE") ||
@@ -143,15 +161,24 @@ export function evaluateActionDecision({
     };
   }
 
-  // 3. Check MONITOR Classification (Low severity, transient blip, or requires_technician = false)
+  // 3. Check MONITOR Classification (MPPT curtailment, recurring structural shadow, transient shadow, or requires_technician = false)
   if (
+    codeUpper.includes("MPPT_CURTAILED") ||
+    codeUpper.includes("RECURRING_STRUCTURAL_SHADOW") ||
+    codeUpper.includes("TRANSIENT_SHADOW") ||
+    titleUpper.includes("MPPT CURTAILED") ||
+    titleUpper.includes("RECURRING STRUCTURAL SHADOW") ||
     alert.requires_technician === false ||
     (alert.severity === "low" && !intel?.requires_technician)
   ) {
     return {
       decision_class: "MONITOR",
-      confidence_pct: 85,
-      reasoning: `Transient non-critical telemetry anomaly (${alarmCode}). System monitoring for persistence; no immediate field intervention required.`,
+      confidence_pct: 90,
+      reasoning: codeUpper.includes("MPPT_CURTAILED")
+        ? `MPPT Curtailed / Zero-Export Shedding (${alarmCode}) — Inverter intentionally unloaded string; no field dispatch required.`
+        : codeUpper.includes("RECURRING_STRUCTURAL_SHADOW")
+        ? `Recurring Structural Shadow (${alarmCode}) — Auto-learned parapet/tank shadow pattern; suppressed from dispatch.`
+        : `Transient non-critical telemetry anomaly (${alarmCode}). System monitoring for persistence; no immediate field intervention required.`,
       affected_capacity_kwp: affectedCapacityKwp,
       recurrence_count_7d: recentAlertsCount,
       recommended_technician_id: null,

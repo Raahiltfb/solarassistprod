@@ -587,10 +587,17 @@ export function StringAnalyticsSection({
                     anomaly.type === "voltage_droop" &&
                     anomaly.actual_voltage_v < 150 &&
                     anomaly.historical_voltage_v >= 180;
+                  const parallelTag = anomaly?.is_parallel_2p ? " [2P PARALLEL]" : "";
                   const lineName = isIssue
-                    ? `String #${str.string_index} ⚠️ [${
+                    ? `String #${str.string_index}${parallelTag} [${
                         anomaly.type === "string_disconnected"
                           ? "DISCONNECTED"
+                          : anomaly.type === "mppt_curtailed"
+                          ? "CURTAILED"
+                          : anomaly.type === "recurring_structural_shadow"
+                          ? "RECURRING SHADOW"
+                          : anomaly.type === "grid_overvoltage_derating"
+                          ? "GRID OVERVOLTAGE"
                           : isVoltageCollapse
                           ? "VOLTAGE COLLAPSE"
                           : anomaly.type === "voltage_droop"

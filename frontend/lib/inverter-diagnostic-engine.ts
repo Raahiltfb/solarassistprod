@@ -78,11 +78,19 @@ export function compareInvertersDiagnostic(
     }
   }
 
-  // Group verified string anomalies by inverter_id when provided
+  // Group verified actionable string anomalies by inverter_id when provided (exclude non-dispatch curtailment/shadows)
+  const NON_DISPATCH_TYPES = new Set([
+    "inverter_offline",
+    "mppt_curtailed",
+    "recurring_structural_shadow",
+    "transient_shadow",
+    "grid_overvoltage_derating",
+    "global_low_production",
+  ]);
   const invStringAnomMap = new Map<string, Array<{ inverter_id?: string; string_id?: string; string_index?: number; type?: string }>>();
   if (siteStringAnomalies) {
     for (const a of siteStringAnomalies) {
-      if (a.type === "inverter_offline") continue;
+      if (a.type && NON_DISPATCH_TYPES.has(a.type)) continue;
       if (a.inverter_id) {
         const list = invStringAnomMap.get(a.inverter_id) || [];
         list.push(a);

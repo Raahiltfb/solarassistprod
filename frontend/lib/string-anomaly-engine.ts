@@ -1,17 +1,29 @@
-import { Site, Inverter } from "./types";
 import { getInverterStatus, parseUtcDate } from "./status-utils";
 
-export type AnomalyType = 
-  | "string_disconnected" 
-  | "sustained_underperformance" 
-  | "transient_shadow" 
+export type AnomalyType =
+  | "string_disconnected"
+  | "sustained_underperformance"
+  | "transient_shadow"
+  | "recurring_structural_shadow"
+  | "mppt_curtailed"
+  | "grid_overvoltage_derating"
   | "voltage_droop"
   | "global_low_production"
   | "inverter_offline";
 
-export type AnomalySeverity = "low" | "medium" | "high" | "critical";
+export type AnomalySeverity = "info" | "low" | "medium" | "high" | "critical";
 
 export type DiagnosticAction = "MONITOR" | "NOTIFY" | "CREATE_SERVICE_REQUEST" | "ESCALATE";
+
+export function isNonDispatchAnomaly(type: AnomalyType): boolean {
+  return (
+    type === "mppt_curtailed" ||
+    type === "recurring_structural_shadow" ||
+    type === "transient_shadow" ||
+    type === "grid_overvoltage_derating" ||
+    type === "global_low_production"
+  );
+}
 
 export interface StringAnomaly {
   id: string;
@@ -24,39 +36,45 @@ export interface StringAnomaly {
   type: AnomalyType;
   severity: AnomalySeverity;
   action_recommendation: DiagnosticAction;
-  
-  // Measured vs 3-Way Benchmarks (Peer, Historical, Expected)
+  requires_technician?: boolean;
+
+  // Parallel-string normalization metadata
+  is_parallel_2p?: boolean;
+  string_multiplier?: number;
+  ac_overvoltage_v?: number | null;
+
+  // Measured vs 3-Way Benchmarks (Peer, Historical, Expected) — displayed in raw Amps / Volts
   actual_current_a: number;
-  benchmark_current_a: number; // Metric 1: Peer median
-  historical_current_a: number; // Metric 2: Historical self median
-  expected_current_a: number;   // Metric 3: Design/rated target
-  
+  benchmark_current_a: number; // Metric 1: Peer median (scaled to this string's wiring topology)
+  historical_current_a: number; // Metric 2: 30-day rolling active self median
+  expected_current_a: number; // Metric 3: Design/rated target
+
   actual_voltage_v: number;
   benchmark_voltage_v: number;
   historical_voltage_v: number;
   expected_voltage_v: number;
-  
+
   // Deviations
   deviation_abs_a: number;
   deviation_pct: number; // Peer deviation %
   historical_deviation_pct: number; // Historical deviation %
   voltage_deviation_pct: number;
-  
+
   // Persistence & Window
   duration_mins: number;
   first_detected_at: string;
   last_detected_at: string;
-  
+
   // Benchmark Population & Explainability Details
   benchmark_methodology: string;
   peer_strings_included: number[];
   peer_strings_excluded: number[];
   exclusion_reason?: string;
-  
+
   // Financial & Energy Impact
   estimated_loss_kwh: number;
   estimated_loss_inr: number;
-  
+
   // Lifecycle & Linked Action Status
   status: "active" | "under_verification" | "resolved";
   linked_service_request_id?: string | null;
@@ -64,7 +82,7 @@ export interface StringAnomaly {
   ticket_status?: string | null;
   service_request_status?: string | null;
   recovered_at?: string | null;
-  
+
   explanation_notes: string;
   recommended_action: string;
 }
@@ -86,11 +104,44 @@ export interface StringMeta {
   capacity_kw?: number;
   modules_count?: number;
   status?: string;
+  // 30-day rolling active baselines (persisted on public.strings or returned by get_string_30d_baselines RPC)
+  historical_baseline_current_a?: number | null;
+  historical_baseline_voltage_v?: number | null;
+  historical_p90_current_a?: number | null;
 }
 
-/**
- * Calculates median of a numeric array cleanly
- */
+export interface InverterTelemetryContext {
+  inverter_id?: string;
+  timestamp?: string | null;
+  ac_power_kw?: number | null;
+  dc_power_kw?: number | null;
+  voltage_r_v?: number | null;
+  voltage_s_v?: number | null;
+  voltage_t_v?: number | null;
+}
+
+export interface ShadowDipHistoryEntry {
+  string_id: string;
+  ist_date: string;
+  mid_ist_minute: number;
+  duration_mins: number;
+}
+
+export interface StringAnalysisOptions {
+  inverterTelemetryMap?: Map<string, InverterTelemetryContext> | Record<string, InverterTelemetryContext>;
+  inverterTelemetrySeries?: InverterTelemetryContext[];
+  shadowDipHistory?: ShadowDipHistoryEntry[];
+}
+
+export const AC_OVERVOLTAGE_THRESHOLD_V = 253;
+export const DISCONNECT_MIN_CONSECUTIVE_INTERVALS = 4; // >= 4 consecutive 15-min intervals (~60 mins)
+export const DISCONNECT_MIN_DURATION_MINS = 60;
+export const PEAK_SUN_START_IST = 9.0; // 09:00 IST
+export const PEAK_SUN_END_IST = 16.0; // 16:00 IST
+export const CURTAILMENT_VOC_RATIO = 0.85; // V_dc >= 0.85 * V_mpp while I <= 0.2A -> unloaded MPPT curtailment
+export const SAWTOOTH_MIN_CYCLES_24H = 2; // >= 2 drops <= 0.5A recovering to >= 3.0A in last 24h
+export const RECURRING_SHADOW_MIN_DAYS_7D = 3; // >= 3 of last 7 days within +/-30 min IST window
+export const RECURRING_SHADOW_WINDOW_MINS = 30;
 
 export function calculateMedian(numbers: number[]): number {
   if (numbers.length === 0) return 0;
@@ -102,14 +153,59 @@ export function calculateMedian(numbers: number[]): number {
   return sorted[middle];
 }
 
+export function calculatePercentile(numbers: number[], p: number): number {
+  if (numbers.length === 0) return 0;
+  const sorted = [...numbers].sort((a, b) => a - b);
+  const idx = Math.min(sorted.length - 1, Math.max(0, Math.floor((sorted.length - 1) * p)));
+  return sorted[idx];
+}
+
+function getIstParts(ts: string): { istDate: string; istHour: number; istMinuteOfDay: number } | null {
+  const dt = parseUtcDate(ts);
+  if (!dt) return null;
+  const istMs = dt.getTime() + 5.5 * 3600_000;
+  const istDateObj = new Date(istMs);
+  const hours = istDateObj.getUTCHours();
+  const mins = istDateObj.getUTCMinutes();
+  return {
+    istDate: istDateObj.toISOString().slice(0, 10),
+    istHour: hours + mins / 60,
+    istMinuteOfDay: hours * 60 + mins,
+  };
+}
+
+function formatIstMinutes(totalMins: number): string {
+  const clamped = ((Math.round(totalMins) % 1440) + 1440) % 1440;
+  const h = Math.floor(clamped / 60);
+  const m = clamped % 60;
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")} IST`;
+}
+
+function getMaxAcPhaseVoltage(tel?: InverterTelemetryContext | null): number {
+  if (!tel) return 0;
+  return Math.max(
+    Number(tel.voltage_r_v || 0),
+    Number(tel.voltage_s_v || 0),
+    Number(tel.voltage_t_v || 0)
+  );
+}
+
 /**
- * Canonical String Anomaly Detection & Diagnostic Engine:
- * 
- * Benchmark Methodology:
- * - Benchmark Population: Active sibling strings on same inverter (V > 50V, I > 0.2A).
- * - Peer Median: Uses median rather than mean to prevent outliers (e.g. open circuits) from distorting expected baseline.
- * - Global Low Production Suppression: If all strings track each other within 10% variance, it is classified as Global Low Production (overcast/shading/derating) and individual string underperformance anomalies are suppressed.
- * - Recovery Detection: Telemetry is continuously evaluated to mark anomalies as RECOVERED once string metrics return within 5% of peer median for >= 30 mins.
+ * Canonical String Anomaly Detection & Diagnostic Engine (v2 Physics-Aware):
+ *
+ * 1. Electrical Physics & Curtailment (`mppt_curtailed`):
+ *    - Evaluates V_dc alongside I_dc: I <= 0.2A with V >= 0.85 * V_mpp is open-circuit MPPT/export unloading, NOT a hardware disconnect.
+ *    - 24-hour sawtooth hunting detection (>= 2 drops <= 0.5A recovering to >= 3.0A) classifies 0A drops as `mppt_curtailed`.
+ *    - True `string_disconnected` requires >= 4 consecutive polling intervals (>= 60 min) AND peak-sun window (09:00–16:00 IST).
+ * 2. Empirical Parallel-String Normalization:
+ *    - Computes per-string P90 peak current vs sibling median P90; ratios in [1.75, 2.25] are normalized by /2.0 (2P Parallel Input),
+ *      and [0.45, 0.55] by *2.0 when 2P is the majority on the inverter.
+ * 3. 30-Day Rolling Active Baselines:
+ *    - Uses 30-day rolling active baselines (excluding I <= 0.2A) from `StringMeta` so multi-day dead strings never lose `hasActiveHistory`.
+ * 4. Auto-Learned Recurring Structural Shadows (`recurring_structural_shadow`):
+ *    - Suppresses <45m dips recurring within +/-30 min IST on >= 3 of last 7 days as `info` (`requires_technician: false`).
+ * 5. Inverter AC Grid Voltage Context (`grid_overvoltage_derating`):
+ *    - Checks AC phase voltages (R/S/T > 253V) to classify overvoltage-induced MPPT throttling as Grid Overvoltage Derating.
  */
 export function analyzeStringAnomalies(
   telemetry: StringTelemetryPoint[],
@@ -117,7 +213,8 @@ export function analyzeStringAnomalies(
   inverters: any[],
   sites: any[],
   existingTickets: any[] = [],
-  existingServiceRequests: any[] = []
+  existingServiceRequests: any[] = [],
+  options: StringAnalysisOptions = {}
 ): StringAnomaly[] {
   const anomalies: StringAnomaly[] = [];
   if (!telemetry || telemetry.length === 0 || !strings || strings.length === 0) {
@@ -133,6 +230,40 @@ export function analyzeStringAnomalies(
 
   const siteMap = new Map<string, any>();
   sites.forEach((s) => siteMap.set(s.id, s));
+
+  // Normalize inverter telemetry lookup
+  const invLatestTelMap = new Map<string, InverterTelemetryContext>();
+  if (options.inverterTelemetryMap) {
+    if (options.inverterTelemetryMap instanceof Map) {
+      options.inverterTelemetryMap.forEach((v, k) => invLatestTelMap.set(k, v));
+    } else {
+      Object.entries(options.inverterTelemetryMap).forEach(([k, v]) => invLatestTelMap.set(k, v));
+    }
+  }
+  const invTelSeriesByInv = new Map<string, InverterTelemetryContext[]>();
+  for (const t of options.inverterTelemetrySeries || []) {
+    if (!t.inverter_id) continue;
+    const list = invTelSeriesByInv.get(t.inverter_id) || [];
+    list.push(t);
+    invTelSeriesByInv.set(t.inverter_id, list);
+    if (!invLatestTelMap.has(t.inverter_id)) {
+      invLatestTelMap.set(t.inverter_id, t);
+    }
+  }
+
+  function getPeakAcVoltageForInverterWindow(invId: string, startMs: number, endMs: number): number {
+    let maxV = getMaxAcPhaseVoltage(invLatestTelMap.get(invId));
+    const series = invTelSeriesByInv.get(invId) || [];
+    for (const row of series) {
+      if (!row.timestamp) continue;
+      const ms = new Date(row.timestamp).getTime();
+      if (ms >= startMs - 30 * 60_000 && ms <= endMs + 30 * 60_000) {
+        const v = getMaxAcPhaseVoltage(row);
+        if (v > maxV) maxV = v;
+      }
+    }
+    return maxV;
+  }
 
   // Existing tickets map by inverter + string_index for deduping / linkage
   const activeTicketMap = new Map<string, any>();
@@ -157,15 +288,16 @@ export function analyzeStringAnomalies(
     }
   }
 
-  // 1. Calculate String Historical Self Baselines (median current and voltage across recorded telemetry for each string)
-  const stringHistoricalMap = new Map<string, {
-    historicalCurrent: number;
-    historicalMaxCurrent: number;
-    historicalVoltage: number;
-    hasActiveHistory: boolean;
-  }>();
-  const stringTelemetryPointsMap = new Map<string, StringTelemetryPoint[]>();
+  // Index 7-day shadow dip history (from get_string_7d_shadow_dips RPC)
+  const shadowHistoryByString = new Map<string, ShadowDipHistoryEntry[]>();
+  for (const entry of options.shadowDipHistory || []) {
+    const list = shadowHistoryByString.get(entry.string_id) || [];
+    list.push(entry);
+    shadowHistoryByString.set(entry.string_id, list);
+  }
 
+  // 1. Group telemetry points by string_id
+  const stringTelemetryPointsMap = new Map<string, StringTelemetryPoint[]>();
   for (const pt of telemetry) {
     let list = stringTelemetryPointsMap.get(pt.string_id);
     if (!list) {
@@ -175,45 +307,154 @@ export function analyzeStringAnomalies(
     list.push(pt);
   }
 
-  stringTelemetryPointsMap.forEach((pts, strId) => {
-    // Only consider operational readings with active generation (I >= 1.5A)
-    const activeCurrents = pts
-      .map((p) => Number(p.current_a || 0))
-      .filter((c) => c >= 1.5);
+  // 2. Calculate 30-day rolling active baselines + P90 peak current + 24h sawtooth hunting count per string
+  const stringHistoricalMap = new Map<
+    string,
+    {
+      historicalCurrent: number;
+      historicalMaxCurrent: number;
+      historicalVoltage: number;
+      p90Current: number;
+      hasActiveHistory: boolean;
+      sawtoothCycles24h: number;
+      isSawtoothHunting: boolean;
+    }
+  >();
+
+  // Evaluate for ALL strings in stringMap (including strings with 0 active readings in the 3-day slice that have 30d DB baselines!)
+  strings.forEach((strMeta) => {
+    const strId = strMeta.id;
+    const pts = (stringTelemetryPointsMap.get(strId) || []).slice().sort(
+      (a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
+    );
+
+    const activeCurrents = pts.map((p) => Number(p.current_a || 0)).filter((c) => c >= 1.5);
+    const nonZeroCurrents = pts.map((p) => Number(p.current_a || 0)).filter((c) => c > 0.2);
     const allCurrents = pts.map((p) => Number(p.current_a || 0));
 
-    // CRITICAL: operational Vmp must be calculated during active current generation (I >= 1.5A),
-    // to avoid open-circuit voltage (Voc) at dawn/dusk inflating the historical baseline!
     const activeGenVoltages = pts
       .filter((p) => Number(p.current_a || 0) >= 1.5 && Number(p.voltage_v || 0) > 50)
       .map((p) => Number(p.voltage_v || 0));
-    const allVoltages = pts
-      .map((p) => Number(p.voltage_v || 0))
-      .filter((v) => v > 50);
+    const allVoltages = pts.map((p) => Number(p.voltage_v || 0)).filter((v) => v > 50);
 
-    const maxCurrent = allCurrents.length > 0 ? Math.max(...allCurrents) : 0;
-    const histCurrent = activeCurrents.length > 0
-      ? calculateMedian(activeCurrents)
-      : (allCurrents.filter((c) => c > 0.2).length > 0 ? calculateMedian(allCurrents.filter((c) => c > 0.2)) : 0);
-    const histVoltage = activeGenVoltages.length > 0
-      ? calculateMedian(activeGenVoltages)
-      : (allVoltages.length > 0 ? calculateMedian(allVoltages) : 0);
+    const localMaxCurrent = allCurrents.length > 0 ? Math.max(...allCurrents) : 0;
+    const localHistCurrent =
+      activeCurrents.length > 0
+        ? calculateMedian(activeCurrents)
+        : nonZeroCurrents.length > 0
+        ? calculateMedian(nonZeroCurrents)
+        : 0;
+    const localHistVoltage =
+      activeGenVoltages.length > 0
+        ? calculateMedian(activeGenVoltages)
+        : allVoltages.length > 0
+        ? calculateMedian(allVoltages)
+        : 0;
+    const localP90Current =
+      nonZeroCurrents.length > 0 ? calculatePercentile(nonZeroCurrents, 0.9) : localMaxCurrent;
 
-    // A string has active generation history ONLY if it historically generated >= 1.5A median or >= 2.5A peak.
-    // Unpopulated channels or small bleed-current strings (e.g. 0.0A - 0.8A) do NOT have active generation history.
+    // Upgrade 3: Prefer 30-day rolling active baseline when present (prevents multi-day fault blindness!)
+    const dbHistCurrent = Number(strMeta.historical_baseline_current_a || 0);
+    const dbHistVoltage = Number(strMeta.historical_baseline_voltage_v || 0);
+    const dbP90Current = Number(strMeta.historical_p90_current_a || 0);
+
+    const histCurrent = dbHistCurrent >= 1.5 ? dbHistCurrent : Math.max(localHistCurrent, dbHistCurrent);
+    const histVoltage = dbHistVoltage >= 50 ? dbHistVoltage : localHistVoltage;
+    const p90Current = dbP90Current > 0 ? dbP90Current : localP90Current;
+    const maxCurrent = Math.max(localMaxCurrent, dbP90Current, dbHistCurrent);
+
     const hasActiveHistory = histCurrent >= 1.5 || maxCurrent >= 2.5;
+
+    // Upgrade 1B: 24-hour Sawtooth / Hunting Detection
+    // Count how many times in the last 24h the string dropped to <= 0.5A and recovered to >= 3.0A
+    let sawtoothCycles24h = 0;
+    if (pts.length >= 3) {
+      const latestPtMs = new Date(pts[pts.length - 1].timestamp).getTime();
+      const cutoff24hMs = latestPtMs - 24 * 3600_000;
+      let sawActiveBeforeDrop = false;
+      let inLowDrop = false;
+
+      for (const p of pts) {
+        const ms = new Date(p.timestamp).getTime();
+        if (ms < cutoff24hMs) continue;
+        const c = Number(p.current_a || 0);
+        if (c >= 3.0) {
+          if (inLowDrop) {
+            sawtoothCycles24h++;
+            inLowDrop = false;
+          }
+          sawActiveBeforeDrop = true;
+        } else if (c <= 0.5 && sawActiveBeforeDrop) {
+          inLowDrop = true;
+        }
+      }
+    }
 
     stringHistoricalMap.set(strId, {
       historicalCurrent: histCurrent,
       historicalMaxCurrent: maxCurrent,
       historicalVoltage: histVoltage,
+      p90Current,
       hasActiveHistory,
+      sawtoothCycles24h,
+      isSawtoothHunting: sawtoothCycles24h >= SAWTOOTH_MIN_CYCLES_24H,
     });
   });
 
-  // 2. Group telemetry by inverter_id -> timestamp -> Array<{ string_id, point }>
-  const invTimeMap = new Map<string, Map<string, Array<{ string_id: string; point: StringTelemetryPoint }>>>();
+  // 3. Upgrade 2: Empirical Parallel-String Normalization per Inverter (P90_current / median(sibling P90_current))
+  const stringMultiplierMap = new Map<
+    string,
+    { multiplier: number; normFactor: number; isParallel2P: boolean; p90: number; siblingMedianP90: number }
+  >();
+  const stringsByInverter = new Map<string, StringMeta[]>();
+  for (const s of strings) {
+    const arr = stringsByInverter.get(s.inverter_id) || [];
+    arr.push(s);
+    stringsByInverter.set(s.inverter_id, arr);
+  }
 
+  stringsByInverter.forEach((invStrings) => {
+    const activeP90s = invStrings
+      .map((s) => stringHistoricalMap.get(s.id)?.p90Current || 0)
+      .filter((p) => p >= 1.5);
+    const siblingMedianP90 = activeP90s.length >= 2 ? calculateMedian(activeP90s) : 0;
+
+    for (const s of invStrings) {
+      const p90 = stringHistoricalMap.get(s.id)?.p90Current || 0;
+      const ratio = siblingMedianP90 > 0 && p90 > 0 ? p90 / siblingMedianP90 : 1.0;
+
+      if (ratio >= 1.75 && ratio <= 2.25) {
+        // 2x parallel-combined MPPT input among 1P siblings -> divide by 2.0 to normalize
+        stringMultiplierMap.set(s.id, {
+          multiplier: 2.0,
+          normFactor: 0.5,
+          isParallel2P: true,
+          p90,
+          siblingMedianP90,
+        });
+      } else if (ratio >= 0.45 && ratio <= 0.55) {
+        // Single 1P string among predominantly 2P parallel inputs -> multiply by 2.0 to match 2P peer median
+        stringMultiplierMap.set(s.id, {
+          multiplier: 0.5,
+          normFactor: 2.0,
+          isParallel2P: false,
+          p90,
+          siblingMedianP90,
+        });
+      } else {
+        stringMultiplierMap.set(s.id, {
+          multiplier: 1.0,
+          normFactor: 1.0,
+          isParallel2P: false,
+          p90,
+          siblingMedianP90,
+        });
+      }
+    }
+  });
+
+  // 4. Group telemetry by inverter_id -> timestamp -> readings
+  const invTimeMap = new Map<string, Map<string, Array<{ string_id: string; point: StringTelemetryPoint }>>>();
   for (const pt of telemetry) {
     const strObj = stringMap.get(pt.string_id);
     if (!strObj) continue;
@@ -229,20 +470,18 @@ export function analyzeStringAnomalies(
       list = [];
       timeMap.set(pt.timestamp, list);
     }
-
     list.push({ string_id: pt.string_id, point: pt });
   }
 
-  // Evaluate offline inverters and push offline diagnostic anomalies using canonical status-utils
+  // 5. Evaluate offline inverters using canonical diurnal status-utils
   for (const inv of inverters) {
-    // Determine latest telemetry timestamp for this inverter from incoming telemetry stream or inv.last_seen_at
     let latestTs: string | undefined = inv.last_seen_at || undefined;
     let invHasActiveGeneration = false;
 
     for (const [strId, pts] of stringTelemetryPointsMap.entries()) {
       const s = stringMap.get(strId);
       if (s && s.inverter_id === inv.id && pts.length > 0) {
-        const ptTs = pts[0]?.timestamp;
+        const ptTs = pts[pts.length - 1]?.timestamp || pts[0]?.timestamp;
         if (ptTs && (!latestTs || new Date(ptTs).getTime() > new Date(latestTs).getTime())) {
           latestTs = ptTs;
         }
@@ -259,10 +498,9 @@ export function analyzeStringAnomalies(
       }
     }
 
-    const invStatus = getInverterStatus(inv, latestTs, invHasActiveGeneration);
-    const isOffline = invStatus === "OFFLINE";
-
-    if (isOffline) {
+    const invTelCtx = invLatestTelMap.get(inv.id);
+    const invStatus = getInverterStatus(inv, invTelCtx ? (invTelCtx as any) : latestTs, invHasActiveGeneration);
+    if (invStatus === "OFFLINE") {
       const siteObj = siteMap.get(inv.site_id);
       const invName = inv.serial_number ? `SN: ${inv.serial_number}` : inv.oem_device_id || "Inverter";
       const capKw = Number(inv.capacity_kw || 50);
@@ -271,9 +509,9 @@ export function analyzeStringAnomalies(
 
       const existingTicket = activeTicketMap.get(`${inv.id}:0`);
       const existingSr = activeSrMap.get(`${inv.id}:0`);
-
-      const rawDuration = inv.last_seen_at ? Math.max(30, Math.round((Date.now() - new Date(inv.last_seen_at).getTime()) / 60000)) : 60;
-      // Cap duration at 43200 mins (30 days) to prevent confusing numbers for long-decommissioned units
+      const rawDuration = inv.last_seen_at
+        ? Math.max(30, Math.round((Date.now() - new Date(inv.last_seen_at).getTime()) / 60000))
+        : 60;
       const durMins = Math.min(rawDuration, 43200);
 
       anomalies.push({
@@ -287,6 +525,7 @@ export function analyzeStringAnomalies(
         type: "inverter_offline",
         severity: "critical",
         action_recommendation: existingSr ? "MONITOR" : existingTicket ? "NOTIFY" : "CREATE_SERVICE_REQUEST",
+        requires_technician: true,
         actual_current_a: 0,
         benchmark_current_a: 0,
         historical_current_a: 0,
@@ -302,7 +541,7 @@ export function analyzeStringAnomalies(
         duration_mins: durMins,
         first_detected_at: firstTs,
         last_detected_at: new Date().toISOString(),
-        benchmark_methodology: "Communication Loss / Heartbeat Timeout (>30m stale telemetry)",
+        benchmark_methodology: "Communication Loss / Heartbeat Timeout (>45m daytime stale telemetry)",
         peer_strings_included: [],
         peer_strings_excluded: [],
         exclusion_reason: "Inverter is offline or unreachable",
@@ -319,14 +558,11 @@ export function analyzeStringAnomalies(
     }
   }
 
-  // Process telemetry for each inverter over time
+  // 6. Process per-inverter string telemetry chronologically
   invTimeMap.forEach((timeMap, invId) => {
     const invObj = inverterMap.get(invId);
     const siteObj = invObj ? siteMap.get(invObj.site_id) : null;
 
-    // Check inverter status: if inverter is completely offline (already flagged as inverter_offline), skip string analysis.
-    // Do NOT skip "standby" inverters — when a main DC switch is turned OFF during peak daylight,
-    // the inverter stays communicating on AC power in "standby" with 0V / 0A on all DC strings!
     if (invObj && invObj.status === "offline") {
       return;
     }
@@ -334,16 +570,15 @@ export function analyzeStringAnomalies(
     const timestamps = Array.from(timeMap.keys()).sort();
     if (timestamps.length === 0) return;
 
-    // Track active anomaly streaks per string
-    const stringStreakMap = new Map<string, {
+    type StreakState = {
       firstTs: string;
       lastTs: string;
       count: number;
       type: AnomalyType;
-      sumCurrent: number;
-      sumPeerMedianCurrent: number;
-      sumHistCurrent: number;
-      sumExpCurrent: number;
+      sumCurrentRaw: number;
+      sumPeerCurrentForString: number;
+      sumHistCurrentRaw: number;
+      sumExpCurrentRaw: number;
       sumVoltage: number;
       sumPeerMedianVoltage: number;
       sumHistVoltage: number;
@@ -351,59 +586,60 @@ export function analyzeStringAnomalies(
       includedPeers: number[];
       excludedPeers: number[];
       exclusionReason?: string;
-    }>();
+    };
 
-    // Track same-day transient shadow dips (15-45 mins) that auto-recovered on a subsequent polling interval
-    const recoveredTransientMap = new Map<string, {
-      streak: {
-        firstTs: string;
-        lastTs: string;
-        count: number;
-        type: AnomalyType;
-        sumCurrent: number;
-        sumPeerMedianCurrent: number;
-        sumHistCurrent: number;
-        sumExpCurrent: number;
-        sumVoltage: number;
-        sumPeerMedianVoltage: number;
-        sumHistVoltage: number;
-        sumExpVoltage: number;
-        includedPeers: number[];
-        excludedPeers: number[];
-        exclusionReason?: string;
-      };
-      recoveredAt: string;
-    }>();
+    const stringStreakMap = new Map<string, StreakState>();
+    const recoveredTransientMap = new Map<string, { streak: StreakState; recoveredAt: string }>();
+    // Also record in-window recovered dips per string/date to augment 7-day shadow history
+    const localRecoveredDips = new Map<string, ShadowDipHistoryEntry[]>();
+
+    function recordRecoveredTransient(strId: string, streak: StreakState, recoveredAt: string) {
+      recoveredTransientMap.set(strId, { streak: { ...streak }, recoveredAt });
+      const firstIst = getIstParts(streak.firstTs);
+      const lastIst = getIstParts(streak.lastTs);
+      if (firstIst && lastIst) {
+        const midMin = Math.round((firstIst.istMinuteOfDay + lastIst.istMinuteOfDay) / 2);
+        const durMins = Math.max(15, Math.round((new Date(streak.lastTs).getTime() - new Date(streak.firstTs).getTime()) / 60000));
+        const list = localRecoveredDips.get(strId) || [];
+        if (!list.some((d) => d.ist_date === firstIst.istDate && Math.abs(d.mid_ist_minute - midMin) <= 30)) {
+          list.push({ string_id: strId, ist_date: firstIst.istDate, mid_ist_minute: midMin, duration_mins: durMins });
+          localRecoveredDips.set(strId, list);
+        }
+      }
+    }
 
     for (const ts of timestamps) {
       const readings = timeMap.get(ts)!;
       if (readings.length === 0) continue;
 
-      // Filter active non-zero voltage readings to compute peer median benchmark
+      const istInfo = getIstParts(ts);
+      const istHour = istInfo ? istInfo.istHour : -1;
+
+      // Filter active non-zero voltage readings to compute normalized peer median benchmark
       const activeReadings = readings.filter((r) => (r.point.voltage_v || 0) > 50);
 
-      // Compute peer currents & voltages
-      const validCurrents = activeReadings
-        .map((r) => Number(r.point.current_a || 0))
-        .filter((c) => c > 0.2); // Exclude 0A or open circuits from peer baseline calculation
+      const validNormalizedCurrents = activeReadings
+        .map((r) => {
+          const rawC = Number(r.point.current_a || 0);
+          const normFactor = stringMultiplierMap.get(r.string_id)?.normFactor ?? 1.0;
+          return rawC > 0.2 ? rawC * normFactor : 0;
+        })
+        .filter((c) => c > 0.2);
 
       const validVoltages = activeReadings
         .map((r) => Number(r.point.voltage_v || 0))
         .filter((v) => v > 50);
 
       // ── ALL-STRINGS DC ISOLATION CHECK (Main DC Switch OFF during peak daylight 09:30–15:30 IST) ──
-      // Even under heavy monsoon clouds, connected solar panels maintain Voc > 150V.
-      // Seeing V <= 50V AND I <= 0.2A across ALL historically-active strings during midday means the DC switch is OFF!
-      if (validCurrents.length === 0) {
-        const tsDate = parseUtcDate(ts);
-        const istHour = tsDate ? (tsDate.getUTCHours() + tsDate.getUTCMinutes() / 60 + 5.5) % 24 : -1;
+      if (validNormalizedCurrents.length === 0) {
         const isPeakDaylightIST = istHour >= 9.5 && istHour <= 15.5;
-
         if (isPeakDaylightIST) {
           const histActiveReadings = readings.filter((r) => stringHistoricalMap.get(r.string_id)?.hasActiveHistory);
           const allDcIsolated =
             histActiveReadings.length > 0 &&
-            histActiveReadings.every((r) => Number(r.point.voltage_v || 0) <= 50 && Number(r.point.current_a || 0) <= 0.2);
+            histActiveReadings.every(
+              (r) => Number(r.point.voltage_v || 0) <= 50 && Number(r.point.current_a || 0) <= 0.2
+            );
 
           if (allDcIsolated) {
             for (const r of histActiveReadings) {
@@ -420,9 +656,9 @@ export function analyzeStringAnomalies(
                 if (gapMins <= 45) {
                   existingStreak.lastTs = ts;
                   existingStreak.count += 1;
-                  existingStreak.sumPeerMedianCurrent += histCurr;
-                  existingStreak.sumHistCurrent += histCurr;
-                  existingStreak.sumExpCurrent += histCurr;
+                  existingStreak.sumPeerCurrentForString += histCurr;
+                  existingStreak.sumHistCurrentRaw += histCurr;
+                  existingStreak.sumExpCurrentRaw += histCurr;
                   existingStreak.sumPeerMedianVoltage += histVolt;
                   existingStreak.sumHistVoltage += histVolt;
                   existingStreak.sumExpVoltage += histVolt;
@@ -435,10 +671,10 @@ export function analyzeStringAnomalies(
                 lastTs: ts,
                 count: 1,
                 type: "string_disconnected",
-                sumCurrent: 0,
-                sumPeerMedianCurrent: histCurr,
-                sumHistCurrent: histCurr,
-                sumExpCurrent: histCurr,
+                sumCurrentRaw: 0,
+                sumPeerCurrentForString: histCurr,
+                sumHistCurrentRaw: histCurr,
+                sumExpCurrentRaw: histCurr,
                 sumVoltage: Number(r.point.voltage_v || 0),
                 sumPeerMedianVoltage: histVolt,
                 sumHistVoltage: histVolt,
@@ -455,45 +691,46 @@ export function analyzeStringAnomalies(
         continue;
       }
 
-      // Single-string inverter with no sibling strings at all: cannot do peer comparison (preserves Test D)
       if (readings.length < 2) continue;
 
-      const hasFullPeerGroup = validCurrents.length >= 2;
-      const peerMedianCurrent = calculateMedian(validCurrents);
+      const hasFullPeerGroup = validNormalizedCurrents.length >= 2;
+      const peerMedianNormCurrent = calculateMedian(validNormalizedCurrents);
       const peerMedianVoltage = validVoltages.length > 0 ? calculateMedian(validVoltages) : 0;
 
-      // Require active generation (peer median current >= 2.0A).
-      // Early morning (< 8:30 AM), late evening (> 4:30 PM), or heavy overcast produces low currents (< 2.0A)
-      // where roof parapet shadows, different string orientations, and MPPT scanning produce non-fault variance.
-      if (peerMedianCurrent < 2.0) continue;
+      if (peerMedianNormCurrent < 2.0) continue;
 
-      // Check Global Low Production vs Individual String Anomaly:
-      // Global Low Production occurs when ALL strings track each other within 12% variance (e.g. overcast or plant-wide derating).
+      // Global Low Production check (normalized currents all within +/-12%)
       const hasIndividualAnomaly = readings.some((r) => {
-        const c = Number(r.point.current_a || 0);
+        const rawC = Number(r.point.current_a || 0);
+        const normC = rawC * (stringMultiplierMap.get(r.string_id)?.normFactor ?? 1.0);
         const v = Number(r.point.voltage_v || 0);
-        return (c <= 0.2 && peerMedianCurrent >= 1.0) || (v < 50 && peerMedianCurrent >= 1.0) || (c < 0.80 * peerMedianCurrent);
+        return (
+          (rawC <= 0.2 && peerMedianNormCurrent >= 1.0) ||
+          (v < 50 && peerMedianNormCurrent >= 1.0) ||
+          normC < 0.8 * peerMedianNormCurrent
+        );
       });
 
-      const currentDeviations = validCurrents.map((c) => Math.abs(c - peerMedianCurrent) / peerMedianCurrent);
+      const currentDeviations = validNormalizedCurrents.map(
+        (c) => Math.abs(c - peerMedianNormCurrent) / peerMedianNormCurrent
+      );
       const maxDeviation = Math.max(...currentDeviations);
       const isGlobalLowProduction = !hasIndividualAnomaly && maxDeviation <= 0.12;
 
       if (isGlobalLowProduction) {
-        // All strings are tracking together cleanly — any prior brief underperformance streak has auto-recovered
         stringStreakMap.forEach((streak, strId) => {
           const firstMs = new Date(streak.firstTs).getTime();
           const lastMs = new Date(streak.lastTs).getTime();
           const diffMins = Math.max(15, Math.round((lastMs - firstMs) / 60000));
           if (streak.type === "sustained_underperformance" && streak.count >= 2 && diffMins < 45) {
-            recoveredTransientMap.set(strId, { streak: { ...streak }, recoveredAt: ts });
+            recordRecoveredTransient(strId, streak, ts);
           }
           stringStreakMap.delete(strId);
         });
         continue;
       }
 
-      // Identify included vs excluded peer strings
+      // Identify included vs excluded peers (using normalized current)
       const includedPeers: number[] = [];
       const excludedPeers: number[] = [];
       let exclusionReason = "";
@@ -501,113 +738,132 @@ export function analyzeStringAnomalies(
       readings.forEach((r) => {
         const strMeta = stringMap.get(r.string_id);
         if (!strMeta) return;
-        const c = Number(r.point.current_a || 0);
-        if (c > 0.2 && c >= 0.75 * peerMedianCurrent) {
+        const rawC = Number(r.point.current_a || 0);
+        const normC = rawC * (stringMultiplierMap.get(r.string_id)?.normFactor ?? 1.0);
+        if (rawC > 0.2 && normC >= 0.75 * peerMedianNormCurrent) {
           includedPeers.push(strMeta.string_index);
         } else {
           excludedPeers.push(strMeta.string_index);
-          if (c <= 0.2) {
-            exclusionReason = `String #${strMeta.string_index} excluded from benchmark median (open circuit / 0A).`;
+          if (rawC <= 0.2) {
+            exclusionReason = `String #${strMeta.string_index} excluded from benchmark median (0A / unloaded).`;
           }
         }
       });
 
-      // Evaluate each string at timestamp using 3-Way Benchmark Cross-Validation
+      // Evaluate each string at timestamp ts
       for (const r of readings) {
         const strObj = stringMap.get(r.string_id);
         if (!strObj) continue;
 
-        const curr = Number(r.point.current_a) || 0;
+        const currRaw = Number(r.point.current_a) || 0;
         const volt = Number(r.point.voltage_v) || 0;
 
         const histObj = stringHistoricalMap.get(r.string_id);
-        const histCurrent = histObj ? histObj.historicalCurrent : 0;
-        const histMaxCurrent = histObj ? histObj.historicalMaxCurrent : 0;
+        const histCurrentRaw = histObj ? histObj.historicalCurrent : 0;
+        const histMaxCurrentRaw = histObj ? histObj.historicalMaxCurrent : 0;
         const histVoltage = histObj ? histObj.historicalVoltage : 0;
         const hasActiveHistory = histObj ? histObj.hasActiveHistory : false;
+        const isSawtoothHunting = histObj ? histObj.isSawtoothHunting : false;
 
-        // CRITICAL: If a string historically hovers near 0 or is low-current (< 1.5A median and < 2.5A peak),
-        // its baseline is genuinely around 0A - 0.8A. This is NOT an error and must NOT be flagged as underperforming or disconnected!
-        if (!hasActiveHistory || (histCurrent < 1.5 && histMaxCurrent < 2.5)) {
+        if (!hasActiveHistory || (histCurrentRaw < 1.5 && histMaxCurrentRaw < 2.5)) {
           continue;
         }
 
-        const siblingStrings = Array.from(stringMap.values()).filter((s) => s.inverter_id === strObj.inverter_id);
+        const multInfo = stringMultiplierMap.get(r.string_id) || {
+          multiplier: 1.0,
+          normFactor: 1.0,
+          isParallel2P: false,
+          p90: 0,
+          siblingMedianP90: 0,
+        };
+        const currNorm = currRaw * multInfo.normFactor;
+        const histCurrNorm = histCurrentRaw * multInfo.normFactor;
+        // Raw-scale peer expectation for this string's topology (e.g. 2x peer median for a 2P parallel input)
+        const peerCurrentForStringRaw = peerMedianNormCurrent / multInfo.normFactor;
+
+        const siblingStrings = stringsByInverter.get(strObj.inverter_id) || [];
         const hasFewStrings = siblingStrings.length <= 2;
         const siblingCapacities = siblingStrings.map((s) => Number(s.capacity_kw || 0)).filter((c) => c > 0);
         const avgSiblingCap = siblingCapacities.length > 0 ? calculateMedian(siblingCapacities) : 0;
-        const expectedRatio = (avgSiblingCap > 0 && Number(strObj.capacity_kw || 0) > 0)
-          ? Number(strObj.capacity_kw) / avgSiblingCap
-          : 1.0;
-        const expectedCurrent = Math.round(expectedRatio * peerMedianCurrent * 100) / 100;
+        const capRatio =
+          avgSiblingCap > 0 && Number(strObj.capacity_kw || 0) > 0
+            ? Number(strObj.capacity_kw) / avgSiblingCap
+            : 1.0;
+        // Combine explicit capacity ratio (if manually configured) with empirical parallel multiplier
+        const effectiveExpectedNorm = capRatio !== 1.0 ? capRatio * peerMedianNormCurrent : peerMedianNormCurrent;
+        const expectedCurrentRaw = Math.round((effectiveExpectedNorm / multInfo.normFactor) * 100) / 100;
         const expectedVoltage = peerMedianVoltage;
 
-        const peerDropAbs = peerMedianCurrent - curr;
-        const histDropAbs = histCurrent - curr;
-        const expDropAbs = expectedCurrent - curr;
+        const peerDropAbsNorm = peerMedianNormCurrent - currNorm;
+        const histDropAbsNorm = histCurrNorm - currNorm;
+        const expDropAbsNorm = effectiveExpectedNorm - currNorm;
 
-        // Metric 1: Peer Current Variance
-        // Requires meaningful active solar generation (peer >= 2.0A),
-        // at least a 25% relative drop, at least 1.8A absolute drop,
-        // and string current < 6.5A (a string producing 7A+ is generating strong power, not underperforming).
+        // Metric 1: Peer Current Variance (on normalized scale so 2P strings don't skew peers)
         const isPeerCurrDev =
-          peerMedianCurrent >= 2.0 &&
-          peerDropAbs >= 1.8 &&
-          curr < 0.75 * peerMedianCurrent &&
-          curr < 6.5;
+          peerMedianNormCurrent >= 2.0 &&
+          peerDropAbsNorm >= 1.8 &&
+          currNorm < 0.75 * peerMedianNormCurrent &&
+          currNorm < 6.5;
 
         // Metric 1: Peer Voltage Variance
-        // On <=2 string inverters, peer median is the simple arithmetic average of 2 strings with different module counts.
-        // Therefore, on <=2 string inverters, voltage comparison against peer median must allow for design asymmetry.
         const isPeerVoltDev =
           peerMedianVoltage >= 180 &&
-          (peerMedianVoltage - volt) >= (hasFewStrings ? 50 : 40) &&
-          volt < (hasFewStrings ? 0.80 : 0.85) * peerMedianVoltage;
+          peerMedianVoltage - volt >= (hasFewStrings ? 50 : 40) &&
+          volt < (hasFewStrings ? 0.8 : 0.85) * peerMedianVoltage;
 
-        // Metric 2: Historical Self Variance
+        // Metric 2: Historical Self Variance (normalized)
         const isHistCurrDev =
-          histCurrent >= 1.5 &&
-          histDropAbs >= 1.0 &&
-          curr < 0.80 * histCurrent &&
-          curr < 6.5;
+          histCurrNorm >= 1.5 &&
+          histDropAbsNorm >= 1.0 &&
+          currNorm < 0.8 * histCurrNorm &&
+          currNorm < 6.5;
 
-        // Voltage droop must drop significantly below its OWN historical operational Vmp (by at least 35V and 12%)
+        // Historical Vmp droop
         const isHistVoltDev =
-          histVoltage >= 180 &&
-          (histVoltage - volt) >= 35 &&
-          volt < 0.88 * histVoltage;
+          histVoltage >= 180 && histVoltage - volt >= 35 && volt < 0.88 * histVoltage;
 
-        // Metric 3: Expected Rating Variance
+        // Metric 3: Expected Target Variance (normalized)
         const isExpCurrDev =
-          expectedCurrent >= 1.8 &&
-          expDropAbs >= 1.5 &&
-          curr < 0.75 * expectedCurrent;
+          effectiveExpectedNorm >= 1.8 &&
+          expDropAbsNorm >= 1.5 &&
+          currNorm < 0.75 * effectiveExpectedNorm;
 
         let detectedType: AnomalyType | null = null;
 
-        // Severe Voltage Collapse / Shorted MPPT: String still draws current (>= 0.5A, often near Isc),
-        // but DC voltage collapsed by >60% below its own >=180V baseline (e.g. 545V -> 3V..69V).
-        // Must be checked BEFORE isDisconnected so a 30V/9A shorted string is diagnosed as Voltage Collapse, not Open Circuit.
+        // Severe Voltage Collapse / Shorted MPPT (checked first!)
         const isSevereVoltageCollapse =
-          curr >= 0.5 &&
+          currRaw >= 0.5 &&
           volt > 0 &&
           volt < 150 &&
           histVoltage >= 180 &&
           volt < 0.4 * histVoltage &&
-          peerMedianCurrent >= 2.0;
+          peerMedianNormCurrent >= 2.0;
 
-        // String disconnected: String historically had active generation (histCurrent >= 1.5),
-        // but now dropped to near zero (curr <= 0.2A or volt <= 50V) while >= 1 peer string is actively generating (peerMedianCurrent >= 2.0A).
-        // Works for BOTH partial DC switch OFF (e.g. 2 of 4 strings dead) AND 2-string inverters (1 of 2 strings dead)!
-        const isDisconnected = !isSevereVoltageCollapse && (curr <= 0.2 || volt <= 50) && peerMedianCurrent >= 2.0 && histCurrent >= 1.5;
+        // Upgrade 1A + 1B: Open-Circuit MPPT Curtailment (V_dc >= 0.85 * V_mpp while I <= 0.2A)
+        // OR 24-hour Sawtooth Hunting (>= 2 drops <= 0.5A recovering to >= 3.0A in last 24h)
+        const isNearZeroCurrent = currRaw <= 0.2 && peerMedianNormCurrent >= 2.0 && histCurrentRaw >= 1.5;
+        const isOpenCircuitEnergized =
+          isNearZeroCurrent && histVoltage >= 100 && volt >= CURTAILMENT_VOC_RATIO * histVoltage;
+        const isSawtoothCurtailed = isNearZeroCurrent && isSawtoothHunting;
+        const isMpptCurtailed = !isSevereVoltageCollapse && (isOpenCircuitEnergized || isSawtoothCurtailed);
+
+        // True hardware disconnect candidate (V collapsed <= 50V, OR I <= 0.2A without V_oc energization or sawtooth hunting)
+        const isDisconnected =
+          !isSevereVoltageCollapse &&
+          !isMpptCurtailed &&
+          (currRaw <= 0.2 || volt <= 50) &&
+          peerMedianNormCurrent >= 2.0 &&
+          histCurrentRaw >= 1.5;
 
         if (isSevereVoltageCollapse) {
           detectedType = "voltage_droop";
+        } else if (isMpptCurtailed) {
+          detectedType = "mppt_curtailed";
         } else if (isDisconnected) {
           detectedType = "string_disconnected";
         } else if (hasFullPeerGroup && isPeerCurrDev && isHistCurrDev && isExpCurrDev) {
           detectedType = "sustained_underperformance";
-        } else if (hasFullPeerGroup && curr >= 1.5 && isHistVoltDev && (hasFewStrings ? true : isPeerVoltDev)) {
+        } else if (hasFullPeerGroup && currRaw >= 1.5 && isHistVoltDev && (hasFewStrings ? true : isPeerVoltDev)) {
           detectedType = "voltage_droop";
         }
 
@@ -616,29 +872,27 @@ export function analyzeStringAnomalies(
         if (detectedType) {
           if (existingStreak && existingStreak.type === detectedType) {
             const gapMins = (new Date(ts).getTime() - new Date(existingStreak.lastTs).getTime()) / 60000;
-            // Consecutive contiguous readings must be within 45 minutes of each other
             if (gapMins <= 45) {
               existingStreak.lastTs = ts;
               existingStreak.count += 1;
-              existingStreak.sumCurrent += curr;
-              existingStreak.sumPeerMedianCurrent += peerMedianCurrent;
-              existingStreak.sumHistCurrent += histCurrent;
-              existingStreak.sumExpCurrent += expectedCurrent;
+              existingStreak.sumCurrentRaw += currRaw;
+              existingStreak.sumPeerCurrentForString += peerCurrentForStringRaw;
+              existingStreak.sumHistCurrentRaw += histCurrentRaw;
+              existingStreak.sumExpCurrentRaw += expectedCurrentRaw;
               existingStreak.sumVoltage += volt;
               existingStreak.sumPeerMedianVoltage += peerMedianVoltage;
               existingStreak.sumHistVoltage += histVoltage;
               existingStreak.sumExpVoltage += expectedVoltage;
             } else {
-              // Gap exceeded 45 mins (e.g. overnight gap or multi-hour recovery); start fresh streak
               stringStreakMap.set(r.string_id, {
                 firstTs: ts,
                 lastTs: ts,
                 count: 1,
                 type: detectedType,
-                sumCurrent: curr,
-                sumPeerMedianCurrent: peerMedianCurrent,
-                sumHistCurrent: histCurrent,
-                sumExpCurrent: expectedCurrent,
+                sumCurrentRaw: currRaw,
+                sumPeerCurrentForString: peerCurrentForStringRaw,
+                sumHistCurrentRaw: histCurrentRaw,
+                sumExpCurrentRaw: expectedCurrentRaw,
                 sumVoltage: volt,
                 sumPeerMedianVoltage: peerMedianVoltage,
                 sumHistVoltage: histVoltage,
@@ -654,10 +908,10 @@ export function analyzeStringAnomalies(
               lastTs: ts,
               count: 1,
               type: detectedType,
-              sumCurrent: curr,
-              sumPeerMedianCurrent: peerMedianCurrent,
-              sumHistCurrent: histCurrent,
-              sumExpCurrent: expectedCurrent,
+              sumCurrentRaw: currRaw,
+              sumPeerCurrentForString: peerCurrentForStringRaw,
+              sumHistCurrentRaw: histCurrentRaw,
+              sumExpCurrentRaw: expectedCurrentRaw,
               sumVoltage: volt,
               sumPeerMedianVoltage: peerMedianVoltage,
               sumHistVoltage: histVoltage,
@@ -668,8 +922,6 @@ export function analyzeStringAnomalies(
             });
           }
         } else {
-          // Healthy normal operation during active generation!
-          // If a brief underperformance streak (15-45m) just auto-recovered, preserve it as a transient_shadow diagnostic
           if (existingStreak) {
             const firstMs = new Date(existingStreak.firstTs).getTime();
             const lastMs = new Date(existingStreak.lastTs).getTime();
@@ -679,10 +931,7 @@ export function analyzeStringAnomalies(
               existingStreak.count >= 2 &&
               diffMins < 45
             ) {
-              recoveredTransientMap.set(r.string_id, {
-                streak: { ...existingStreak },
-                recoveredAt: ts,
-              });
+              recordRecoveredTransient(r.string_id, existingStreak, ts);
             }
             stringStreakMap.delete(r.string_id);
           }
@@ -690,60 +939,132 @@ export function analyzeStringAnomalies(
       }
     }
 
-    // Process streaks into explainable StringAnomaly objects
+    // Helper: check if a transient dip at [firstTs, lastTs] matches >= 3 distinct days in the last 7 days within +/-30m IST
+    function getRecurringShadowDays(strId: string, firstTs: string, lastTs: string): {
+      isRecurring: boolean;
+      matchedDays: number;
+      midIstMin: number;
+    } {
+      const fIst = getIstParts(firstTs);
+      const lIst = getIstParts(lastTs);
+      if (!fIst || !lIst) return { isRecurring: false, matchedDays: 0, midIstMin: 0 };
+      const midMin = Math.round((fIst.istMinuteOfDay + lIst.istMinuteOfDay) / 2);
+
+      const combined = [
+        ...(shadowHistoryByString.get(strId) || []),
+        ...(localRecoveredDips.get(strId) || []),
+      ];
+      const matchedDates = new Set<string>([fIst.istDate]);
+      for (const entry of combined) {
+        if (Math.abs(entry.mid_ist_minute - midMin) <= RECURRING_SHADOW_WINDOW_MINS) {
+          matchedDates.add(entry.ist_date);
+        }
+      }
+      return {
+        isRecurring: matchedDates.size >= RECURRING_SHADOW_MIN_DAYS_7D,
+        matchedDays: matchedDates.size,
+        midIstMin: midMin,
+      };
+    }
+
+    // 7. Process active streaks into explainable StringAnomaly objects
     const latestTs = timestamps[timestamps.length - 1];
     const latestTsMs = new Date(latestTs).getTime();
 
     stringStreakMap.forEach((streak, strId) => {
-      // Check if streak is still actively ongoing:
-      // The last detected timestamp must be within 60 minutes of the latest telemetry received
       const gapToLatestMins = (latestTsMs - new Date(streak.lastTs).getTime()) / 60000;
       if (gapToLatestMins > 60) {
-        // Anomaly ended earlier and recovered; do not surface as an active anomaly
         return;
       }
 
-      // Require at least 2 consecutive polling cycles for underperformance or voltage droop,
-      // so single-sample momentary dips (passing cloud/shadow jitter) are never flagged as active underperformers!
       const firstMs = new Date(streak.firstTs).getTime();
       const lastMs = new Date(streak.lastTs).getTime();
-      const diffMins = Math.max(15, Math.round((lastMs - firstMs) / 60000));
-
-      if (streak.type !== "string_disconnected" && streak.count < 2 && diffMins < 20) {
-        return;
-      }
+      const spanMins = Math.round((lastMs - firstMs) / 60000);
+      // 4 consecutive 15-min samples span 45 min between first and last timestamps = 60 min of flatline coverage
+      const effectiveDurationMins = Math.max(streak.count * 15, spanMins);
+      const diffMins = Math.max(15, spanMins);
 
       const strObj = stringMap.get(strId)!;
+      const histObj = stringHistoricalMap.get(strId);
+      const multInfo = stringMultiplierMap.get(strId) || {
+        multiplier: 1.0,
+        normFactor: 1.0,
+        isParallel2P: false,
+        p90: 0,
+        siblingMedianP90: 0,
+      };
 
-      let finalType = streak.type;
-      let severity: AnomalySeverity = "medium";
-      let action: DiagnosticAction = "NOTIFY";
-
-      // Distinguish Transient vs Sustained:
-      if (finalType === "sustained_underperformance" && diffMins < 45) {
-        finalType = "transient_shadow";
-        severity = "low";
-        action = "MONITOR";
-      } else if (finalType === "sustained_underperformance") {
-        severity = diffMins >= 180 ? "critical" : "high";
-        action = "CREATE_SERVICE_REQUEST";
-      } else if (finalType === "string_disconnected") {
-        severity = "critical";
-        action = "CREATE_SERVICE_REQUEST";
+      // Upgrade 1C: True Hardware Disconnect Persistence & Peak-Sun Window Gates
+      if (streak.type === "string_disconnected") {
+        // Require >= 4 consecutive polling intervals (>= 60 min continuous flatline)
+        if (streak.count < DISCONNECT_MIN_CONSECUTIVE_INTERVALS && effectiveDurationMins < DISCONNECT_MIN_DURATION_MINS) {
+          return;
+        }
+        // Only trigger new string_disconnected dispatches within Peak-Sun Window (09:00–16:00 IST)
+        const lastIst = getIstParts(streak.lastTs);
+        const firstIst = getIstParts(streak.firstTs);
+        const inPeakSun =
+          (lastIst && lastIst.istHour >= PEAK_SUN_START_IST && lastIst.istHour <= PEAK_SUN_END_IST) ||
+          (firstIst && firstIst.istHour >= PEAK_SUN_START_IST && firstIst.istHour <= PEAK_SUN_END_IST);
+        if (!inPeakSun) {
+          return;
+        }
+      } else if (streak.type !== "mppt_curtailed") {
+        // Underperformance / voltage droop require >= 2 consecutive cycles
+        if (streak.count < 2 && diffMins < 20) {
+          return;
+        }
       }
 
-      const meanCurr = streak.sumCurrent / streak.count;
-      const meanPeerCurr = streak.sumPeerMedianCurrent / streak.count;
-      const meanHistCurr = streak.sumHistCurrent / streak.count;
-      const meanExpCurr = streak.sumExpCurrent / streak.count;
+      let finalType: AnomalyType = streak.type;
+      let severity: AnomalySeverity = "medium";
+      let action: DiagnosticAction = "NOTIFY";
+      let requiresTechnician = true;
+
+      const meanCurr = streak.sumCurrentRaw / streak.count;
+      const meanPeerCurr = streak.sumPeerCurrentForString / streak.count;
+      const meanHistCurr = streak.sumHistCurrentRaw / streak.count;
+      const meanExpCurr = streak.sumExpCurrentRaw / streak.count;
 
       const meanVolt = streak.sumVoltage / streak.count;
       const meanPeerVolt = streak.sumPeerMedianVoltage / streak.count;
       const meanHistVolt = streak.sumHistVoltage / streak.count;
       const meanExpVolt = streak.sumExpVoltage / streak.count;
 
-      // Check whether this string exhibited low-voltage/high-current MPPT clamping earlier today
-      // (e.g., SolisCloud inverterDetail zeroes out <50V readings, making a shorted/clamped MPPT look like 0V/0A)
+      // Upgrade 5: Check AC Grid Overvoltage (> 253V) during this incident window
+      const peakAcV = getPeakAcVoltageForInverterWindow(invId, firstMs, lastMs);
+      const isGridOvervoltage = peakAcV > AC_OVERVOLTAGE_THRESHOLD_V;
+
+      // Distinguish Transient vs Recurring Structural Shadow vs Sustained
+      let recurringInfo = { isRecurring: false, matchedDays: 0, midIstMin: 0 };
+      if (finalType === "sustained_underperformance" && diffMins < 45) {
+        recurringInfo = getRecurringShadowDays(strId, streak.firstTs, streak.lastTs);
+        if (recurringInfo.isRecurring) {
+          finalType = "recurring_structural_shadow";
+          severity = "info";
+          action = "MONITOR";
+          requiresTechnician = false;
+        } else {
+          finalType = "transient_shadow";
+          severity = "low";
+          action = "MONITOR";
+          requiresTechnician = false;
+        }
+      } else if (finalType === "sustained_underperformance") {
+        severity = diffMins >= 180 ? "critical" : "high";
+        action = "CREATE_SERVICE_REQUEST";
+        requiresTechnician = true;
+      } else if (finalType === "mppt_curtailed") {
+        severity = "low";
+        action = "MONITOR";
+        requiresTechnician = false;
+      } else if (finalType === "string_disconnected") {
+        severity = "critical";
+        action = "CREATE_SERVICE_REQUEST";
+        requiresTechnician = true;
+      }
+
+      // Check post-hoc voltage clamping (shorted MPPT reading <50V zeroed by OEM)
       const strPts = stringTelemetryPointsMap.get(strId) || [];
       const clampCutoffMs = latestTsMs - 8 * 3600_000;
       const recentVoltageClampPt = strPts.find((p) => {
@@ -760,37 +1081,74 @@ export function analyzeStringAnomalies(
         finalType = "voltage_droop";
         severity = "critical";
         action = "CREATE_SERVICE_REQUEST";
+        requiresTechnician = true;
       } else if (finalType === "voltage_droop") {
         severity = "high";
         action = "CREATE_SERVICE_REQUEST";
+        requiresTechnician = true;
+      }
+
+      // Upgrade 5: Reclassify dip / curtailment / energized disconnect as Grid Overvoltage Derating if AC > 253V
+      if (
+        isGridOvervoltage &&
+        !isVoltageCollapseFault &&
+        (finalType === "mppt_curtailed" ||
+          finalType === "sustained_underperformance" ||
+          finalType === "transient_shadow" ||
+          (finalType === "string_disconnected" && meanVolt > 50))
+      ) {
+        finalType = "grid_overvoltage_derating";
+        severity = "low";
+        action = "NOTIFY";
+        requiresTechnician = false;
       }
 
       const devAbsA = Math.round((meanCurr - meanPeerCurr) * 100) / 100;
-      const devPct = meanPeerCurr > 0 
-        ? Math.round(((meanCurr - meanPeerCurr) / meanPeerCurr) * 1000) / 10 
-        : -100;
-      const histDevPct = meanHistCurr > 0
-        ? Math.round(((meanCurr - meanHistCurr) / meanHistCurr) * 1000) / 10
-        : 0;
-      const voltDevPct = meanPeerVolt > 0
-        ? Math.round(((meanVolt - meanPeerVolt) / meanPeerVolt) * 1000) / 10
-        : 0;
+      const devPct =
+        meanPeerCurr > 0 ? Math.round(((meanCurr - meanPeerCurr) / meanPeerCurr) * 1000) / 10 : -100;
+      const histDevPct =
+        meanHistCurr > 0 ? Math.round(((meanCurr - meanHistCurr) / meanHistCurr) * 1000) / 10 : 0;
+      const voltDevPct =
+        meanPeerVolt > 0 ? Math.round(((meanVolt - meanPeerVolt) / meanPeerVolt) * 1000) / 10 : 0;
 
-      const durationHours = diffMins / 60.0;
+      const reportedDurationMins =
+        finalType === "string_disconnected" ? effectiveDurationMins : diffMins;
+      const durationHours = reportedDurationMins / 60.0;
       const baselineCurrent = Math.min(meanPeerCurr, meanHistCurr > 0 ? meanHistCurr : meanPeerCurr);
       const baselineVolt = meanPeerVolt > 0 ? meanPeerVolt : meanHistVolt;
       const expectedPowerKw = (baselineCurrent * baselineVolt) / 1000.0;
       const actualPowerKw = (meanCurr * meanVolt) / 1000.0;
       const deltaPowerKw = Math.max(0, expectedPowerKw - actualPowerKw);
-      const estLossKwh = Math.round((deltaPowerKw * durationHours) * 100) / 100;
+      const estLossKwh =
+        finalType === "mppt_curtailed" || finalType === "recurring_structural_shadow"
+          ? 0
+          : Math.round(deltaPowerKw * durationHours * 100) / 100;
       const estLossInr = Math.round(estLossKwh * 7.5);
 
-      const benchmarkMethodology = `3-Way Cross-Validated: Peer-String Median (${meanPeerCurr.toFixed(1)}A / ${meanPeerVolt.toFixed(0)}V), Historical Self Baseline (${meanHistCurr.toFixed(1)}A / ${meanHistVolt.toFixed(0)}V), and Design Target (${meanExpCurr.toFixed(1)}A)`;
+      const parallelNote = multInfo.isParallel2P
+        ? ` [2P Parallel Input normalized ÷2.0 from P90 ${multInfo.p90.toFixed(1)}A]`
+        : multInfo.multiplier === 0.5
+        ? ` [1P Single Input normalized ×2.0 vs 2P siblings]`
+        : "";
+      const benchmarkMethodology = `3-Way Cross-Validated${parallelNote}: Peer Median (${meanPeerCurr.toFixed(1)}A / ${meanPeerVolt.toFixed(0)}V), 30d Historical Self Baseline (${meanHistCurr.toFixed(1)}A / ${meanHistVolt.toFixed(0)}V), and Design Target (${meanExpCurr.toFixed(1)}A)`;
 
       let explanationNotes = "";
       let recommendedAction = "";
 
-      if (isVoltageCollapseFault) {
+      if (finalType === "grid_overvoltage_derating") {
+        explanationNotes = `Grid Overvoltage Derating — AC grid phase voltage reached ${peakAcV.toFixed(1)}V (> ${AC_OVERVOLTAGE_THRESHOLD_V}V statutory threshold) while String #${strObj.string_index} throttled to ${meanCurr.toFixed(1)}A (V_dc ${meanVolt.toFixed(0)}V). Inverter is protecting against high utility voltage, not a roof DC fault.`;
+        recommendedAction = `No roof hardware dispatch required. Monitor utility AC voltage stability; if persistent, coordinate grid transformer tap / overvoltage limit review with client.`;
+      } else if (finalType === "mppt_curtailed") {
+        const sawtoothDetail = histObj?.isSawtoothHunting
+          ? ` Sawtooth hunting detected (${histObj.sawtoothCycles24h} drop/recovery cycles in last 24h).`
+          : "";
+        explanationNotes = `MPPT Curtailed / Zero-Export Shedding — Inverter intentionally unloaded String #${strObj.string_index} (I = ${meanCurr.toFixed(1)}A while V_dc remained energized at ${meanVolt.toFixed(0)}V vs ${meanHistVolt.toFixed(0)}V V_mpp).${sawtoothDetail} No field dispatch required.`;
+        recommendedAction = `No field dispatch required. Verify zero-export / EPM curtailment setpoint only if curtailment is unexpected.`;
+      } else if (finalType === "recurring_structural_shadow") {
+        const windowLabel = formatIstMinutes(recurringInfo.midIstMin);
+        explanationNotes = `Recurring Structural Shadow — String #${strObj.string_index} dipped ${Math.abs(devPct)}% (${reportedDurationMins} mins) around ${windowLabel}, matching a recurring shadow pattern on ${recurringInfo.matchedDays} of the last 7 days (parapet/tank/building shadow).`;
+        recommendedAction = `Auto-suppressed structural shadow — no technician dispatch required.`;
+      } else if (isVoltageCollapseFault) {
         const clampV = recentVoltageClampPt ? Number(recentVoltageClampPt.voltage_v || 0) : meanVolt;
         const clampI = recentVoltageClampPt ? Number(recentVoltageClampPt.current_a || 0) : meanCurr;
         explanationNotes = `Critical MPPT / String Voltage Collapse: String #${strObj.string_index} DC voltage crashed from ${meanHistVolt.toFixed(0)}V baseline (peer ${meanPeerVolt.toFixed(0)}V) down to ${clampV.toFixed(1)}V while drawing ${clampI.toFixed(1)}A near short-circuit current (power dropped >90%). Note: Current (A) alone may still appear normal in OEM apps on a clamped/shorted MPPT — verify Voltage (V) and Power (kW).`;
@@ -799,25 +1157,24 @@ export function analyzeStringAnomalies(
         const isZeroVoltage = meanVolt <= 50;
         const isAllIsolated = streak.includedPeers.length === 0 && isZeroVoltage;
         explanationNotes = isAllIsolated
-          ? `All DC strings isolated (0V / 0A) on String #${strObj.string_index} during peak daylight (historical average ${meanHistCurr.toFixed(1)}A / ${meanHistVolt.toFixed(0)}V). Main DC isolator switch is likely OFF or tripped.`
+          ? `Confirmed Hardware Disconnect (${streak.count} consecutive intervals / ${reportedDurationMins}m during peak sun): All DC strings isolated (0V / 0A) on String #${strObj.string_index} vs 30d baseline ${meanHistCurr.toFixed(1)}A / ${meanHistVolt.toFixed(0)}V. Main DC isolator switch is likely OFF or tripped.`
           : isZeroVoltage
-          ? `String #${strObj.string_index} measured 0V / 0A while sister strings averaged ${meanPeerCurr.toFixed(1)}A (historical average ${meanHistCurr.toFixed(1)}A). DC isolator switch OFF or open DC home-run confirmed.`
-          : `String #${strObj.string_index} measured 0A current while sister strings averaged ${meanPeerCurr.toFixed(1)}A and historical average was ${meanHistCurr.toFixed(1)}A. Open circuit / blown fuse confirmed.`;
+          ? `Confirmed Hardware Disconnect (${streak.count} consecutive intervals / ${reportedDurationMins}m): String #${strObj.string_index} flatlined at ${meanVolt.toFixed(0)}V / ${meanCurr.toFixed(1)}A while peers averaged ${meanPeerCurr.toFixed(1)}A (30d baseline ${meanHistCurr.toFixed(1)}A). DC isolator switch OFF or open DC home-run.`
+          : `Confirmed Hardware Disconnect (${streak.count} consecutive intervals / ${reportedDurationMins}m): String #${strObj.string_index} dropped to ${meanCurr.toFixed(1)}A (V_dc ${meanVolt.toFixed(0)}V < 85% V_mpp) without curtailment hunting while peers averaged ${meanPeerCurr.toFixed(1)}A. Likely blown DC fuse or open MC4.`;
         recommendedAction = isZeroVoltage
           ? `Immediate site check: verify DC isolator switch position (ON/OFF), DCDB breaker, and DC connectors for String #${strObj.string_index} at ${invObj?.serial_number ? `SN: ${invObj.serial_number}` : invObj?.oem_device_id || "Inverter"}.`
           : `Dispatch technician to inspect DC fuse, isolator switch, and MC4 connectors on String #${strObj.string_index} at ${invObj?.serial_number ? `SN: ${invObj.serial_number}` : invObj?.oem_device_id || "Inverter"}.`;
       } else if (finalType === "sustained_underperformance") {
-        explanationNotes = `3-Way Validated: String #${strObj.string_index} current (${meanCurr.toFixed(1)}A) is ${Math.abs(devPct)}% below peer median (${meanPeerCurr.toFixed(1)}A), ${Math.abs(histDevPct)}% below its own historical average (${meanHistCurr.toFixed(1)}A), and below design target (${meanExpCurr.toFixed(1)}A) for ${diffMins} mins.`;
+        explanationNotes = `3-Way Validated: String #${strObj.string_index} current (${meanCurr.toFixed(1)}A) is ${Math.abs(devPct)}% below peer median (${meanPeerCurr.toFixed(1)}A), ${Math.abs(histDevPct)}% below its 30d historical baseline (${meanHistCurr.toFixed(1)}A), and below design target (${meanExpCurr.toFixed(1)}A) for ${reportedDurationMins} mins.`;
         recommendedAction = `Inspect String #${strObj.string_index} modules for localized soiling, module glass crack, or faulty bypass diode.`;
       } else if (finalType === "transient_shadow") {
-        explanationNotes = `Transient ${Math.abs(devPct)}% current dip on String #${strObj.string_index} (${diffMins} mins). Self-correcting passing cloud or temporary shadow.`;
+        explanationNotes = `Transient ${Math.abs(devPct)}% current dip on String #${strObj.string_index} (${reportedDurationMins} mins). Self-correcting passing cloud or temporary shadow.`;
         recommendedAction = `Monitor telemetry for auto-recovery. No immediate field dispatch required.`;
       } else {
-        explanationNotes = `3-Way Validated: String #${strObj.string_index} voltage (${meanVolt.toFixed(1)}V) is ${Math.abs(voltDevPct)}% below peer median (${meanPeerVolt.toFixed(1)}V) and historical average (${meanHistVolt.toFixed(1)}V).`;
+        explanationNotes = `3-Way Validated: String #${strObj.string_index} voltage (${meanVolt.toFixed(1)}V) is ${Math.abs(voltDevPct)}% below peer median (${meanPeerVolt.toFixed(1)}V) and 30d baseline (${meanHistVolt.toFixed(1)}V).`;
         recommendedAction = `Inspect String #${strObj.string_index} wiring for PID degradation or bypassed solar modules.`;
       }
 
-      // Check linked Ticket & Service Request status
       const existingTicket = activeTicketMap.get(`${invId}:${strObj.string_index}`);
       const existingSr = activeSrMap.get(`${invId}:${strObj.string_index}`);
 
@@ -832,6 +1189,10 @@ export function analyzeStringAnomalies(
         type: finalType,
         severity,
         action_recommendation: action,
+        requires_technician: requiresTechnician,
+        is_parallel_2p: multInfo.isParallel2P,
+        string_multiplier: multInfo.multiplier,
+        ac_overvoltage_v: isGridOvervoltage ? Math.round(peakAcV * 10) / 10 : null,
         actual_current_a: Math.round(meanCurr * 100) / 100,
         benchmark_current_a: Math.round(meanPeerCurr * 100) / 100,
         historical_current_a: Math.round(meanHistCurr * 100) / 100,
@@ -844,7 +1205,7 @@ export function analyzeStringAnomalies(
         deviation_pct: devPct,
         historical_deviation_pct: histDevPct,
         voltage_deviation_pct: voltDevPct,
-        duration_mins: diffMins,
+        duration_mins: reportedDurationMins,
         first_detected_at: streak.firstTs,
         last_detected_at: streak.lastTs,
         benchmark_methodology: benchmarkMethodology,
@@ -863,7 +1224,7 @@ export function analyzeStringAnomalies(
       });
     });
 
-    // Surface same-day auto-recovered transient shadows (dropped 15-45m then picked back up)
+    // 8. Surface same-day auto-recovered transient shadows (and upgrade to recurring_structural_shadow if >= 3 of last 7 days!)
     recoveredTransientMap.forEach(({ streak, recoveredAt }, strId) => {
       if (stringStreakMap.has(strId)) return;
       const recMs = new Date(recoveredAt).getTime();
@@ -872,15 +1233,19 @@ export function analyzeStringAnomalies(
 
       const strObj = stringMap.get(strId);
       if (!strObj) return;
+      const multInfo = stringMultiplierMap.get(strId) || { multiplier: 1.0, normFactor: 1.0, isParallel2P: false };
 
       const firstMs = new Date(streak.firstTs).getTime();
       const lastMs = new Date(streak.lastTs).getTime();
       const diffMins = Math.max(15, Math.round((lastMs - firstMs) / 60000));
 
-      const meanCurr = streak.sumCurrent / streak.count;
-      const meanPeerCurr = streak.sumPeerMedianCurrent / streak.count;
-      const meanHistCurr = streak.sumHistCurrent / streak.count;
-      const meanExpCurr = streak.sumExpCurrent / streak.count;
+      const recurringInfo = getRecurringShadowDays(strId, streak.firstTs, streak.lastTs);
+      const isRecurring = recurringInfo.isRecurring;
+
+      const meanCurr = streak.sumCurrentRaw / streak.count;
+      const meanPeerCurr = streak.sumPeerCurrentForString / streak.count;
+      const meanHistCurr = streak.sumHistCurrentRaw / streak.count;
+      const meanExpCurr = streak.sumExpCurrentRaw / streak.count;
 
       const meanVolt = streak.sumVoltage / streak.count;
       const meanPeerVolt = streak.sumPeerMedianVoltage / streak.count;
@@ -893,21 +1258,24 @@ export function analyzeStringAnomalies(
       const voltDevPct = meanPeerVolt > 0 ? Math.round(((meanVolt - meanPeerVolt) / meanPeerVolt) * 100) : 0;
 
       const powerDeficitKw = Math.max(0, (meanPeerCurr - meanCurr) * (meanPeerVolt / 1000));
-      const estLossKwh = Math.round(powerDeficitKw * (diffMins / 60) * 100) / 100;
+      const estLossKwh = isRecurring ? 0 : Math.round(powerDeficitKw * (diffMins / 60) * 100) / 100;
       const tariff = Number(siteObj?.grid_tariff_inr_per_kwh || 8.5);
       const estLossInr = Math.round(estLossKwh * tariff);
 
       anomalies.push({
-        id: `anom-transient-${strId}-${firstMs}`,
+        id: `anom-${isRecurring ? "recshadow" : "transient"}-${strId}-${firstMs}`,
         string_id: strId,
         string_index: strObj.string_index,
         inverter_id: invId,
         inverter_name: invObj?.serial_number ? `SN: ${invObj.serial_number}` : invObj?.oem_device_id || "Inverter",
         site_id: invObj?.site_id || "",
         site_name: siteObj?.name || "Site",
-        type: "transient_shadow",
-        severity: "low",
+        type: isRecurring ? "recurring_structural_shadow" : "transient_shadow",
+        severity: isRecurring ? "info" : "low",
         action_recommendation: "MONITOR",
+        requires_technician: false,
+        is_parallel_2p: multInfo.isParallel2P,
+        string_multiplier: multInfo.multiplier,
         actual_current_a: Math.round(meanCurr * 100) / 100,
         benchmark_current_a: Math.round(meanPeerCurr * 100) / 100,
         historical_current_a: Math.round(meanHistCurr * 100) / 100,
@@ -924,7 +1292,7 @@ export function analyzeStringAnomalies(
         first_detected_at: streak.firstTs,
         last_detected_at: streak.lastTs,
         recovered_at: recoveredAt,
-        benchmark_methodology: `Peer Median of ${streak.includedPeers.length} active sibling string(s)`,
+        benchmark_methodology: `Peer Median of ${streak.includedPeers.length} active sibling string(s)${multInfo.isParallel2P ? " [2P Parallel Input]" : ""}`,
         peer_strings_included: streak.includedPeers,
         peer_strings_excluded: streak.excludedPeers,
         exclusion_reason: streak.exclusionReason,
@@ -935,18 +1303,23 @@ export function analyzeStringAnomalies(
         linked_service_request_id: null,
         ticket_status: null,
         service_request_status: null,
-        explanation_notes: `Transient ${Math.abs(devPct)}% current dip on String #${strObj.string_index} (${diffMins} mins) — auto-recovered when shadow cleared. Self-correcting passing cloud or temporary shadow.`,
-        recommended_action: `Auto-recovered — no field dispatch required. Filtered by Technical Intelligence to prevent false alarms.`,
+        explanation_notes: isRecurring
+          ? `Recurring Structural Shadow — String #${strObj.string_index} dipped ${Math.abs(devPct)}% (${diffMins} mins) around ${formatIstMinutes(recurringInfo.midIstMin)} and auto-recovered (observed on ${recurringInfo.matchedDays} of the last 7 days).`
+          : `Transient ${Math.abs(devPct)}% current dip on String #${strObj.string_index} (${diffMins} mins) — auto-recovered when shadow cleared. Self-correcting passing cloud or temporary shadow.`,
+        recommended_action: isRecurring
+          ? `Auto-suppressed recurring parapet/tank shadow — no field dispatch required.`
+          : `Auto-recovered — no field dispatch required. Filtered by Technical Intelligence to prevent false alarms.`,
       });
     });
   });
 
   // Sort anomalies by severity rank then estimated loss descending
   const severityRank: Record<AnomalySeverity, number> = {
-    critical: 4,
-    high: 3,
-    medium: 2,
-    low: 1,
+    critical: 5,
+    high: 4,
+    medium: 3,
+    low: 2,
+    info: 1,
   };
 
   anomalies.sort((a, b) => {

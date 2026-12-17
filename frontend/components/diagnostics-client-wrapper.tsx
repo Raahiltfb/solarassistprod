@@ -29,7 +29,12 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { analyzeStringAnomalies, StringAnomaly } from "@/lib/string-anomaly-engine";
+import {
+  analyzeStringAnomalies,
+  isNonDispatchAnomaly,
+  StringAnomaly,
+  ShadowDipHistoryEntry,
+} from "@/lib/string-anomaly-engine";
 import { getInverterStatus, getSiteStatus, parseUtcDate } from "@/lib/status-utils";
 
 export function DiagnosticsClientWrapper({
@@ -43,6 +48,7 @@ export function DiagnosticsClientWrapper({
   allResolvedTickets,
   activeAlerts = [],
   latestTelemetryRecords = [],
+  shadowDipHistory = [],
 }: {
   sites: SiteOption[];
   initialSiteId?: string;
@@ -54,6 +60,7 @@ export function DiagnosticsClientWrapper({
   allResolvedTickets: any[];
   activeAlerts?: any[];
   latestTelemetryRecords?: any[];
+  shadowDipHistory?: ShadowDipHistoryEntry[];
 }) {
   const [primaryTab, setPrimaryTab] = useState<"fleet" | "site">(() => {
     if (typeof window !== "undefined") {
@@ -165,7 +172,14 @@ export function DiagnosticsClientWrapper({
       allStringTelemetry,
       allStrings,
       allInverters,
-      sites
+      sites,
+      [],
+      [],
+      {
+        inverterTelemetryMap: fleetLatestTelemetryMap,
+        inverterTelemetrySeries: allTelemetry,
+        shadowDipHistory,
+      }
     );
 
     // Track existing anomalies to avoid duplicates
@@ -242,7 +256,7 @@ export function DiagnosticsClientWrapper({
     }
 
     return [...telemetryAnomalies, ...dbAlertAnomalies];
-  }, [allStringTelemetry, allStrings, allInverters, sites, activeAlerts]);
+  }, [allStringTelemetry, allStrings, allInverters, sites, activeAlerts, fleetLatestTelemetryMap, allTelemetry, shadowDipHistory]);
 
   // 2. Single source of truth for per-site diagnostic health, status, and issue counts
   const siteIssuesMap = useMemo(() => {
@@ -306,12 +320,15 @@ export function DiagnosticsClientWrapper({
       const siteStatus = getSiteStatus(siteInvs, fleetLatestTelemetryMap, hasGenToday);
       const isOffline = isSiteEntirelyOffline || siteStatus === "OFFLINE";
 
-      const strErrors = siteAnoms.filter((a) => a.type !== "inverter_offline").length;
-      const totalAnomalies = siteAnoms.length;
+      // Exclude non-dispatch anomalies (mppt_curtailed, recurring_structural_shadow, transient_shadow,
+      // grid_overvoltage_derating, global_low_production) from health score penalties and Urgent Dispatch status!
+      const actionableSiteAnoms = siteAnoms.filter((a) => !isNonDispatchAnomaly(a.type));
+      const strErrors = actionableSiteAnoms.filter((a) => a.type !== "inverter_offline").length;
+      const totalAnomalies = actionableSiteAnoms.length;
       const alertsCount = siteAlts.length;
 
       const anomalyOfflineInverterIds = new Set(
-        siteAnoms.filter((a) => a.type === "inverter_offline").map((a) => a.inverter_id)
+        actionableSiteAnoms.filter((a) => a.type === "inverter_offline").map((a) => a.inverter_id)
       );
       const uncountedOfflineInverters = offlineInvs.filter(
         (inv) => !anomalyOfflineInverterIds.has(inv.id)
@@ -321,16 +338,15 @@ export function DiagnosticsClientWrapper({
       // Calculate health score identically for site selector, fleet overview, and site deep diagnostics header
       const invertersAffectedCount = Math.min(
         siteInvs.length,
-        new Set([...siteAnoms.map((a) => a.inverter_id), ...offlineInvs.map((i) => i.id)]).size
+        new Set([...actionableSiteAnoms.map((a) => a.inverter_id), ...offlineInvs.map((i) => i.id)]).size
       );
       const baseHealth = 100 - (totalAnomalies * 12 + invertersAffectedCount * 15 + offlineInvertersCount * 25);
       const healthScore = isOffline ? 0 : Math.max(0, Math.min(100, Math.round(baseHealth)));
       const healthStatus: "optimal" | "warning" | "critical" =
         isOffline || healthScore < 75 ? "critical" : healthScore < 90 ? "warning" : "optimal";
 
-      // Only actual diagnostic issues (offline plant/inverters, string anomalies, or degraded health score)
-      // flag a site as needing attention in Technical Intelligence. Stale/generic OEM alerts in /alerts
-      // must NOT mark a 100-score Healthy Plant as "Action Needed".
+      // Only actionable diagnostic issues (offline plant/inverters, hardware string faults, or degraded health score)
+      // flag a site as needing attention in Technical Intelligence. MPPT curtailment & recurring shadows never penalize health.
       const hasIssues = isOffline || offlineInvertersCount > 0 || totalAnomalies > 0 || healthScore < 90;
 
       map[s.id] = {
@@ -533,11 +549,14 @@ export function DiagnosticsClientWrapper({
   const healthScore = selectedSiteIssue?.healthScore ?? 100;
   const healthStatus = selectedSiteIssue?.healthStatus ?? "optimal";
 
+  const actionableSiteAnomalies = anomalies.filter((a) => !isNonDispatchAnomaly(a.type));
   const topAction =
     isSiteOffline
       ? "CRITICAL: Plant is completely offline. Inspect main AC breaker, logger master gateway, and grid transformer."
       : offlineInvertersCount > 0
       ? `CRITICAL: ${offlineInvertersCount} inverter(s) offline. Dispatch technician to inspect AC grid breaker & datalogger stick.`
+      : actionableSiteAnomalies.length > 0
+      ? actionableSiteAnomalies[0].recommended_action
       : anomalies.length > 0
       ? anomalies[0].recommended_action
       : "All site inverters and string telemetry performing within optimal baseline parameters.";

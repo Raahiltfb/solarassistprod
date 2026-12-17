@@ -128,6 +128,14 @@ function isConnectivityTicket(t: ExtendedTicket) {
 }
 
 function isStringDeviationAlert(a: ExtendedAlert) {
+  const codeUpper = String(a.code || "").toUpperCase();
+  if (
+    codeUpper === "MPPT_CURTAILED" ||
+    codeUpper === "RECURRING_STRUCTURAL_SHADOW" ||
+    codeUpper === "GRID_OVERVOLTAGE_DERATING"
+  ) {
+    return false;
+  }
   return (
     a.code === "STRING_PERFORMANCE_DEVIATION" ||
     a.code === "STRING_ANOMALY" ||

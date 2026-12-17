@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import { toast } from "sonner";
 import { AlertTriangle, ShieldAlert, Zap, ArrowRight, Wrench, CheckCircle2, Filter, Info, LineChart, HelpCircle, Eye } from "lucide-react";
-import { analyzeStringAnomalies, calculateMedian, StringAnomaly, AnomalyType } from "@/lib/string-anomaly-engine";
+import { analyzeStringAnomalies, calculateMedian, isNonDispatchAnomaly, StringAnomaly, AnomalyType } from "@/lib/string-anomaly-engine";
 import { formatDateTime } from "@/lib/utils";
 import { createClient } from "@/lib/supabase/client";
 import { ResponsiveContainer, LineChart as ReLineChart, Line, XAxis, YAxis, Tooltip, CartesianGrid, Legend, ReferenceArea } from "recharts";
@@ -53,10 +53,26 @@ export function StringAnomalyDiagnosticSection({
     return a.type === typeFilter;
   });
 
-  const totalLossKwh = anomalies.reduce((sum, a) => sum + a.estimated_loss_kwh, 0);
-  const totalLossInr = anomalies.reduce((sum, a) => sum + a.estimated_loss_inr, 0);
+  const actionableAnomalies = anomalies.filter((a) => !isNonDispatchAnomaly(a.type));
+  const totalLossKwh = actionableAnomalies.reduce((sum, a) => sum + a.estimated_loss_kwh, 0);
+  const totalLossInr = actionableAnomalies.reduce((sum, a) => sum + a.estimated_loss_inr, 0);
   const disconnectedCount = anomalies.filter((a) => a.type === "string_disconnected").length;
   const sustainedCount = anomalies.filter((a) => a.type === "sustained_underperformance").length;
+  const curtailedCount = anomalies.filter((a) => a.type === "mppt_curtailed").length;
+  const recurringShadowCount = anomalies.filter((a) => a.type === "recurring_structural_shadow").length;
+  const overvoltageCount = anomalies.filter((a) => a.type === "grid_overvoltage_derating").length;
+
+  const ANOMALY_TYPE_LABELS: Record<AnomalyType, string> = {
+    string_disconnected: "String Disconnected",
+    sustained_underperformance: "Sustained Underperformance",
+    transient_shadow: "Transient Shadow",
+    recurring_structural_shadow: "Recurring Structural Shadow",
+    mppt_curtailed: "MPPT Curtailed / Export Limit",
+    grid_overvoltage_derating: "Grid Overvoltage Derating",
+    voltage_droop: "Voltage Droop / Collapse",
+    global_low_production: "Global Low Production",
+    inverter_offline: "Inverter Offline",
+  };
 
   async function handleDispatchTicket(anomaly: StringAnomaly) {
     setDispatchingId(anomaly.id);
@@ -418,9 +434,14 @@ export function StringAnomalyDiagnosticSection({
       <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
         <Card className="border shadow-sm">
           <CardContent className="pt-4 space-y-1">
-            <div className="text-xs text-muted-foreground font-medium">Active String Anomalies</div>
-            <div className="text-2xl font-bold font-mono text-foreground">{anomalies.length}</div>
-            <div className="text-xs text-muted-foreground">{disconnectedCount} disconnected, {sustainedCount} underperforming</div>
+            <div className="text-xs text-muted-foreground font-medium">Actionable String Faults</div>
+            <div className="text-2xl font-bold font-mono text-foreground">{actionableAnomalies.length}</div>
+            <div className="text-xs text-muted-foreground">
+              {disconnectedCount} disconnected, {sustainedCount} underperforming
+              {curtailedCount + recurringShadowCount + overvoltageCount > 0
+                ? ` · ${curtailedCount + recurringShadowCount + overvoltageCount} auto-filtered`
+                : ""}
+            </div>
           </CardContent>
         </Card>
 
@@ -485,6 +506,32 @@ export function StringAnomalyDiagnosticSection({
         >
           Voltage Droop ({anomalies.filter((a) => a.type === "voltage_droop").length})
         </Button>
+        <Button
+          size="sm"
+          variant={typeFilter === "mppt_curtailed" ? "default" : "outline"}
+          onClick={() => setTypeFilter("mppt_curtailed")}
+          className="text-xs h-7"
+        >
+          MPPT Curtailed ({curtailedCount})
+        </Button>
+        <Button
+          size="sm"
+          variant={typeFilter === "recurring_structural_shadow" ? "default" : "outline"}
+          onClick={() => setTypeFilter("recurring_structural_shadow")}
+          className="text-xs h-7"
+        >
+          Recurring Shadow ({recurringShadowCount})
+        </Button>
+        {overvoltageCount > 0 && (
+          <Button
+            size="sm"
+            variant={typeFilter === "grid_overvoltage_derating" ? "default" : "outline"}
+            onClick={() => setTypeFilter("grid_overvoltage_derating")}
+            className="text-xs h-7"
+          >
+            Grid Overvoltage ({overvoltageCount})
+          </Button>
+        )}
       </div>
 
       {/* Anomalies Table / Card List */}
@@ -523,7 +570,11 @@ export function StringAnomalyDiagnosticSection({
                           ? "warning" 
                           : "secondary"
                       }
-                      className="text-[10px] uppercase font-bold"
+                      className={`text-[10px] uppercase font-bold ${
+                        anom.severity === "info"
+                          ? "bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/30"
+                          : ""
+                      }`}
                     >
                       {anom.severity}
                     </Badge>
@@ -533,20 +584,30 @@ export function StringAnomalyDiagnosticSection({
                     <div className="text-[10px] text-muted-foreground font-mono">{anom.inverter_name}</div>
                   </TableCell>
                   <TableCell className="font-bold font-mono">
-                    {anom.string_index > 0 ? `String #${anom.string_index}` : "All Strings"}
+                    <div>{anom.string_index > 0 ? `String #${anom.string_index}` : "All Strings"}</div>
+                    {anom.is_parallel_2p && (
+                      <Badge variant="outline" className="text-[9px] mt-0.5 px-1.5 py-0 border-indigo-400/50 text-indigo-700 dark:text-indigo-300 bg-indigo-500/10 font-sans">
+                        2P Parallel Input
+                      </Badge>
+                    )}
                   </TableCell>
                   <TableCell>
-                    <div className="font-semibold text-foreground capitalize flex items-center gap-1.5">
+                    <div className="font-semibold text-foreground flex items-center gap-1.5 flex-wrap">
                       {anom.type === "inverter_offline" ? (
                         <span className="text-destructive font-bold flex items-center gap-1">
                           <Zap className="h-3.5 w-3.5 fill-destructive" /> Inverter Offline
                         </span>
                       ) : (
-                        anom.type.replace("_", " ")
+                        <span>{ANOMALY_TYPE_LABELS[anom.type] || anom.type.replace(/_/g, " ")}</span>
+                      )}
+                      {anom.ac_overvoltage_v && anom.ac_overvoltage_v > 253 && (
+                        <Badge variant="outline" className="text-[9px] px-1.5 py-0 border-amber-400 text-amber-700 dark:text-amber-300 font-mono">
+                          AC {anom.ac_overvoltage_v}V
+                        </Badge>
                       )}
                     </div>
-                    <div className="text-[10px] text-muted-foreground break-words leading-tight max-w-[280px]">
-                      {anom.recommended_action}
+                    <div className="text-[10px] text-muted-foreground break-words leading-tight max-w-[300px] mt-0.5">
+                      {anom.explanation_notes || anom.recommended_action}
                     </div>
                   </TableCell>
                   <TableCell className="text-right font-mono">
@@ -594,16 +655,22 @@ export function StringAnomalyDiagnosticSection({
                     </Button>
                   </TableCell>
                   <TableCell>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={dispatchingId === anom.id}
-                      onClick={() => handleDispatchTicket(anom)}
-                      className="h-7 text-xs gap-1 text-primary hover:text-primary-foreground hover:bg-primary"
-                    >
-                      <Wrench className="h-3 w-3" />
-                      <span>{dispatchingId === anom.id ? "Creating..." : "Create Ticket"}</span>
-                    </Button>
+                    {isNonDispatchAnomaly(anom.type) || anom.requires_technician === false ? (
+                      <Badge variant="outline" className="text-[10px] font-medium text-muted-foreground bg-muted/40">
+                        No Dispatch Needed
+                      </Badge>
+                    ) : (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={dispatchingId === anom.id}
+                        onClick={() => handleDispatchTicket(anom)}
+                        className="h-7 text-xs gap-1 text-primary hover:text-primary-foreground hover:bg-primary"
+                      >
+                        <Wrench className="h-3 w-3" />
+                        <span>{dispatchingId === anom.id ? "Creating..." : "Create Ticket"}</span>
+                      </Button>
+                    )}
                   </TableCell>
                 </TableRow>
               ))}
@@ -626,8 +693,15 @@ export function StringAnomalyDiagnosticSection({
             <>
               <DialogHeader>
                 <DialogTitle className="text-base flex flex-wrap items-center justify-between gap-3">
-                  <span className="font-semibold text-foreground">
-                    Visual Evidence: {selectedAnomalyForChart.inverter_name} — String #{selectedAnomalyForChart.string_index}
+                  <span className="font-semibold text-foreground flex items-center gap-2 flex-wrap">
+                    <span>
+                      Visual Evidence: {selectedAnomalyForChart.inverter_name} — String #{selectedAnomalyForChart.string_index}
+                    </span>
+                    {selectedAnomalyForChart.is_parallel_2p && (
+                      <Badge variant="outline" className="text-[10px] border-indigo-400/50 text-indigo-700 dark:text-indigo-300 bg-indigo-500/10">
+                        2P Parallel Input
+                      </Badge>
+                    )}
                   </span>
                   <div className="flex items-center gap-2 flex-wrap">
                     {/* Time Window Focus Toggle */}
