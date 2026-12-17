@@ -10,6 +10,7 @@ import type {
   ReportInverterSiteGroup,
   ReportMonthlySummary,
   ReportSiteData,
+  ReportTechnicalVisit,
 } from "@/components/client-report-view";
 
 export function getMonthBounds(monthParam?: string) {
@@ -234,9 +235,10 @@ export async function buildMonthlyReportData({
   let cleaningLogs: any[] = [];
   let tickets: any[] = [];
   let alerts: any[] = [];
+  let technicalWorkOrders: any[] = [];
 
   if (effectiveSiteIds.length > 0) {
-    const [invRes, clnRes, tktRes, altRes] = await Promise.all([
+    const [invRes, clnRes, tktRes, altRes, techWoRes] = await Promise.all([
       serviceClient
         .from("inverters")
         .select("*")
@@ -262,12 +264,22 @@ export async function buildMonthlyReportData({
         .in("site_id", effectiveSiteIds)
         .gte("triggered_at", startIst)
         .lte("triggered_at", endIst),
+      serviceClient
+        .from("work_orders")
+        .select("*, sites(name), profiles:technician_id(full_name)")
+        .in("site_id", effectiveSiteIds)
+        .neq("type", "cleaning")
+        .eq("status", "completed")
+        .gte("completed_at", startIst)
+        .lte("completed_at", endIst)
+        .order("completed_at", { ascending: false }),
     ]);
 
     inverters = invRes.data ?? [];
     cleaningLogs = clnRes.data ?? [];
     tickets = tktRes.data ?? [];
     alerts = altRes.data ?? [];
+    technicalWorkOrders = techWoRes.data ?? [];
   }
 
   const inverterIds = inverters.map((i) => i.id);
@@ -791,6 +803,39 @@ export async function buildMonthlyReportData({
     }
   }
 
+  const reportTechnicalVisits: ReportTechnicalVisit[] = technicalWorkOrders
+    .filter((wo: any) => (wo.measurements_json || {}).visible_to_client !== false)
+    .map((wo: any) => {
+      const m = wo.measurements_json || {};
+      const beforePhotos: string[] = Array.isArray(m.before_photos) ? m.before_photos : [];
+      const afterPhotos: string[] = Array.isArray(m.after_photos) ? m.after_photos : [];
+      const fallbackEvidence: string[] = Array.isArray(wo.evidence_photos) ? wo.evidence_photos : [];
+      const resolvedBefore =
+        beforePhotos.length > 0
+          ? beforePhotos
+          : afterPhotos.length === 0
+          ? fallbackEvidence
+          : [];
+      return {
+        id: wo.id,
+        site_id: wo.site_id,
+        site_name: wo.sites?.name || "Solar Site",
+        performed_at: wo.completed_at || wo.scheduled_date || wo.created_at,
+        title: wo.title || "Technical Site Visit",
+        visit_category: m.visit_category || (wo.type ? wo.type.replace(/_/g, " ") : "Technical Maintenance"),
+        work_done: wo.execution_findings || wo.description || "",
+        parts_replaced: m.parts_replaced || null,
+        inverter_label: m.inverter_label || null,
+        engineer_name: m.logged_by_name || wo.profiles?.full_name || "Technical Engineer",
+        follow_up: wo.follow_up_recommendation || null,
+        before_photos: resolvedBefore,
+        after_photos: afterPhotos,
+        dc_voltage: m.dc_voltage || null,
+        ac_voltage: m.ac_voltage || null,
+        string_current: m.string_current || null,
+      };
+    });
+
   return {
     serviceEvents,
     reportProps: {
@@ -808,6 +853,7 @@ export async function buildMonthlyReportData({
       performanceRatio,
       inverterAvailability,
       cleanings: reportCleanings,
+      technicalVisits: reportTechnicalVisits,
       incidents: reportIncidents,
       healthScore: healthResult.score,
       avgTariff,

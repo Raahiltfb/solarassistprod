@@ -62,6 +62,7 @@ import {
   Zap,
 } from "lucide-react";
 import { CleaningEvidenceLinks } from "@/components/cleaning-evidence-links";
+import { TechnicalVisitLogDialog } from "@/components/technical-visit-log-dialog";
 import { formatDate, formatDateTime } from "@/lib/utils";
 import { toast } from "sonner";
 
@@ -358,6 +359,23 @@ export default function SeniorTechnicianIssueDetailPage({
                 <UserCheck className="h-3.5 w-3.5 mr-1.5" />
                 {ticket.delegated_technician_id ? "Reassign / Update Delegation" : "Assign to Technician"}
               </Button>
+            )}
+            {!isClosedOrResolved && (
+              <TechnicalVisitLogDialog
+                initialSiteId={ticket.site_id}
+                initialSiteName={ticket.sites?.name}
+                initialInverterId={targetInverter?.id || ticket.inverter_id || null}
+                initialInverterLabel={targetInverter ? `${targetInverter.model || "Inverter"} (${targetInverter.serial_number})` : null}
+                initialTicketId={ticket.id}
+                initialTitle={ticket.title}
+                onSubmitted={() => load()}
+                trigger={
+                  <Button size="sm" className="bg-emerald-600 hover:bg-emerald-700 text-white" disabled={busy}>
+                    <ClipboardCheck className="h-3.5 w-3.5 mr-1.5" />
+                    Log My Site Visit
+                  </Button>
+                }
+              />
             )}
             {!isClosedOrResolved && (
               <Button size="sm" variant="outline" disabled={busy} onClick={() => setRemoteResolveOpen(true)}>

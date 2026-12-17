@@ -1528,6 +1528,124 @@ export default async function ClientPortfolioPage() {
             )}
           </CardContent>
         </Card>
+
+        {/* Technical Maintenance & Field Visits (Logged by Senior Tech / Engineering Team) */}
+        {(() => {
+          const clientTechVisits = (workOrders || []).filter((wo: any) => {
+            if (wo.type === "cleaning" || wo.status !== "completed") return false;
+            const m = wo.measurements_json || {};
+            if (m.visible_to_client === false) return false;
+            return true;
+          });
+          if (clientTechVisits.length === 0) return null;
+
+          return (
+            <Card>
+              <CardHeader className="p-3.5 sm:p-6 pb-2.5 sm:pb-3 border-b">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <CardTitle className="text-sm sm:text-base font-semibold flex items-center gap-2">
+                      <Wrench className="h-4 w-4 text-primary" /> Technical Visits &amp; Field Maintenance
+                    </CardTitle>
+                    <CardDescription className="hidden sm:block text-xs">
+                      On-site technical inspections, repairs, and before/after photographic proof logged by our engineering team.
+                    </CardDescription>
+                  </div>
+                  <Badge variant="outline" className="text-[11px] sm:text-xs font-mono">
+                    {clientTechVisits.length} {clientTechVisits.length === 1 ? "Visit" : "Visits"}
+                  </Badge>
+                </div>
+              </CardHeader>
+              <CardContent className="p-3 sm:p-6 pt-3 sm:pt-4 space-y-3 sm:space-y-4">
+                {clientTechVisits.slice(0, 8).map((tv: any) => {
+                  const m = tv.measurements_json || {};
+                  const siteLabel = tv.sites?.name || sitesMap.get(tv.site_id)?.name || "Solar Installation";
+                  const beforeArr: string[] = Array.isArray(m.before_photos) ? m.before_photos : [];
+                  const afterArr: string[] = Array.isArray(m.after_photos) ? m.after_photos : [];
+                  const fallbackArr: string[] = Array.isArray(tv.evidence_photos) ? tv.evidence_photos : [];
+                  const beforeVal = beforeArr.length > 0 ? JSON.stringify(beforeArr) : (fallbackArr.length > 0 && afterArr.length === 0 ? JSON.stringify(fallbackArr) : null);
+                  const afterVal = afterArr.length > 0 ? JSON.stringify(afterArr) : null;
+                  const visitTs = tv.completed_at || tv.scheduled_date || tv.created_at;
+
+                  return (
+                    <div key={tv.id} className="p-3 sm:p-4 border rounded-xl bg-card/60 space-y-2.5 text-xs">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 border-b pb-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Wrench className="h-4 w-4 text-primary shrink-0" />
+                          <div className="min-w-0">
+                            <span className="font-semibold text-sm text-foreground">{siteLabel}</span>
+                            <span className="text-muted-foreground text-xs ml-2">
+                              • {m.visit_category || "Technical Site Visit"}
+                            </span>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2 text-muted-foreground pl-6 sm:pl-0">
+                          <span className="inline-flex items-center gap-1 text-[11px]">
+                            <Clock className="h-3 w-3 shrink-0" />
+                            {formatDate(visitTs)}
+                          </span>
+                          <Badge variant="success" className="text-[10px] shrink-0">
+                            <Check className="h-3 w-3 mr-1" /> Completed
+                          </Badge>
+                        </div>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <div className="font-semibold text-foreground text-sm">{tv.title}</div>
+                        <p className="text-muted-foreground whitespace-pre-wrap leading-relaxed">
+                          {tv.execution_findings || tv.description}
+                        </p>
+                        <div className="flex flex-wrap gap-2 pt-1">
+                          {m.inverter_label && (
+                            <Badge variant="outline" className="text-[10px] font-mono">
+                              Equipment: {m.inverter_label}
+                            </Badge>
+                          )}
+                          {m.parts_replaced && (
+                            <Badge variant="outline" className="text-[10px]">
+                              Parts: {m.parts_replaced}
+                            </Badge>
+                          )}
+                          {m.dc_voltage && (
+                            <Badge variant="outline" className="text-[10px] font-mono">
+                              DC: {m.dc_voltage}
+                            </Badge>
+                          )}
+                          {m.ac_voltage && (
+                            <Badge variant="outline" className="text-[10px] font-mono">
+                              AC: {m.ac_voltage}
+                            </Badge>
+                          )}
+                          {m.string_current && (
+                            <Badge variant="outline" className="text-[10px] font-mono">
+                              Current: {m.string_current}
+                            </Badge>
+                          )}
+                        </div>
+                        {tv.follow_up_recommendation && (
+                          <div className="text-[11px] text-muted-foreground pt-0.5">
+                            <strong className="text-foreground">Recommendation:</strong> {tv.follow_up_recommendation}
+                          </div>
+                        )}
+                      </div>
+
+                      {(beforeVal || afterVal) && (
+                        <div className="pt-1">
+                          <ClientEvidenceViewer
+                            title={`Technical Visit Photos • ${siteLabel}`}
+                            beforePhotoUrl={beforeVal}
+                            afterPhotoUrl={afterVal}
+                            remarks={tv.execution_findings || tv.description}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </CardContent>
+            </Card>
+          );
+        })()}
       </section>
 
       {/* QUESTION 5: Where can I find reports and historical performance? (Hidden for cleaning-only portfolios) */}

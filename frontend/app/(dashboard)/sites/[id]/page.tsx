@@ -15,6 +15,7 @@ import { expectedDailyGeneration } from "@/lib/integrations/solcast";
 import { SiteCleaningConfigButton } from "@/components/sites/site-cleaning-config-button";
 import { CleaningEvidenceLinks } from "@/components/cleaning-evidence-links";
 import { CleaningAttemptStatusBadge, CleaningLogCrewInfo, CleaningLogGpsLink } from "@/components/cleaning/cleaning-log-meta";
+import { TechnicalVisitLogDialog } from "@/components/technical-visit-log-dialog";
 import { resolveCleaningLogCrew, type TeamWithMembers } from "@/lib/cleaning-log-helpers";
 
 export default async function SiteDetailPage({
@@ -37,9 +38,10 @@ export default async function SiteDetailPage({
     ? await sb.from("profiles").select("role").eq("id", user.id).maybeSingle()
     : { data: null };
   const isAdmin = currentProfile?.role === "super_admin" || currentProfile?.role === "epc_admin";
+  const canLogTechVisit = isAdmin || currentProfile?.role === "senior_technician";
 
   // Parallel data fetching for site detail aggregates & related collections
-  const [invRes, alertsRes, cleaningRes, ticketsRes, ruleRes, canonicalVisitsRes, teamsRes] = await Promise.all([
+  const [invRes, alertsRes, cleaningRes, ticketsRes, ruleRes, canonicalVisitsRes, teamsRes, techVisitsRes] = await Promise.all([
     sb.from("inverters").select("*").eq("site_id", id).order("oem_device_id"),
     sb.from("alerts").select("*").eq("site_id", id).order("triggered_at", { ascending: false }),
     sb.from("cleaning_logs").select("*, profiles!cleaning_logs_performed_by_fkey(id, full_name)").eq("site_id", id).order("performed_at", { ascending: false }).limit(20),
@@ -49,6 +51,7 @@ export default async function SiteDetailPage({
     isAdmin
       ? sb.from("technician_teams").select("*, technician_team_members(technician_id, profiles(id, full_name))").order("name")
       : Promise.resolve({ data: [] }),
+    sb.from("work_orders").select("*, profiles:technician_id(id, full_name)").eq("site_id", id).neq("type", "cleaning").eq("status", "completed").order("completed_at", { ascending: false }).limit(30),
   ]);
 
   const inverters = invRes.data ?? [];
@@ -58,6 +61,7 @@ export default async function SiteDetailPage({
   const rule = ruleRes.data ?? null;
   const canonicalVisits = canonicalVisitsRes.data ?? [];
   const allTeams = (teamsRes.data ?? []) as TeamWithMembers[];
+  const technicalVisits = techVisitsRes.data ?? [];
 
   const inverterIds = inverters.map((i) => i.id);
 
@@ -147,7 +151,13 @@ export default async function SiteDetailPage({
             {site.location} · {Number(site.capacity_kwp).toLocaleString()} kWp · commissioned {formatDate(site.commissioned_on)}
           </p>
         </div>
-        <div>
+        <div className="flex flex-wrap items-center gap-2">
+          {canLogTechVisit && (
+            <TechnicalVisitLogDialog
+              initialSiteId={site.id}
+              initialSiteName={site.name}
+            />
+          )}
           <SiteCleaningConfigButton site={site} rule={rule} variant="default" />
         </div>
       </div>
@@ -188,6 +198,7 @@ export default async function SiteDetailPage({
           <TabsTrigger value="inverters" data-testid="tab-inverters">Inverters ({inverters.length})</TabsTrigger>
           <TabsTrigger value="alerts" data-testid="tab-alerts">Alerts ({alerts.length})</TabsTrigger>
           <TabsTrigger value="cleaning" data-testid="tab-cleaning">Cleaning ({cleaning.length})</TabsTrigger>
+          <TabsTrigger value="technical-visits" data-testid="tab-technical-visits">Technical Visits ({technicalVisits.length})</TabsTrigger>
           <TabsTrigger value="tickets" data-testid="tab-tickets">Tickets ({tickets.length})</TabsTrigger>
         </TabsList>
 
@@ -467,6 +478,86 @@ export default async function SiteDetailPage({
                     <TableRow>
                       <TableCell colSpan={isAdmin ? 5 : 3} className="text-center py-6 text-muted-foreground">
                         No execution logs recorded yet.
+                      </TableCell>
+                    </TableRow>
+                  )}
+                </TableBody>
+              </Table>
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        <TabsContent value="technical-visits">
+          <Card>
+            <CardHeader className="py-3 border-b flex flex-row items-center justify-between">
+              <CardTitle className="text-base font-semibold">Technical Visits &amp; Field Maintenance Logs</CardTitle>
+              {canLogTechVisit && (
+                <TechnicalVisitLogDialog
+                  initialSiteId={site.id}
+                  initialSiteName={site.name}
+                />
+              )}
+            </CardHeader>
+            <CardContent className="p-0">
+              <Table className="text-xs">
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Visit Date</TableHead>
+                    <TableHead>Engineer</TableHead>
+                    <TableHead>Category &amp; Work Summary</TableHead>
+                    <TableHead>Findings / Parts</TableHead>
+                    <TableHead className="text-right">Photos</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {technicalVisits.map((tv: any) => {
+                    const m = tv.measurements_json || {};
+                    const beforeList: string[] = Array.isArray(m.before_photos) ? m.before_photos : [];
+                    const afterList: string[] = Array.isArray(m.after_photos) ? m.after_photos : [];
+                    const fallbackPhotos: string[] = Array.isArray(tv.evidence_photos) ? tv.evidence_photos : [];
+                    const beforeVal = beforeList.length > 0 ? JSON.stringify(beforeList) : (fallbackPhotos.length > 0 ? JSON.stringify(fallbackPhotos) : null);
+                    const afterVal = afterList.length > 0 ? JSON.stringify(afterList) : null;
+                    return (
+                      <TableRow key={tv.id}>
+                        <TableCell className="font-mono whitespace-nowrap">
+                          {formatDate(tv.completed_at || tv.scheduled_date || tv.created_at)}
+                        </TableCell>
+                        <TableCell>
+                          <div className="font-medium">{m.logged_by_name || tv.profiles?.full_name || "Technical Engineer"}</div>
+                          <Badge variant="outline" className="text-[10px] mt-0.5">
+                            {m.visible_to_client === false ? "Internal Only" : "Client Visible"}
+                          </Badge>
+                        </TableCell>
+                        <TableCell>
+                          <div className="font-semibold text-foreground">{tv.title}</div>
+                          <div className="text-[11px] text-muted-foreground">{m.visit_category || tv.type}</div>
+                          {m.inverter_label && (
+                            <div className="text-[10px] font-mono text-muted-foreground mt-0.5">{m.inverter_label}</div>
+                          )}
+                        </TableCell>
+                        <TableCell className="max-w-xs">
+                          <div className="whitespace-pre-wrap text-foreground/90">{tv.execution_findings || tv.description || "—"}</div>
+                          {m.parts_replaced && (
+                            <div className="text-[11px] text-muted-foreground mt-1">
+                              <strong>Parts:</strong> {m.parts_replaced}
+                            </div>
+                          )}
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <CleaningEvidenceLinks
+                            beforePhotoUrl={beforeVal}
+                            afterPhotoUrl={afterVal}
+                            remarks={tv.execution_findings || tv.description}
+                            className="justify-end"
+                          />
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                  {technicalVisits.length === 0 && (
+                    <TableRow>
+                      <TableCell colSpan={5} className="text-center py-6 text-muted-foreground">
+                        No technical maintenance visits logged for this site yet.
                       </TableCell>
                     </TableRow>
                   )}

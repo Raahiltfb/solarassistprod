@@ -106,6 +106,25 @@ export interface ReportIncident {
   resolution_summary?: string | null;
 }
 
+export interface ReportTechnicalVisit {
+  id: string;
+  site_id: string;
+  site_name: string;
+  performed_at: string;
+  title: string;
+  visit_category: string;
+  work_done: string;
+  parts_replaced?: string | null;
+  inverter_label?: string | null;
+  engineer_name?: string | null;
+  follow_up?: string | null;
+  before_photos: string[];
+  after_photos: string[];
+  dc_voltage?: string | null;
+  ac_voltage?: string | null;
+  string_current?: string | null;
+}
+
 export interface AvailableMonthOption {
   value: string; // e.g. "2026-10"
   label: string; // e.g. "October 2026"
@@ -195,6 +214,7 @@ interface ClientReportViewProps {
   performanceRatio: number | null;
   inverterAvailability: number;
   cleanings: ReportCleaningLog[];
+  technicalVisits?: ReportTechnicalVisit[];
   incidents: ReportIncident[];
   healthScore: number;
   avgTariff: number | null;
@@ -225,6 +245,7 @@ export function ClientReportView({
   performanceRatio,
   inverterAvailability,
   cleanings,
+  technicalVisits = [],
   incidents,
   healthScore,
   avgTariff,
@@ -253,6 +274,7 @@ export function ClientReportView({
     | "daily"
     | "inverters"
     | "cleanings"
+    | "technical_visits"
     | "incidents";
 
   const ALL_SECTIONS: ReportSectionKey[] = [
@@ -262,6 +284,7 @@ export function ClientReportView({
     "daily",
     "inverters",
     "cleanings",
+    "technical_visits",
     "incidents",
   ];
 
@@ -272,6 +295,7 @@ export function ClientReportView({
     daily: !collapsible,
     inverters: !collapsible,
     cleanings: !collapsible,
+    technical_visits: !collapsible,
     incidents: !collapsible,
   }));
 
@@ -290,6 +314,7 @@ export function ClientReportView({
       daily: nextVal,
       inverters: nextVal,
       cleanings: nextVal,
+      technical_visits: nextVal,
       incidents: nextVal,
     });
   }
@@ -1682,6 +1707,141 @@ export function ClientReportView({
           )}
           </div>
         </div>
+
+        {/* Technical Maintenance & Field Visits Section */}
+        {technicalVisits.length > 0 && (
+        <div className="space-y-4 pt-4">
+          <div
+            onClick={() => toggleSection("technical_visits")}
+            className={cn(
+              "flex items-center justify-between border-b pb-2 gap-2",
+              collapsible && "cursor-pointer select-none hover:bg-muted/30 -mx-2 px-2 py-1.5 rounded-lg transition-colors"
+            )}
+          >
+            <div>
+              <h2 className="text-base font-bold text-foreground print:text-black flex items-center gap-2">
+                <Wrench className="h-4 w-4 text-primary" /> Technical Maintenance &amp; Field Visits
+              </h2>
+              <p className="text-xs text-muted-foreground print:text-gray-600">
+                On-site technical inspections, fault resolutions, and photographic verification during {monthLabel}
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <Badge variant="outline" className="text-xs font-mono">
+                {technicalVisits.length} {technicalVisits.length === 1 ? "Visit" : "Visits"}
+              </Badge>
+              {collapsible && (
+                <ChevronDown
+                  className={cn(
+                    "h-4 w-4 text-muted-foreground transition-transform print:hidden",
+                    !openSections.technical_visits && "-rotate-90"
+                  )}
+                />
+              )}
+            </div>
+          </div>
+
+          <div className={cn("space-y-4", !openSections.technical_visits && "hidden print:block")}>
+            {technicalVisits.map((tv) => {
+              const visitPhotos: Array<{ url: string; tag: string; tone: string }> = [];
+              tv.before_photos.forEach((url, idx) =>
+                visitPhotos.push({
+                  url,
+                  tag: tv.before_photos.length > 1 ? `Before Work (${idx + 1})` : "Before Work",
+                  tone: "bg-amber-500/10 text-amber-700 border-amber-500/20 print:bg-amber-50 print:text-amber-800 print:border-amber-300",
+                })
+              );
+              tv.after_photos.forEach((url, idx) =>
+                visitPhotos.push({
+                  url,
+                  tag: tv.after_photos.length > 1 ? `After Work (${idx + 1})` : "After Work",
+                  tone: "bg-emerald-500/10 text-emerald-700 border-emerald-500/20 print:bg-emerald-50 print:text-emerald-800 print:border-emerald-300",
+                })
+              );
+
+              return (
+                <div
+                  key={`tech-visit-${tv.id}`}
+                  className="border rounded-xl p-3.5 space-y-3 bg-card/40 print:bg-white print:border-gray-300"
+                >
+                  <div className="page-break-avoid flex flex-wrap items-center justify-between gap-2 border-b pb-2 text-xs">
+                    <div>
+                      <span className="font-semibold text-foreground print:text-black">{tv.site_name}</span>
+                      <span className="text-muted-foreground print:text-gray-600 ml-2">
+                        • {tv.visit_category}
+                      </span>
+                      {tv.inverter_label && (
+                        <span className="ml-2 text-[10px] font-mono text-muted-foreground print:text-gray-600">
+                          ({tv.inverter_label})
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2 text-[11px] text-muted-foreground print:text-gray-600">
+                      <span>{formatDate(tv.performed_at)}</span>
+                      <span className="font-medium text-emerald-700 print:text-emerald-800">
+                        • Completed
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5 text-xs">
+                    <div className="font-semibold text-foreground print:text-black">{tv.title}</div>
+                    {tv.work_done && (
+                      <p className="text-muted-foreground print:text-gray-700 whitespace-pre-wrap leading-relaxed">
+                        {tv.work_done}
+                      </p>
+                    )}
+                    <div className="flex flex-wrap gap-3 text-[11px] text-muted-foreground print:text-gray-700 pt-1">
+                      {tv.parts_replaced && (
+                        <span><strong className="text-foreground print:text-black">Parts Replaced:</strong> {tv.parts_replaced}</span>
+                      )}
+                      {tv.dc_voltage && (
+                        <span><strong className="text-foreground print:text-black">DC Voltage:</strong> {tv.dc_voltage}</span>
+                      )}
+                      {tv.ac_voltage && (
+                        <span><strong className="text-foreground print:text-black">AC Voltage:</strong> {tv.ac_voltage}</span>
+                      )}
+                      {tv.string_current && (
+                        <span><strong className="text-foreground print:text-black">String Current:</strong> {tv.string_current}</span>
+                      )}
+                    </div>
+                    {tv.follow_up && (
+                      <p className="text-[11px] text-muted-foreground print:text-gray-700">
+                        <strong className="text-foreground print:text-black">Recommendation:</strong> {tv.follow_up}
+                      </p>
+                    )}
+                  </div>
+
+                  {visitPhotos.length > 0 && (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 print:grid-cols-3 gap-3 pt-1">
+                      {visitPhotos.map((photo, idx) => (
+                        <div
+                          key={`${tv.id}-img-${idx}`}
+                          className="page-break-avoid border rounded-lg overflow-hidden bg-muted/20 print:bg-gray-50 print:border-gray-300 flex flex-col"
+                        >
+                          <div className="aspect-[4/3] w-full bg-black/5 overflow-hidden">
+                            <img
+                              src={photo.url}
+                              alt={`${tv.site_name} - ${photo.tag}`}
+                              loading="eager"
+                              className="w-full h-full object-cover"
+                            />
+                          </div>
+                          <div className="px-2 py-1.5 border-t bg-card print:bg-white flex items-center justify-between">
+                            <span className={cn("text-[10px] font-semibold px-1.5 py-0.5 rounded border", photo.tone)}>
+                              {photo.tag}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+        )}
 
         {/* Service Requests & Incident Verification Section (Hidden for cleaning-only reports with no incidents) */}
         {(!isCleaningOnlyReport || incidents.length > 0) && (

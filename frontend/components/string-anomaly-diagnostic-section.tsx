@@ -86,6 +86,8 @@ export function StringAnomalyDiagnosticSection({
   const [daylightFilter, setDaylightFilter] = useState<boolean>(true);
   const [chartTimeWindow, setChartTimeWindow] = useState<"focused" | "3d" | "all">("focused");
   const [chartMounted, setChartMounted] = useState<boolean>(false);
+  const [fetchedHistoryMap, setFetchedHistoryMap] = useState<Record<string, any[]>>({});
+  const [loadingHistory, setLoadingHistory] = useState<boolean>(false);
 
   useEffect(() => {
     if (selectedAnomalyForChart) {
@@ -96,6 +98,41 @@ export function StringAnomalyDiagnosticSection({
       setChartMounted(false);
     }
   }, [selectedAnomalyForChart]);
+
+  // Fetch true inverter-scoped string telemetry from Supabase whenever the modal opens or time window changes
+  useEffect(() => {
+    if (!selectedAnomalyForChart?.inverter_id) return;
+    const cacheKey = `${selectedAnomalyForChart.inverter_id}:${chartTimeWindow}`;
+    if (fetchedHistoryMap[cacheKey]) return;
+
+    let cancelled = false;
+    setLoadingHistory(true);
+    const params = new URLSearchParams({
+      inverter_id: selectedAnomalyForChart.inverter_id,
+      window: chartTimeWindow,
+    });
+    if (selectedAnomalyForChart.last_detected_at) {
+      params.set("anchor", selectedAnomalyForChart.last_detected_at);
+    }
+
+    fetch(`/api/diagnostics/string-history?${params.toString()}`, { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json) => {
+        if (!cancelled && json && Array.isArray(json.rows)) {
+          setFetchedHistoryMap((prev) => ({ ...prev, [cacheKey]: json.rows }));
+        }
+      })
+      .catch((err) => {
+        console.error("Failed to load inverter string history:", err);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingHistory(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedAnomalyForChart, chartTimeWindow, fetchedHistoryMap]);
 
   function handleOpenGraph(anom: StringAnomaly) {
     setSelectedAnomalyForChart(anom);
@@ -134,10 +171,34 @@ export function StringAnomalyDiagnosticSection({
     );
   }, [selectedAnomalyForChart, strings]);
 
+  // Active telemetry pool for the modal chart (prefer dedicated inverter history fetched for selected window)
+  const activeModalTelemetry = useMemo(() => {
+    if (!selectedAnomalyForChart) return [];
+    const cacheKey = `${selectedAnomalyForChart.inverter_id}:${chartTimeWindow}`;
+    const fetched = fetchedHistoryMap[cacheKey];
+    if (fetched && fetched.length > 0) {
+      return fetched;
+    }
+    return telemetry;
+  }, [selectedAnomalyForChart, chartTimeWindow, fetchedHistoryMap, telemetry]);
+
+  // Index sibling points by timestamp for O(1) lookup (strictly within same inverter)
+  const siblingByTimestamp = useMemo(() => {
+    const map = new Map<string, any[]>();
+    for (const t of activeModalTelemetry) {
+      if (siblingStringIds.has(t.string_id)) {
+        const list = map.get(t.timestamp) || [];
+        list.push(t);
+        map.set(t.timestamp, list);
+      }
+    }
+    return map;
+  }, [activeModalTelemetry, siblingStringIds]);
+
   // Generate timeseries data from actual recorded string telemetry points
   const stringHistoryPoints = useMemo(() => {
     if (!selectedAnomalyForChart) return [];
-    const allPts = telemetry
+    const allPts = activeModalTelemetry
       .filter((t) => t.string_id === selectedAnomalyForChart.string_id)
       .sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
 
@@ -145,89 +206,107 @@ export function StringAnomalyDiagnosticSection({
       return allPts;
     }
 
-    const firstMs = new Date(selectedAnomalyForChart.first_detected_at).getTime();
-    const lastMs = new Date(selectedAnomalyForChart.last_detected_at).getTime();
+    const latestPtMs = new Date(allPts[allPts.length - 1].timestamp).getTime();
+    const lastDetectedMs = new Date(selectedAnomalyForChart.last_detected_at).getTime();
+    const anchorEnd = !isNaN(lastDetectedMs)
+      ? Math.min(latestPtMs, lastDetectedMs + 2 * 3600_000)
+      : latestPtMs;
 
-    // In "focused" mode: Show 18h before first detection to 18h after last detection (centered diurnal curve)
-    // In "3d" mode: Show 48h before to 48h after (3-day cycle)
-    const padHours = chartTimeWindow === "focused" ? 18 : 48;
-    const padMs = padHours * 3600 * 1000;
-    const windowStart = firstMs - padMs;
-    const windowEnd = lastMs + padMs;
+    const spanHours = chartTimeWindow === "focused" ? 24 : 72;
+    const windowStart = anchorEnd - spanHours * 3600_000;
+    const windowEnd = chartTimeWindow === "3d" ? Math.max(latestPtMs, anchorEnd) : anchorEnd;
 
     const filtered = allPts.filter((pt) => {
       const ptMs = new Date(pt.timestamp).getTime();
       return ptMs >= windowStart && ptMs <= windowEnd;
     });
 
-    // Fallback to all points if filtered window has fewer than 2 points
     return filtered.length >= 2 ? filtered : allPts;
-  }, [selectedAnomalyForChart, telemetry, chartTimeWindow]);
+  }, [selectedAnomalyForChart, activeModalTelemetry, chartTimeWindow]);
 
-  const rawChartData = stringHistoryPoints.map((pt) => {
-    const ts = pt.timestamp;
-    const dateObj = new Date(ts);
-    const timeStr = dateObj.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
-    const dateStr = dateObj.toLocaleDateString([], { month: "short", day: "numeric" });
-    const fullLabel = `${dateStr} ${timeStr}`;
+  const rawChartData = useMemo(() => {
+    return stringHistoryPoints.map((pt) => {
+      const ts = pt.timestamp;
+      const dateObj = new Date(ts);
+      const timeStr = dateObj.toLocaleTimeString("en-IN", {
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false,
+        timeZone: "Asia/Kolkata",
+      });
+      const dateStr = dateObj.toLocaleDateString("en-IN", {
+        month: "short",
+        day: "numeric",
+        timeZone: "Asia/Kolkata",
+      });
+      const fullLabel = `${dateStr} ${timeStr}`;
 
-    // Compute sibling strings median at this exact timestamp (strictly within same inverter)
-    const siblingPoints = telemetry.filter(
-      (t) => siblingStringIds.has(t.string_id) && t.timestamp === ts && (t.voltage_v || 0) > 50
+      // IST fractional hour (0..24) for reliable daylight filtering
+      const istTotalMins = (dateObj.getUTCHours() * 60 + dateObj.getUTCMinutes() + 330) % 1440;
+      const istHour = istTotalMins / 60;
+      const isDaylightHour = istHour >= 6.0 && istHour <= 19.0;
+
+      // Compute sibling strings median at this exact timestamp (strictly within same inverter)
+      const siblingPoints = (siblingByTimestamp.get(ts) || []).filter((t) => (t.voltage_v || 0) > 50);
+      const validCurrents = siblingPoints.map((t) => Number(t.current_a || 0)).filter((c) => c > 0.2);
+      const validVoltages = siblingPoints.map((t) => Number(t.voltage_v || 0)).filter((v) => v > 50);
+
+      const actualCurr = Number(pt.current_a || 0);
+      const actualVolt = Number(pt.voltage_v || 0);
+
+      // Daylight operation detection: true when within daylight window AND peers or string is active
+      const hasElectricalActivity = validVoltages.length > 0 || actualVolt > 50 || actualCurr > 0.2;
+      const isOperating = isDaylightHour && hasElectricalActivity;
+
+      const peerCurr = validCurrents.length > 0
+        ? calculateMedian(validCurrents)
+        : (isOperating ? (selectedAnomalyForChart?.benchmark_current_a ?? 0) : 0);
+      const peerVolt = validVoltages.length > 0
+        ? calculateMedian(validVoltages)
+        : (isOperating ? (selectedAnomalyForChart?.benchmark_voltage_v ?? 0) : 0);
+
+      // Historical baseline calculation scaled with peer median diurnal curve
+      const hasHistCurrent = (selectedAnomalyForChart?.historical_current_a ?? 0) > 0;
+      const hasHistVoltage = (selectedAnomalyForChart?.historical_voltage_v ?? 0) > 0;
+      const currRatio = (hasHistCurrent && (selectedAnomalyForChart?.benchmark_current_a ?? 0) > 0)
+        ? (selectedAnomalyForChart!.historical_current_a / selectedAnomalyForChart!.benchmark_current_a)
+        : 1.0;
+      const voltRatio = (hasHistVoltage && (selectedAnomalyForChart?.benchmark_voltage_v ?? 0) > 0)
+        ? (selectedAnomalyForChart!.historical_voltage_v / selectedAnomalyForChart!.benchmark_voltage_v)
+        : 1.0;
+
+      const historicalCurrVal = hasHistCurrent
+        ? (peerCurr > 0 ? Number((peerCurr * currRatio).toFixed(2)) : 0)
+        : undefined;
+
+      const historicalVoltVal = hasHistVoltage
+        ? (peerVolt > 0 ? Number((peerVolt * voltRatio).toFixed(1)) : 0)
+        : undefined;
+
+      return {
+        timestamp: ts,
+        time: fullLabel,
+        timeOnly: timeStr,
+        isOperating,
+        isDaylightHour,
+        actualCurrent: Number(actualCurr.toFixed(2)),
+        peerMedianCurrent: Number(peerCurr.toFixed(2)),
+        historicalCurrent: historicalCurrVal,
+        actualVoltage: Number(actualVolt.toFixed(1)),
+        peerMedianVoltage: Number(peerVolt.toFixed(1)),
+        historicalVoltage: historicalVoltVal,
+      };
+    });
+  }, [stringHistoryPoints, siblingByTimestamp, selectedAnomalyForChart]);
+
+  // Filter nighttime 0V/0A readings when daylightFilter is active; show full 24h cycle when disabled
+  const chartData = useMemo(() => {
+    if (!daylightFilter) return rawChartData;
+    const filtered = rawChartData.filter(
+      (d) => d.isDaylightHour && (d.actualVoltage > 30 || d.peerMedianVoltage > 30 || d.actualCurrent > 0.1 || d.peerMedianCurrent > 0.1)
     );
-    const validCurrents = siblingPoints.map((t) => Number(t.current_a || 0)).filter((c) => c > 0.2);
-    const validVoltages = siblingPoints.map((t) => Number(t.voltage_v || 0)).filter((v) => v > 50);
-
-    const actualCurr = Number(pt.current_a || 0);
-    const actualVolt = Number(pt.voltage_v || 0);
-
-    // Daylight operation detection: true when peers or string is active
-    const isOperating = validVoltages.length > 0 || actualVolt > 50 || actualCurr > 0.2;
-
-    const peerCurr = validCurrents.length > 0
-      ? calculateMedian(validCurrents)
-      : (isOperating ? (selectedAnomalyForChart?.benchmark_current_a ?? 0) : 0);
-    const peerVolt = validVoltages.length > 0
-      ? calculateMedian(validVoltages)
-      : (isOperating ? (selectedAnomalyForChart?.benchmark_voltage_v ?? 0) : 0);
-
-    // Historical baseline calculation:
-    // Scale dynamically with peer median so it reflects diurnal generation irradiance curve rather than a flat line
-    const hasHistCurrent = (selectedAnomalyForChart?.historical_current_a ?? 0) > 0;
-    const hasHistVoltage = (selectedAnomalyForChart?.historical_voltage_v ?? 0) > 0;
-    const currRatio = (hasHistCurrent && (selectedAnomalyForChart?.benchmark_current_a ?? 0) > 0)
-      ? (selectedAnomalyForChart!.historical_current_a / selectedAnomalyForChart!.benchmark_current_a)
-      : 1.0;
-    const voltRatio = (hasHistVoltage && (selectedAnomalyForChart?.benchmark_voltage_v ?? 0) > 0)
-      ? (selectedAnomalyForChart!.historical_voltage_v / selectedAnomalyForChart!.benchmark_voltage_v)
-      : 1.0;
-
-    const historicalCurrVal = hasHistCurrent
-      ? (peerCurr > 0 ? Number((peerCurr * currRatio).toFixed(2)) : 0)
-      : undefined;
-
-    const historicalVoltVal = hasHistVoltage
-      ? (peerVolt > 0 ? Number((peerVolt * voltRatio).toFixed(1)) : 0)
-      : undefined;
-
-    return {
-      timestamp: ts,
-      time: fullLabel,
-      timeOnly: timeStr,
-      isOperating,
-      actualCurrent: Number(actualCurr.toFixed(2)),
-      peerMedianCurrent: Number(peerCurr.toFixed(2)),
-      historicalCurrent: historicalCurrVal,
-      actualVoltage: Number(actualVolt.toFixed(1)),
-      peerMedianVoltage: Number(peerVolt.toFixed(1)),
-      historicalVoltage: historicalVoltVal,
-    };
-  });
-
-  // Filter night time noise when daylightFilter is active
-  const chartData = daylightFilter
-    ? rawChartData.filter((d) => d.isOperating && (d.actualVoltage > 30 || d.peerMedianVoltage > 30))
-    : rawChartData;
+    return filtered.length > 0 ? filtered : rawChartData.filter((d) => d.isDaylightHour);
+  }, [daylightFilter, rawChartData]);
 
   const currentValues = chartData.flatMap((d) => [d.actualCurrent, d.peerMedianCurrent]).filter((v) => typeof v === "number" && !isNaN(v) && v > 0);
   const maxCurrent = currentValues.length > 0 ? Math.max(...currentValues) : 10;
@@ -554,6 +633,7 @@ export function StringAnomalyDiagnosticSection({
                     {/* Time Window Focus Toggle */}
                     <div className="flex items-center bg-muted p-0.5 rounded border text-[11px]">
                       <button
+                        type="button"
                         onClick={() => setChartTimeWindow("focused")}
                         className={`px-2 py-0.5 font-medium rounded transition-colors ${chartTimeWindow === "focused" ? "bg-background text-foreground shadow-sm font-semibold" : "text-muted-foreground hover:text-foreground"}`}
                         title="Focused 24-hour diurnal window centered on the anomaly incident"
@@ -561,6 +641,7 @@ export function StringAnomalyDiagnosticSection({
                         Focused (24h)
                       </button>
                       <button
+                        type="button"
                         onClick={() => setChartTimeWindow("3d")}
                         className={`px-2 py-0.5 font-medium rounded transition-colors ${chartTimeWindow === "3d" ? "bg-background text-foreground shadow-sm font-semibold" : "text-muted-foreground hover:text-foreground"}`}
                         title="3-day window surrounding the anomaly incident"
@@ -568,9 +649,10 @@ export function StringAnomalyDiagnosticSection({
                         3 Days
                       </button>
                       <button
+                        type="button"
                         onClick={() => setChartTimeWindow("all")}
                         className={`px-2 py-0.5 font-medium rounded transition-colors ${chartTimeWindow === "all" ? "bg-background text-foreground shadow-sm font-semibold" : "text-muted-foreground hover:text-foreground"}`}
-                        title="Show all recorded telemetry history"
+                        title="Show all recorded telemetry history (up to 30 days)"
                       >
                         All History
                       </button>
@@ -579,16 +661,18 @@ export function StringAnomalyDiagnosticSection({
                     {/* Daylight filter toggle */}
                     <div className="flex items-center bg-muted p-0.5 rounded border text-[11px]">
                       <button
+                        type="button"
                         onClick={() => setDaylightFilter(true)}
                         className={`px-2 py-0.5 font-medium rounded transition-colors ${daylightFilter ? "bg-background text-foreground shadow-sm font-semibold" : "text-muted-foreground hover:text-foreground"}`}
-                        title="Show daylight operating hours only (excludes night 0V/0A drops)"
+                        title="Show daylight operating hours only (06:00–19:00 IST, excludes night 0V/0A drops)"
                       >
                         Daylight Hours
                       </button>
                       <button
+                        type="button"
                         onClick={() => setDaylightFilter(false)}
                         className={`px-2 py-0.5 font-medium rounded transition-colors ${!daylightFilter ? "bg-background text-foreground shadow-sm font-semibold" : "text-muted-foreground hover:text-foreground"}`}
-                        title="Show full 24h day/night cycle"
+                        title="Show full 24h day/night cycle including overnight readings"
                       >
                         24h All
                       </button>
@@ -597,12 +681,14 @@ export function StringAnomalyDiagnosticSection({
                     {/* Metric Mode Toggle */}
                     <div className="flex items-center bg-muted p-0.5 rounded border text-[11px]">
                       <button
+                        type="button"
                         onClick={() => setChartMetricMode("current")}
                         className={`px-2 py-0.5 font-medium rounded transition-colors ${chartMetricMode === "current" ? "bg-background text-foreground shadow-sm font-semibold" : "text-muted-foreground hover:text-foreground"}`}
                       >
                         Current (A)
                       </button>
                       <button
+                        type="button"
                         onClick={() => setChartMetricMode("voltage")}
                         className={`px-2 py-0.5 font-medium rounded transition-colors ${chartMetricMode === "voltage" ? "bg-background text-foreground shadow-sm font-semibold" : "text-muted-foreground hover:text-foreground"}`}
                       >
@@ -674,21 +760,34 @@ export function StringAnomalyDiagnosticSection({
               </div>
 
               {/* Active Incident Window Context Banner */}
-              <div className="flex items-center justify-between px-3 py-1.5 bg-rose-500/10 border border-rose-500/20 rounded-md text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 bg-rose-500/10 border border-rose-500/20 rounded-md text-xs">
                 <div className="flex items-center gap-2">
                   <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse shrink-0" />
                   <span className="font-semibold text-rose-600 dark:text-rose-400">
                     Anomaly Window: {formatDateTime(selectedAnomalyForChart.first_detected_at)} → {formatDateTime(selectedAnomalyForChart.last_detected_at)}
                   </span>
                 </div>
-                <div className="text-muted-foreground font-mono">
-                  Persistence: <strong className="text-foreground">{formatPersistence(selectedAnomalyForChart.duration_mins)}</strong>
+                <div className="flex items-center gap-3 text-muted-foreground font-mono text-[11px]">
+                  {loadingHistory ? (
+                    <span className="animate-pulse text-primary">Loading {chartTimeWindow === "all" ? "30d history" : chartTimeWindow === "3d" ? "3-day" : "24h"} telemetry...</span>
+                  ) : chartData.length > 0 ? (
+                    <span>
+                      Showing <strong className="text-foreground">{chartData.length}</strong> pts ({chartData[0].time} → {chartData[chartData.length - 1].time}) · {daylightFilter ? "Daylight (06:00–19:00)" : "Full 24h"}
+                    </span>
+                  ) : null}
+                  <span>
+                    Persistence: <strong className="text-foreground">{formatPersistence(selectedAnomalyForChart.duration_mins)}</strong>
+                  </span>
                 </div>
               </div>
 
               {/* Chart Overlay */}
               <div className="w-full pt-1 h-[320px] min-h-[320px]">
-                {chartData.length === 0 || (chartMetricMode === "current" ? currentValues.length === 0 : voltageValues.length === 0) ? (
+                {loadingHistory && chartData.length === 0 ? (
+                  <div className="h-[320px] flex items-center justify-center text-xs text-muted-foreground animate-pulse">
+                    Fetching recorded inverter telemetry...
+                  </div>
+                ) : chartData.length === 0 || (chartMetricMode === "current" ? currentValues.length === 0 : voltageValues.length === 0) ? (
                   <div className="flex flex-col items-center justify-center h-full text-center p-6 bg-muted/20 border border-dashed rounded-lg">
                     <Info className="h-8 w-8 text-muted-foreground mb-2" />
                     <p className="text-sm font-semibold text-foreground">No Timeseries Telemetry Available</p>
