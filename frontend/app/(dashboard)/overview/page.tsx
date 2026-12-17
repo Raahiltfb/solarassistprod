@@ -339,9 +339,7 @@ export default async function FleetOverviewPage() {
                     <div className="text-2xl font-bold font-mono text-emerald-600 dark:text-emerald-400">
                       25.0 <span className="text-xs font-sans font-normal text-muted-foreground">MW Target</span>
                     </div>
-                    <p className="text-xs text-muted-foreground">
-                      Roofsol &amp; SolarSquare EPC fleets in capture
-                    </p>
+
                   </div>
                   <div className="h-10 w-10 rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
                     <TrendingUp className="h-5 w-5" />
