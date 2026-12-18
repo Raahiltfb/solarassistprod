@@ -130,12 +130,39 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    // Resolve immutable team_id snapshot for historical auditability
+    let resolvedTeamId: string | null = null;
+    const { data: matchingVisitForTeam } = await service
+      .from("cleaning_visits")
+      .select("assigned_team_id")
+      .in("site_id", authorizedSiteIds)
+      .lte("scheduled_date", todayDate)
+      .not("assigned_team_id", "is", null)
+      .order("scheduled_date", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (matchingVisitForTeam?.assigned_team_id) {
+      resolvedTeamId = matchingVisitForTeam.assigned_team_id;
+    } else {
+      const { data: memberTeam } = await service
+        .from("technician_team_members")
+        .select("team_id")
+        .eq("technician_id", user.id)
+        .limit(1)
+        .maybeSingle();
+      if (memberTeam?.team_id) {
+        resolvedTeamId = memberTeam.team_id;
+      }
+    }
+
     const logRows = targetSites.map((site) => {
       const cycleDays = site.cleaning_cycle_days || 15;
       const nextDue = new Date(Date.now() + cycleDays * 86400_000).toISOString().slice(0, 10);
       return {
         site_id: site.id,
         work_order_id: workOrderId || null,
+        team_id: resolvedTeamId,
         performed_by: user.id,
         performed_at: completedAtIso,
         next_due_on: isNotDone ? null : nextDue,
