@@ -593,7 +593,7 @@ export function DiagnosticsClientWrapper({
   }, [siteIssuesMap]);
 
   return (
-    <div className="space-y-6" data-testid="diagnostics-client-wrapper">
+    <div className="space-y-5 sm:space-y-6 min-w-0 max-w-full overflow-x-clip" data-testid="diagnostics-client-wrapper">
       {/* Top Header */}
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b pb-4">
         <div>
@@ -611,24 +611,24 @@ export function DiagnosticsClientWrapper({
       </div>
 
       {/* Prominent Primary Workspace Navigation Tabs */}
-      <div className="flex items-center gap-2 border-b border-border">
+      <div className="flex items-center gap-1 sm:gap-2 border-b border-border overflow-x-auto no-scrollbar">
         <button
           type="button"
           onClick={() => handleSwitchPrimaryTab("fleet")}
-          className={`flex items-center gap-2.5 px-5 py-3 text-sm font-semibold border-b-2 transition-all -mb-[1px] cursor-pointer ${
+          className={`flex items-center gap-2 px-3 sm:px-5 py-2.5 sm:py-3 text-xs sm:text-sm font-semibold border-b-2 transition-all -mb-[1px] cursor-pointer whitespace-nowrap shrink-0 ${
             primaryTab === "fleet"
               ? "border-primary text-primary bg-primary/5"
               : "border-transparent text-muted-foreground hover:text-foreground hover:border-border"
           }`}
         >
-          <Layers className="h-4 w-4" />
-          <span>Fleet String Health Overview</span>
+          <Layers className="h-4 w-4 shrink-0" />
+          <span>Fleet Overview</span>
           {sitesWithIssuesCount > 0 ? (
-            <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-600 dark:text-rose-400">
+            <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-600 dark:text-rose-400">
               {sitesWithIssuesCount} flagged
             </span>
           ) : (
-            <span className="text-xs font-medium px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+            <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
               All {sites.length} Healthy
             </span>
           )}
@@ -637,13 +637,13 @@ export function DiagnosticsClientWrapper({
         <button
           type="button"
           onClick={() => handleSwitchPrimaryTab("site")}
-          className={`flex items-center gap-2.5 px-5 py-3 text-sm font-semibold border-b-2 transition-all -mb-[1px] cursor-pointer ${
+          className={`flex items-center gap-2 px-3 sm:px-5 py-2.5 sm:py-3 text-xs sm:text-sm font-semibold border-b-2 transition-all -mb-[1px] cursor-pointer whitespace-nowrap shrink-0 ${
             primaryTab === "site"
               ? "border-primary text-primary bg-primary/5"
               : "border-transparent text-muted-foreground hover:text-foreground hover:border-border"
           }`}
         >
-          <Activity className="h-4 w-4" />
+          <Activity className="h-4 w-4 shrink-0" />
           <span>Site Deep Diagnostics</span>
         </button>
       </div>
@@ -852,27 +852,27 @@ export function DiagnosticsClientWrapper({
           <SiteHealthOverviewHeader summary={healthSummary} />
 
           {/* Main 5 Diagnostic Tabs for Active Site */}
-          <Tabs id="active-string-diagnostics" value={activeTab} onValueChange={setActiveTab} className="w-full">
-            <TabsList className="flex flex-wrap h-auto w-full justify-start gap-1 p-1 bg-muted rounded-lg border">
-              <TabsTrigger value="anomalies" className="text-xs gap-1.5 py-2 px-3">
+          <Tabs id="active-string-diagnostics" value={activeTab} onValueChange={setActiveTab} className="w-full min-w-0">
+            <TabsList className="flex flex-nowrap sm:flex-wrap overflow-x-auto h-auto w-full justify-start gap-1 p-1 bg-muted rounded-lg border">
+              <TabsTrigger value="anomalies" className="text-xs gap-1.5 py-2 px-3 shrink-0 whitespace-nowrap">
                 <AlertTriangle className="h-3.5 w-3.5" />
                 <span>Active String Diagnostics ({anomalies.length})</span>
               </TabsTrigger>
-              <TabsTrigger value="multi-string" className="text-xs gap-1.5 py-2 px-3">
+              <TabsTrigger value="multi-string" className="text-xs gap-1.5 py-2 px-3 shrink-0 whitespace-nowrap">
                 <Layers className="h-3.5 w-3.5" />
-                <span>Multi-String Overlay Analytics</span>
+                <span>Multi-String Overlay</span>
               </TabsTrigger>
-              <TabsTrigger value="multi-inverter" className="text-xs gap-1.5 py-2 px-3">
+              <TabsTrigger value="multi-inverter" className="text-xs gap-1.5 py-2 px-3 shrink-0 whitespace-nowrap">
                 <Cpu className="h-3.5 w-3.5" />
-                <span>Multi-Inverter Comparison ({siteInverters.length})</span>
+                <span>Multi-Inverter ({siteInverters.length})</span>
               </TabsTrigger>
-              <TabsTrigger value="meter-loss" className="text-xs gap-1.5 py-2 px-3">
+              <TabsTrigger value="meter-loss" className="text-xs gap-1.5 py-2 px-3 shrink-0 whitespace-nowrap">
                 <Zap className="h-3.5 w-3.5" />
-                <span>Utility Meter Energy Balance</span>
+                <span>Utility Meter Balance</span>
               </TabsTrigger>
-              <TabsTrigger value="historical" className="text-xs gap-1.5 py-2 px-3">
+              <TabsTrigger value="historical" className="text-xs gap-1.5 py-2 px-3 shrink-0 whitespace-nowrap">
                 <History className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-                <span>Historical & Resolved Issues ({resolvedRecords.length})</span>
+                <span>Historical ({resolvedRecords.length})</span>
               </TabsTrigger>
             </TabsList>
 

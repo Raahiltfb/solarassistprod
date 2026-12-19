@@ -313,12 +313,12 @@ export function StringAnalyticsSection({
   const activeMarker = anomalyMarkers.find((m) => m.id === hoveredMarker) || null;
 
   return (
-    <div className="space-y-4" data-testid="string-diagnostics-section">
-      <div className="flex flex-wrap items-center gap-4 justify-between bg-accent/30 p-4 rounded-xl border border-border/40">
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="w-[180px]">
+    <div className="space-y-4 min-w-0" data-testid="string-diagnostics-section">
+      <div className="flex flex-col gap-3 bg-accent/30 p-3 sm:p-4 rounded-xl border border-border/40">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div className="w-full sm:w-[240px]">
             <Select value={selectedInvId} onValueChange={setSelectedInvId}>
-              <SelectTrigger className="h-8"><SelectValue placeholder="Select inverter" /></SelectTrigger>
+              <SelectTrigger className="h-8 text-xs"><SelectValue placeholder="Select inverter" /></SelectTrigger>
               <SelectContent>
                 {inverters.map((inv) => (
                   <SelectItem key={inv.id} value={inv.id}>
@@ -329,94 +329,116 @@ export function StringAnalyticsSection({
             </Select>
           </div>
 
-          {strings.length > 0 && (
-            <div className="flex flex-wrap gap-1.5 items-center bg-card/65 px-3 py-1.5 rounded-lg border border-border/50">
-              <span className="text-xs text-muted-foreground mr-1 font-medium">Strings:</span>
-              <button 
-                type="button" 
-                onClick={selectAllStrings} 
-                className="h-6 text-[10px] px-1.5 rounded bg-transparent hover:bg-muted font-medium text-muted-foreground hover:text-foreground transition-all"
-              >
-                All
-              </button>
-              <button 
-                type="button" 
-                onClick={clearStringSelection} 
-                className="h-6 text-[10px] px-1.5 rounded bg-transparent hover:bg-muted font-medium text-muted-foreground hover:text-foreground transition-all"
-              >
-                Clear
-              </button>
-              {invAnomalies.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2">
+            {targetStringIndex !== undefined && (
+              <Badge variant="outline" className="text-[11px] bg-primary/10 text-primary border-primary/30">
+                Focus: String #{targetStringIndex} ({metric === "voltage_v" ? "Voltage" : "Current"})
+              </Badge>
+            )}
+            <MiniCalendarPicker
+              startDate={startDate}
+              endDate={endDate}
+              onChange={(start, end) => {
+                setStartDate(start);
+                setEndDate(end);
+              }}
+            />
+          </div>
+        </div>
+
+        {strings.length > 0 && (
+          <div className="bg-card/65 p-2.5 sm:px-3 sm:py-2 rounded-lg border border-border/50 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="text-xs text-muted-foreground font-medium">
+                  Strings ({selectedStrIds.length}/{strings.length}):
+                </span>
                 <button
                   type="button"
-                  onClick={focusIssueStrings}
-                  className="h-6 text-[10px] px-2 rounded bg-amber-500/15 hover:bg-amber-500/25 text-amber-700 dark:text-amber-300 font-semibold border border-amber-500/30 transition-all flex items-center gap-1"
+                  onClick={selectAllStrings}
+                  className="h-6 text-[10px] px-2 rounded border bg-background hover:bg-muted font-medium text-muted-foreground hover:text-foreground transition-all"
                 >
-                  <AlertTriangle className="h-3 w-3" />
-                  <span>Issues ({invAnomalies.length})</span>
+                  All
                 </button>
-              )}
-              <div className="flex flex-wrap gap-1 ml-1">
-                {strings.map((str) => {
-                  const isSelected = selectedStrIds.includes(str.id);
-                  const anomaly = stringAnomalyMap.get(Number(str.string_index));
-                  const hasIssue = !!anomaly;
-                  const isTarget = targetStringIndex !== undefined && Number(str.string_index) === targetStringIndex;
-
-                  return (
-                    <button
-                      key={str.id}
-                      type="button"
-                      title={
-                        hasIssue
-                          ? `⚠️ String #${str.string_index} ISSUE: ${anomaly.type.replace(/_/g, " ").toUpperCase()}${
-                              anomaly.deviation_pct > 0 ? ` (-${anomaly.deviation_pct.toFixed(0)}% drop)` : ""
-                            } | Action: ${anomaly.recommended_action}`
-                          : `String #${str.string_index} (Optimal)`
-                      }
-                      onClick={() => toggleStringSelection(str.id)}
-                      className={`text-xs h-6 px-2 rounded font-semibold transition-all duration-150 active:scale-95 flex items-center gap-1 ${
-                        isTarget ? "ring-2 ring-primary ring-offset-2 ring-offset-background font-bold shadow-md " : ""
-                      }${
-                        hasIssue
-                          ? isSelected
-                            ? "bg-amber-600 text-white shadow-sm ring-2 ring-amber-400 dark:bg-amber-700"
-                            : "border-2 border-amber-500/80 text-amber-700 dark:text-amber-400 bg-amber-500/15 hover:bg-amber-500/25"
-                          : isSelected 
-                          ? "bg-primary text-primary-foreground shadow-sm" 
-                          : "bg-background text-muted-foreground border border-border/60 hover:text-foreground hover:bg-accent/40"
-                      }`}
-                    >
-                      {hasIssue && <AlertTriangle className="h-2.5 w-2.5 shrink-0" />}
-                      <span>#{str.string_index}</span>
-                      {hasIssue && (
-                        <span className="text-[9px] uppercase tracking-wider font-bold opacity-90">
-                          {anomaly.type === "string_disconnected" ? "OFF" : "ERR"}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
+                <button
+                  type="button"
+                  onClick={clearStringSelection}
+                  className="h-6 text-[10px] px-2 rounded border bg-background hover:bg-muted font-medium text-muted-foreground hover:text-foreground transition-all"
+                >
+                  Clear
+                </button>
+                {invAnomalies.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={focusIssueStrings}
+                    className="h-6 text-[10px] px-2 rounded bg-amber-500/15 hover:bg-amber-500/25 text-amber-700 dark:text-amber-300 font-semibold border border-amber-500/30 transition-all flex items-center gap-1"
+                  >
+                    <AlertTriangle className="h-3 w-3" />
+                    <span>Issues ({invAnomalies.length})</span>
+                  </button>
+                )}
               </div>
+              {selectedStringsInfo.length > 6 && (
+                <span className="text-[10px] text-muted-foreground">
+                  Tap chips below to toggle lines
+                </span>
+              )}
             </div>
-          )}
-        </div>
 
-        <div className="flex items-center gap-2">
-          {targetStringIndex !== undefined && (
-            <Badge variant="outline" className="text-[11px] bg-primary/10 text-primary border-primary/30">
-              Focus: String #{targetStringIndex} ({metric === "voltage_v" ? "Voltage" : "Current"})
-            </Badge>
-          )}
-          <MiniCalendarPicker
-            startDate={startDate}
-            endDate={endDate}
-            onChange={(start, end) => {
-              setStartDate(start);
-              setEndDate(end);
-            }}
-          />
-        </div>
+            {/* Scrollable chip container so 12-24+ strings never push the graph off-screen on mobile */}
+            <div className="flex flex-wrap gap-1.5 max-h-[112px] sm:max-h-[150px] overflow-y-auto overscroll-contain pr-1">
+              {strings.map((str, idx) => {
+                const isSelected = selectedStrIds.includes(str.id);
+                const anomaly = stringAnomalyMap.get(Number(str.string_index));
+                const hasIssue = !!anomaly;
+                const isTarget = targetStringIndex !== undefined && Number(str.string_index) === targetStringIndex;
+                const lineColor = hasIssue
+                  ? anomaly.severity === "critical" || anomaly.type === "string_disconnected"
+                    ? "#ef4444"
+                    : "#f59e0b"
+                  : STRING_COLORS[Math.max(0, Number(str.string_index) - 1) % STRING_COLORS.length];
+
+                return (
+                  <button
+                    key={str.id}
+                    type="button"
+                    title={
+                      hasIssue
+                        ? `String #${str.string_index} ISSUE: ${anomaly.type.replace(/_/g, " ").toUpperCase()}${
+                            anomaly.deviation_pct > 0 ? ` (-${anomaly.deviation_pct.toFixed(0)}% drop)` : ""
+                          } | Action: ${anomaly.recommended_action}`
+                        : `String #${str.string_index} (Optimal)`
+                    }
+                    onClick={() => toggleStringSelection(str.id)}
+                    className={`text-xs h-7 px-2 rounded font-semibold transition-all duration-150 active:scale-95 flex items-center gap-1.5 shrink-0 ${
+                      isTarget ? "ring-2 ring-primary ring-offset-1 ring-offset-background font-bold shadow-sm " : ""
+                    }${
+                      hasIssue
+                        ? isSelected
+                          ? "bg-amber-600 text-white shadow-sm ring-1 ring-amber-400 dark:bg-amber-700"
+                          : "border-2 border-amber-500/80 text-amber-700 dark:text-amber-400 bg-amber-500/15 hover:bg-amber-500/25"
+                        : isSelected
+                        ? "bg-primary text-primary-foreground shadow-sm"
+                        : "bg-background text-muted-foreground border border-border/60 hover:text-foreground hover:bg-accent/40"
+                    }`}
+                  >
+                    <span
+                      className="h-2 w-2 rounded-full shrink-0 border border-white/40"
+                      style={{ backgroundColor: lineColor }}
+                    />
+                    {hasIssue && <AlertTriangle className="h-2.5 w-2.5 shrink-0" />}
+                    <span>#{str.string_index}</span>
+                    {hasIssue && (
+                      <span className="text-[9px] uppercase tracking-wider font-bold opacity-90">
+                        {anomaly.type === "string_disconnected" ? "OFF" : "ERR"}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Flagged Issue Alert Banner */}
@@ -478,7 +500,7 @@ export function StringAnalyticsSection({
             ))}
           </div>
 
-          <div className="relative h-[320px] bg-card p-4 rounded-xl border border-border/30 shadow-sm overflow-hidden">
+          <div className="relative h-[280px] sm:h-[360px] bg-card p-2.5 sm:p-4 rounded-xl border border-border/30 shadow-sm overflow-x-clip touch-pan-y">
             {!hasValidData && (
               <div className="absolute inset-0 flex flex-col items-center justify-center text-center p-6 bg-card/95 backdrop-blur-[2px] rounded-xl z-20">
                 <AlertTriangle className="h-8 w-8 text-amber-500/80 mb-2" />
@@ -535,7 +557,15 @@ export function StringAnalyticsSection({
                 />
                 <YAxis tickLine={false} axisLine={false} className="text-[10px] fill-muted-foreground" />
                 <Tooltip
-                  contentStyle={{ background: "hsl(var(--card))", border: "1px solid hsl(var(--border))", borderRadius: 8, fontSize: 11 }}
+                  contentStyle={{
+                    background: "hsl(var(--card))",
+                    border: "1px solid hsl(var(--border))",
+                    borderRadius: 8,
+                    fontSize: 11,
+                    maxHeight: "200px",
+                    overflowY: "auto",
+                  }}
+                  wrapperStyle={{ zIndex: 30 }}
                   labelFormatter={(t) => {
                     try {
                       return format(parseISO(String(t)), "MMM d, yyyy HH:mm");
@@ -572,13 +602,15 @@ export function StringAnalyticsSection({
                     ];
                   }}
                 />
-                <Legend 
-                  verticalAlign="top" 
-                  height={36} 
-                  iconType="circle" 
-                  iconSize={8} 
-                  wrapperStyle={{ fontSize: 10, fontWeight: 500 }} 
-                />
+                {selectedStringsInfo.length <= 6 && (
+                  <Legend
+                    verticalAlign="top"
+                    height={32}
+                    iconType="circle"
+                    iconSize={8}
+                    wrapperStyle={{ fontSize: 10, fontWeight: 500 }}
+                  />
+                )}
                 {selectedStringsInfo.map((str, idx) => {
                   const anomaly = stringAnomalyMap.get(Number(str.string_index));
                   const isIssue = !!anomaly;
@@ -614,9 +646,9 @@ export function StringAnalyticsSection({
                       dataKey={`String #${str.string_index}`}
                       connectNulls={false}
                       stroke={
-                        isIssue 
+                        isIssue
                           ? (anomaly.severity === "critical" || anomaly.type === "string_disconnected" ? "#ef4444" : "#f59e0b")
-                          : STRING_COLORS[idx % STRING_COLORS.length]
+                          : STRING_COLORS[Math.max(0, Number(str.string_index) - 1) % STRING_COLORS.length]
                       } 
                       strokeWidth={isIssue ? 3.5 : 2}
                       strokeDasharray={isIssue && anomaly.type === "string_disconnected" ? "4 2" : undefined}

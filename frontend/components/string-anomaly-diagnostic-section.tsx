@@ -534,15 +534,156 @@ export function StringAnomalyDiagnosticSection({
         )}
       </div>
 
-      {/* Anomalies Table / Card List */}
+      {/* Anomalies Table (Desktop) + Card List (Mobile) */}
       <Card className="border shadow-sm overflow-hidden">
         <CardHeader className="pb-3 border-b bg-muted/30">
-          <CardTitle className="text-sm font-semibold flex items-center justify-between">
-            <span>Detected String Anomalies & Technical Evidence</span>
-            <span className="text-xs text-muted-foreground font-normal">{filteredAnomalies.length} items shown</span>
+          <CardTitle className="text-sm font-semibold flex items-center justify-between gap-2">
+            <span className="truncate">Detected String Anomalies &amp; Evidence</span>
+            <span className="text-xs text-muted-foreground font-normal shrink-0">{filteredAnomalies.length} items</span>
           </CardTitle>
         </CardHeader>
         <CardContent className="p-0">
+          {/* Mobile Card Layout */}
+          <div className="md:hidden divide-y divide-border/70">
+            {filteredAnomalies.map((anom) => (
+              <div key={anom.id} className="p-3.5 space-y-2.5 bg-card">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <Badge
+                        variant={
+                          anom.severity === "critical"
+                            ? "destructive"
+                            : anom.severity === "high"
+                            ? "warning"
+                            : "secondary"
+                        }
+                        className={`text-[10px] uppercase font-bold ${
+                          anom.severity === "info"
+                            ? "bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/30"
+                            : ""
+                        }`}
+                      >
+                        {anom.severity}
+                      </Badge>
+                      <span className="font-bold font-mono text-xs text-foreground">
+                        {anom.string_index > 0 ? `String #${anom.string_index}` : "All Strings"}
+                      </span>
+                      {anom.is_parallel_2p && (
+                        <Badge variant="outline" className="text-[9px] px-1.5 py-0 border-indigo-400/50 text-indigo-700 dark:text-indigo-300 bg-indigo-500/10">
+                          2P Parallel
+                        </Badge>
+                      )}
+                    </div>
+                    <div className="text-xs font-semibold text-foreground mt-1">
+                      {anom.type === "inverter_offline"
+                        ? "Inverter Offline"
+                        : ANOMALY_TYPE_LABELS[anom.type] || anom.type.replace(/_/g, " ")}
+                    </div>
+                    <div className="text-[11px] text-muted-foreground font-mono truncate">
+                      {anom.site_name} · {anom.inverter_name}
+                    </div>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <div
+                      className={`text-sm font-bold font-mono ${
+                        anom.type === "inverter_offline" || anom.deviation_pct < -15 || anom.voltage_deviation_pct < -10
+                          ? "text-destructive"
+                          : "text-amber-600"
+                      }`}
+                    >
+                      {anom.type === "inverter_offline"
+                        ? "OFFLINE"
+                        : anom.type === "voltage_droop"
+                        ? `${anom.voltage_deviation_pct}% V`
+                        : anom.deviation_pct < 0
+                        ? `${anom.deviation_pct.toFixed(0)}% I`
+                        : `-${Math.abs(anom.deviation_pct).toFixed(0)}% I`}
+                    </div>
+                    <div className="text-[10px] text-muted-foreground font-mono">
+                      {formatPersistence(anom.duration_mins)}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 bg-muted/40 rounded-lg p-2 text-[11px] font-mono">
+                  <div>
+                    <span className="text-[10px] font-sans text-muted-foreground block">Current (Actual / Peer)</span>
+                    <span className="font-bold text-foreground">
+                      {anom.type === "inverter_offline" ? "0 A" : `${anom.actual_current_a} A`}
+                    </span>
+                    <span className="text-muted-foreground">
+                      {" / "}
+                      {anom.type === "inverter_offline" ? "Offline" : `${anom.benchmark_current_a} A`}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] font-sans text-muted-foreground block">Voltage (Actual / Peer)</span>
+                    <span className="font-bold text-foreground">
+                      {anom.type === "inverter_offline" ? "0 V" : `${anom.actual_voltage_v} V`}
+                    </span>
+                    <span className="text-muted-foreground">
+                      {" / "}
+                      {anom.type === "inverter_offline" ? "Offline" : `${anom.benchmark_voltage_v} V`}
+                    </span>
+                  </div>
+                </div>
+
+                {(anom.explanation_notes || anom.recommended_action) && (
+                  <p className="text-[11px] text-muted-foreground leading-snug">
+                    {anom.explanation_notes || anom.recommended_action}
+                  </p>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => handleOpenGraph(anom)}
+                    className="h-8 text-xs gap-1.5 flex-1 text-primary"
+                  >
+                    <LineChart className="h-3.5 w-3.5" />
+                    <span>View Graph</span>
+                  </Button>
+                  {anom.type !== "inverter_offline" && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => setSelectedBenchmarkDetails(anom)}
+                      className="h-8 px-2.5 text-xs text-muted-foreground"
+                      title="Why this expected value?"
+                    >
+                      <HelpCircle className="h-3.5 w-3.5" />
+                    </Button>
+                  )}
+                  {isNonDispatchAnomaly(anom.type) || anom.requires_technician === false ? (
+                    <Badge variant="outline" className="text-[10px] font-medium text-muted-foreground bg-muted/40 h-8 px-2.5">
+                      No Dispatch
+                    </Badge>
+                  ) : (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={dispatchingId === anom.id}
+                      onClick={() => handleDispatchTicket(anom)}
+                      className="h-8 text-xs gap-1.5 flex-1 text-primary hover:text-primary-foreground hover:bg-primary"
+                    >
+                      <Wrench className="h-3 w-3" />
+                      <span>{dispatchingId === anom.id ? "Creating..." : "Create Ticket"}</span>
+                    </Button>
+                  )}
+                </div>
+              </div>
+            ))}
+            {filteredAnomalies.length === 0 && (
+              <div className="text-center py-8 px-4 text-xs text-muted-foreground">
+                No string anomalies detected for the selected filter.
+              </div>
+            )}
+          </div>
+
+          {/* Desktop Table Layout */}
+          <div className="hidden md:block overflow-x-auto">
           <Table className="text-xs">
             <TableHeader className="bg-muted/50 uppercase tracking-wider font-semibold">
               <TableRow>
@@ -683,182 +824,182 @@ export function StringAnomalyDiagnosticSection({
               )}
             </TableBody>
           </Table>
+          </div>
         </CardContent>
       </Card>
 
       {/* Visual Chart Evidence Modal */}
       <Dialog open={!!selectedAnomalyForChart} onOpenChange={(open) => !open && setSelectedAnomalyForChart(null)}>
-        <DialogContent className="max-w-4xl sm:max-w-4xl">
+        <DialogContent className="w-[calc(100vw-0.75rem)] sm:w-[95vw] max-w-4xl sm:max-w-4xl max-h-[92dvh] overflow-y-auto overflow-x-hidden overscroll-contain p-3.5 sm:p-6 gap-3 sm:gap-4">
           {selectedAnomalyForChart && (
-            <>
-              <DialogHeader>
-                <DialogTitle className="text-base flex flex-wrap items-center justify-between gap-3">
-                  <span className="font-semibold text-foreground flex items-center gap-2 flex-wrap">
-                    <span>
-                      Visual Evidence: {selectedAnomalyForChart.inverter_name} — String #{selectedAnomalyForChart.string_index}
-                    </span>
-                    {selectedAnomalyForChart.is_parallel_2p && (
-                      <Badge variant="outline" className="text-[10px] border-indigo-400/50 text-indigo-700 dark:text-indigo-300 bg-indigo-500/10">
-                        2P Parallel Input
-                      </Badge>
-                    )}
+            <div className="space-y-3 sm:space-y-4 min-w-0">
+              <DialogHeader className="text-left pr-8 space-y-1.5">
+                <DialogTitle className="text-sm sm:text-base flex flex-wrap items-center gap-2 leading-snug">
+                  <span className="font-semibold text-foreground break-words">
+                    {selectedAnomalyForChart.inverter_name} — String #{selectedAnomalyForChart.string_index}
                   </span>
-                  <div className="flex items-center gap-2 flex-wrap">
-                    {/* Time Window Focus Toggle */}
-                    <div className="flex items-center bg-muted p-0.5 rounded border text-[11px]">
-                      <button
-                        type="button"
-                        onClick={() => setChartTimeWindow("focused")}
-                        className={`px-2 py-0.5 font-medium rounded transition-colors ${chartTimeWindow === "focused" ? "bg-background text-foreground shadow-sm font-semibold" : "text-muted-foreground hover:text-foreground"}`}
-                        title="Focused 24-hour diurnal window centered on the anomaly incident"
-                      >
-                        Focused (24h)
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setChartTimeWindow("3d")}
-                        className={`px-2 py-0.5 font-medium rounded transition-colors ${chartTimeWindow === "3d" ? "bg-background text-foreground shadow-sm font-semibold" : "text-muted-foreground hover:text-foreground"}`}
-                        title="3-day window surrounding the anomaly incident"
-                      >
-                        3 Days
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setChartTimeWindow("all")}
-                        className={`px-2 py-0.5 font-medium rounded transition-colors ${chartTimeWindow === "all" ? "bg-background text-foreground shadow-sm font-semibold" : "text-muted-foreground hover:text-foreground"}`}
-                        title="Show all recorded telemetry history (up to 30 days)"
-                      >
-                        All History
-                      </button>
-                    </div>
-
-                    {/* Daylight filter toggle */}
-                    <div className="flex items-center bg-muted p-0.5 rounded border text-[11px]">
-                      <button
-                        type="button"
-                        onClick={() => setDaylightFilter(true)}
-                        className={`px-2 py-0.5 font-medium rounded transition-colors ${daylightFilter ? "bg-background text-foreground shadow-sm font-semibold" : "text-muted-foreground hover:text-foreground"}`}
-                        title="Show daylight operating hours only (06:00–19:00 IST, excludes night 0V/0A drops)"
-                      >
-                        Daylight Hours
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setDaylightFilter(false)}
-                        className={`px-2 py-0.5 font-medium rounded transition-colors ${!daylightFilter ? "bg-background text-foreground shadow-sm font-semibold" : "text-muted-foreground hover:text-foreground"}`}
-                        title="Show full 24h day/night cycle including overnight readings"
-                      >
-                        24h All
-                      </button>
-                    </div>
-
-                    {/* Metric Mode Toggle */}
-                    <div className="flex items-center bg-muted p-0.5 rounded border text-[11px]">
-                      <button
-                        type="button"
-                        onClick={() => setChartMetricMode("current")}
-                        className={`px-2 py-0.5 font-medium rounded transition-colors ${chartMetricMode === "current" ? "bg-background text-foreground shadow-sm font-semibold" : "text-muted-foreground hover:text-foreground"}`}
-                      >
-                        Current (A)
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setChartMetricMode("voltage")}
-                        className={`px-2 py-0.5 font-medium rounded transition-colors ${chartMetricMode === "voltage" ? "bg-background text-foreground shadow-sm font-semibold" : "text-muted-foreground hover:text-foreground"}`}
-                      >
-                        Voltage (V)
-                      </button>
-                    </div>
-
-                    <Badge 
-                      variant={selectedAnomalyForChart.severity === "critical" ? "destructive" : "warning"}
-                      className="text-xs uppercase font-mono tracking-wider"
-                    >
-                      {selectedAnomalyForChart.type.replace("_", " ")}
+                  {selectedAnomalyForChart.is_parallel_2p && (
+                    <Badge variant="outline" className="text-[10px] border-indigo-400/50 text-indigo-700 dark:text-indigo-300 bg-indigo-500/10">
+                      2P Parallel
                     </Badge>
-                  </div>
+                  )}
+                  <Badge
+                    variant={selectedAnomalyForChart.severity === "critical" ? "destructive" : "warning"}
+                    className="text-[10px] sm:text-xs uppercase font-mono tracking-wider"
+                  >
+                    {selectedAnomalyForChart.type.replace(/_/g, " ")}
+                  </Badge>
                 </DialogTitle>
-                <DialogDescription className="text-xs text-muted-foreground">
-                  High-resolution string telemetry compared directly against peer-string median baselines across active operating windows.
+                <DialogDescription className="text-[11px] sm:text-xs text-muted-foreground">
+                  String telemetry compared against peer-string median and historical baselines.
                 </DialogDescription>
               </DialogHeader>
 
+              {/* Responsive Graph Controls Toolbar */}
+              <div className="flex flex-wrap items-center gap-2">
+                {/* Time Window Focus Toggle */}
+                <div className="flex items-center bg-muted p-0.5 rounded-md border text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setChartTimeWindow("focused")}
+                    className={`px-2 py-1 font-medium rounded transition-colors ${chartTimeWindow === "focused" ? "bg-background text-foreground shadow-sm font-semibold" : "text-muted-foreground hover:text-foreground"}`}
+                    title="Focused 24-hour diurnal window centered on the anomaly incident"
+                  >
+                    24h
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setChartTimeWindow("3d")}
+                    className={`px-2 py-1 font-medium rounded transition-colors ${chartTimeWindow === "3d" ? "bg-background text-foreground shadow-sm font-semibold" : "text-muted-foreground hover:text-foreground"}`}
+                    title="3-day window surrounding the anomaly incident"
+                  >
+                    3 Days
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setChartTimeWindow("all")}
+                    className={`px-2 py-1 font-medium rounded transition-colors ${chartTimeWindow === "all" ? "bg-background text-foreground shadow-sm font-semibold" : "text-muted-foreground hover:text-foreground"}`}
+                    title="Show all recorded telemetry history (up to 30 days)"
+                  >
+                    All History
+                  </button>
+                </div>
+
+                {/* Daylight filter toggle */}
+                <div className="flex items-center bg-muted p-0.5 rounded-md border text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setDaylightFilter(true)}
+                    className={`px-2 py-1 font-medium rounded transition-colors ${daylightFilter ? "bg-background text-foreground shadow-sm font-semibold" : "text-muted-foreground hover:text-foreground"}`}
+                    title="Show daylight operating hours only (06:00–19:00 IST, excludes night 0V/0A drops)"
+                  >
+                    Daylight
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDaylightFilter(false)}
+                    className={`px-2 py-1 font-medium rounded transition-colors ${!daylightFilter ? "bg-background text-foreground shadow-sm font-semibold" : "text-muted-foreground hover:text-foreground"}`}
+                    title="Show full 24h day/night cycle including overnight readings"
+                  >
+                    24h All
+                  </button>
+                </div>
+
+                {/* Metric Mode Toggle */}
+                <div className="flex items-center bg-muted p-0.5 rounded-md border text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setChartMetricMode("current")}
+                    className={`px-2 py-1 font-medium rounded transition-colors ${chartMetricMode === "current" ? "bg-background text-foreground shadow-sm font-semibold" : "text-muted-foreground hover:text-foreground"}`}
+                  >
+                    Current (A)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setChartMetricMode("voltage")}
+                    className={`px-2 py-1 font-medium rounded transition-colors ${chartMetricMode === "voltage" ? "bg-background text-foreground shadow-sm font-semibold" : "text-muted-foreground hover:text-foreground"}`}
+                  >
+                    Voltage (V)
+                  </button>
+                </div>
+              </div>
+
               {/* Crystal Clear Anomaly Metrics Bar */}
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 bg-muted/40 p-3 rounded-xl border border-border/60 text-xs">
-                <div className="bg-card/70 p-2.5 rounded-lg border border-border/40 space-y-1">
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 bg-muted/40 p-2.5 sm:p-3 rounded-xl border border-border/60 text-xs">
+                <div className="bg-card/70 p-2 sm:p-2.5 rounded-lg border border-border/40 space-y-0.5">
                   <span className="text-muted-foreground block text-[10px] font-semibold uppercase tracking-wider">
-                    {chartMetricMode === "current" ? "Actual String Current" : "Actual String Voltage"}
+                    {chartMetricMode === "current" ? "Actual Current" : "Actual Voltage"}
                   </span>
-                  <span className={`text-base font-bold font-mono ${chartMetricMode === "current" ? "text-rose-600 dark:text-rose-400" : "text-sky-600 dark:text-sky-400"}`}>
+                  <span className={`text-sm sm:text-base font-bold font-mono ${chartMetricMode === "current" ? "text-rose-600 dark:text-rose-400" : "text-sky-600 dark:text-sky-400"}`}>
                     {chartMetricMode === "current" ? `${selectedAnomalyForChart.actual_current_a} A` : `${selectedAnomalyForChart.actual_voltage_v} V`}
                   </span>
                 </div>
 
-                <div className="bg-card/70 p-2.5 rounded-lg border border-border/40 space-y-1">
+                <div className="bg-card/70 p-2 sm:p-2.5 rounded-lg border border-border/40 space-y-0.5">
                   <span className="text-muted-foreground block text-[10px] font-semibold uppercase tracking-wider">
-                    Peer Median Baseline
+                    Peer Median
                   </span>
-                  <span className="text-base font-bold font-mono text-emerald-600 dark:text-emerald-400">
+                  <span className="text-sm sm:text-base font-bold font-mono text-emerald-600 dark:text-emerald-400">
                     {chartMetricMode === "current" ? `${selectedAnomalyForChart.benchmark_current_a} A` : `${selectedAnomalyForChart.benchmark_voltage_v} V`}
                   </span>
                 </div>
 
-                <div className="bg-card/70 p-2.5 rounded-lg border border-border/40 space-y-1">
+                <div className="bg-card/70 p-2 sm:p-2.5 rounded-lg border border-border/40 space-y-0.5">
                   <span className="text-muted-foreground block text-[10px] font-semibold uppercase tracking-wider">
-                    Historical Self Baseline
+                    Self Baseline
                   </span>
-                  <span className="text-base font-bold font-mono text-violet-600 dark:text-violet-400">
+                  <span className="text-sm sm:text-base font-bold font-mono text-violet-600 dark:text-violet-400">
                     {chartMetricMode === "current"
-                      ? (selectedAnomalyForChart.historical_current_a > 0 ? `${selectedAnomalyForChart.historical_current_a} A` : "N/A (New)")
-                      : (selectedAnomalyForChart.historical_voltage_v > 0 ? `${selectedAnomalyForChart.historical_voltage_v} V` : "N/A (New)")}
+                      ? (selectedAnomalyForChart.historical_current_a > 0 ? `${selectedAnomalyForChart.historical_current_a} A` : "N/A")
+                      : (selectedAnomalyForChart.historical_voltage_v > 0 ? `${selectedAnomalyForChart.historical_voltage_v} V` : "N/A")}
                   </span>
                 </div>
 
-                <div className="bg-card/70 p-2.5 rounded-lg border border-border/40 space-y-1">
+                <div className="bg-card/70 p-2 sm:p-2.5 rounded-lg border border-border/40 space-y-0.5">
                   <span className="text-muted-foreground block text-[10px] font-semibold uppercase tracking-wider">
                     Peer Deviation
                   </span>
-                  <span className="text-base font-bold font-mono text-rose-600 dark:text-rose-400">
+                  <span className="text-sm sm:text-base font-bold font-mono text-rose-600 dark:text-rose-400">
                     {selectedAnomalyForChart.deviation_pct}%
                   </span>
                 </div>
 
-                <div className="bg-card/70 p-2.5 rounded-lg border border-border/40 space-y-1 col-span-2 sm:col-span-1">
+                <div className="bg-card/70 p-2 sm:p-2.5 rounded-lg border border-border/40 space-y-0.5 col-span-2 sm:col-span-1">
                   <span className="text-muted-foreground block text-[10px] font-semibold uppercase tracking-wider">
-                    Persistence Duration
+                    Persistence
                   </span>
-                  <span className="text-base font-bold font-mono text-foreground">
+                  <span className="text-sm sm:text-base font-bold font-mono text-foreground">
                     {formatPersistence(selectedAnomalyForChart.duration_mins)}
                   </span>
                 </div>
               </div>
 
               {/* Active Incident Window Context Banner */}
-              <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 bg-rose-500/10 border border-rose-500/20 rounded-md text-xs">
-                <div className="flex items-center gap-2">
-                  <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse shrink-0" />
-                  <span className="font-semibold text-rose-600 dark:text-rose-400">
-                    Anomaly Window: {formatDateTime(selectedAnomalyForChart.first_detected_at)} → {formatDateTime(selectedAnomalyForChart.last_detected_at)}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 px-3 py-2 bg-rose-500/10 border border-rose-500/20 rounded-md text-[11px] sm:text-xs">
+                <div className="flex items-start sm:items-center gap-2 min-w-0">
+                  <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse shrink-0 mt-1 sm:mt-0" />
+                  <span className="font-semibold text-rose-600 dark:text-rose-400 break-words">
+                    Window: {formatDateTime(selectedAnomalyForChart.first_detected_at)} → {formatDateTime(selectedAnomalyForChart.last_detected_at)}
                   </span>
                 </div>
-                <div className="flex items-center gap-3 text-muted-foreground font-mono text-[11px]">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-muted-foreground font-mono text-[10px] sm:text-[11px]">
                   {loadingHistory ? (
                     <span className="animate-pulse text-primary">Loading {chartTimeWindow === "all" ? "30d history" : chartTimeWindow === "3d" ? "3-day" : "24h"} telemetry...</span>
                   ) : chartData.length > 0 ? (
                     <span>
-                      Showing <strong className="text-foreground">{chartData.length}</strong> pts ({chartData[0].time} → {chartData[chartData.length - 1].time}) · {daylightFilter ? "Daylight (06:00–19:00)" : "Full 24h"}
+                      <strong className="text-foreground">{chartData.length}</strong> pts · {daylightFilter ? "Daylight" : "24h"}
                     </span>
                   ) : null}
                   <span>
-                    Persistence: <strong className="text-foreground">{formatPersistence(selectedAnomalyForChart.duration_mins)}</strong>
+                    Duration: <strong className="text-foreground">{formatPersistence(selectedAnomalyForChart.duration_mins)}</strong>
                   </span>
                 </div>
               </div>
 
-              {/* Chart Overlay */}
-              <div className="w-full pt-1 h-[320px] min-h-[320px]">
+              {/* Chart Overlay (touch-pan-y allows smooth vertical mobile scrolling over the chart) */}
+              <div className="w-full pt-1 h-[250px] sm:h-[320px] min-h-[250px] sm:min-h-[320px] touch-pan-y">
                 {loadingHistory && chartData.length === 0 ? (
-                  <div className="h-[320px] flex items-center justify-center text-xs text-muted-foreground animate-pulse">
+                  <div className="h-full flex items-center justify-center text-xs text-muted-foreground animate-pulse">
                     Fetching recorded inverter telemetry...
                   </div>
                 ) : chartData.length === 0 || (chartMetricMode === "current" ? currentValues.length === 0 : voltageValues.length === 0) ? (
@@ -870,41 +1011,41 @@ export function StringAnomalyDiagnosticSection({
                     </p>
                   </div>
                 ) : chartMounted ? (
-                  <ResponsiveContainer width="100%" height={320}>
-                    <ReLineChart 
+                  <ResponsiveContainer width="100%" height="100%">
+                    <ReLineChart
                       key={`${selectedAnomalyForChart.id}-${chartMetricMode}-${daylightFilter}-${chartTimeWindow}`}
-                      data={chartData} 
-                      margin={{ top: 15, right: 55, left: 15, bottom: 5 }}
+                      data={chartData}
+                      margin={{ top: 12, right: 12, left: -6, bottom: 4 }}
                     >
                       <CartesianGrid strokeDasharray="3 3" opacity={0.25} />
-                      <XAxis dataKey="time" tick={{ fontSize: 10 }} interval="preserveStartEnd" />
-                      <YAxis 
-                        width={55}
-                        domain={chartMetricMode === "current" ? yDomainCurrent : yDomainVoltage} 
-                        unit={chartMetricMode === "current" ? " A" : " V"} 
-                        tick={{ fontSize: 11 }} 
+                      <XAxis dataKey="time" tick={{ fontSize: 10 }} interval="preserveStartEnd" minTickGap={24} />
+                      <YAxis
+                        width={46}
+                        domain={chartMetricMode === "current" ? yDomainCurrent : yDomainVoltage}
+                        unit={chartMetricMode === "current" ? "A" : "V"}
+                        tick={{ fontSize: 10 }}
                       />
                       <Tooltip
-                        contentStyle={{ backgroundColor: "#0f172a", borderColor: "#334155", color: "#f8fafc", fontSize: "12px", borderRadius: "8px" }}
+                        contentStyle={{ backgroundColor: "#0f172a", borderColor: "#334155", color: "#f8fafc", fontSize: "11px", borderRadius: "8px", maxWidth: "240px" }}
                         formatter={(val: any, name: any) => {
                           if (val === undefined || val === null) return ["--", name];
                           return [`${Number(val).toFixed(2)} ${chartMetricMode === "current" ? "A" : "V"}`, name];
                         }}
                       />
-                      <Legend wrapperStyle={{ fontSize: "12px", paddingTop: "8px" }} />
+                      <Legend wrapperStyle={{ fontSize: "11px", paddingTop: "6px" }} />
                       {anomalyWindow && (
-                        <ReferenceArea 
-                          x1={anomalyWindow.x1} 
-                          x2={anomalyWindow.x2} 
-                          fill="rgba(239, 68, 68, 0.12)" 
-                          stroke="rgba(239, 68, 68, 0.4)" 
-                          label={{ 
-                            value: "Anomaly Window", 
-                            fill: "#ef4444", 
-                            fontSize: 11, 
+                        <ReferenceArea
+                          x1={anomalyWindow.x1}
+                          x2={anomalyWindow.x2}
+                          fill="rgba(239, 68, 68, 0.12)"
+                          stroke="rgba(239, 68, 68, 0.4)"
+                          label={{
+                            value: "Anomaly",
+                            fill: "#ef4444",
+                            fontSize: 10,
                             position: anomalyWindow.labelPosition,
-                            offset: 8 
-                          }} 
+                            offset: 6,
+                          }}
                         />
                       )}
                       {chartMetricMode === "current" && (
@@ -912,7 +1053,7 @@ export function StringAnomalyDiagnosticSection({
                           key="actualCurrent"
                           type="monotone"
                           dataKey="actualCurrent"
-                          name={`Actual Current (String #${selectedAnomalyForChart.string_index})`}
+                          name={`String #${selectedAnomalyForChart.string_index} (Actual)`}
                           stroke="#ef4444"
                           strokeWidth={2.5}
                           dot={false}
@@ -925,7 +1066,7 @@ export function StringAnomalyDiagnosticSection({
                           key="peerMedianCurrent"
                           type="monotone"
                           dataKey="peerMedianCurrent"
-                          name="Peer Median Current Baseline"
+                          name="Peer Median"
                           stroke="#10b981"
                           strokeWidth={2}
                           strokeDasharray="4 4"
@@ -939,7 +1080,7 @@ export function StringAnomalyDiagnosticSection({
                           key="historicalCurrent"
                           type="monotone"
                           dataKey="historicalCurrent"
-                          name="Historical Self Baseline"
+                          name="Self Baseline"
                           stroke="#8b5cf6"
                           strokeWidth={1.5}
                           strokeDasharray="2 2"
@@ -953,7 +1094,7 @@ export function StringAnomalyDiagnosticSection({
                           key="actualVoltage"
                           type="monotone"
                           dataKey="actualVoltage"
-                          name={`Actual Voltage (String #${selectedAnomalyForChart.string_index})`}
+                          name={`String #${selectedAnomalyForChart.string_index} (Actual)`}
                           stroke="#3b82f6"
                           strokeWidth={2.5}
                           dot={false}
@@ -966,7 +1107,7 @@ export function StringAnomalyDiagnosticSection({
                           key="peerMedianVoltage"
                           type="monotone"
                           dataKey="peerMedianVoltage"
-                          name="Peer Median Voltage Baseline"
+                          name="Peer Median"
                           stroke="#10b981"
                           strokeWidth={2}
                           strokeDasharray="4 4"
@@ -980,7 +1121,7 @@ export function StringAnomalyDiagnosticSection({
                           key="historicalVoltage"
                           type="monotone"
                           dataKey="historicalVoltage"
-                          name="Historical Self Baseline"
+                          name="Self Baseline"
                           stroke="#8b5cf6"
                           strokeWidth={1.5}
                           strokeDasharray="2 2"
@@ -992,16 +1133,16 @@ export function StringAnomalyDiagnosticSection({
                     </ReLineChart>
                   </ResponsiveContainer>
                 ) : (
-                  <div className="h-[320px] flex items-center justify-center text-xs text-muted-foreground">
+                  <div className="h-full flex items-center justify-center text-xs text-muted-foreground">
                     Loading recorded telemetry graph...
                   </div>
                 )}
               </div>
 
-              <div className="flex items-center justify-between gap-4 bg-primary/5 p-3 rounded-md border border-primary/20 text-xs">
-                <div className="space-y-0.5">
-                  <div className="font-semibold text-primary">O&M Engineer Diagnosis:</div>
-                  <div className="text-foreground">{selectedAnomalyForChart.recommended_action}</div>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-primary/5 p-3 rounded-md border border-primary/20 text-xs">
+                <div className="space-y-0.5 min-w-0">
+                  <div className="font-semibold text-primary">O&amp;M Engineer Diagnosis:</div>
+                  <div className="text-foreground leading-snug break-words">{selectedAnomalyForChart.recommended_action}</div>
                 </div>
                 {onNavigateToTab && (
                   <Button
@@ -1017,14 +1158,14 @@ export function StringAnomalyDiagnosticSection({
                       });
                       setSelectedAnomalyForChart(null);
                     }}
-                    className="shrink-0 h-8 text-xs gap-1 border-primary/30 text-primary hover:bg-primary hover:text-primary-foreground"
+                    className="w-full sm:w-auto shrink-0 h-8 text-xs gap-1 border-primary/30 text-primary hover:bg-primary hover:text-primary-foreground"
                   >
                     <span>Inspect in Multi-String Analytics</span>
                     <ArrowRight className="h-3 w-3" />
                   </Button>
                 )}
               </div>
-            </>
+            </div>
           )}
         </DialogContent>
       </Dialog>
