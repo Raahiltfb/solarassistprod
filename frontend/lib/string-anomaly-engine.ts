@@ -423,7 +423,7 @@ export function analyzeStringAnomalies(
       const p90 = stringHistoricalMap.get(s.id)?.p90Current || 0;
       const ratio = siblingMedianP90 > 0 && p90 > 0 ? p90 / siblingMedianP90 : 1.0;
 
-      if (ratio >= 1.75 && ratio <= 2.25) {
+      if (ratio >= 1.75 && ratio <= 2.25 && p90 >= 12.0) {
         // 2x parallel-combined MPPT input among 1P siblings -> divide by 2.0 to normalize
         stringMultiplierMap.set(s.id, {
           multiplier: 2.0,
@@ -432,8 +432,9 @@ export function analyzeStringAnomalies(
           p90,
           siblingMedianP90,
         });
-      } else if (ratio >= 0.45 && ratio <= 0.55) {
-        // Single 1P string among predominantly 2P parallel inputs -> multiply by 2.0 to match 2P peer median
+      } else if (ratio >= 0.45 && ratio <= 0.55 && siblingMedianP90 >= 14.0 && p90 >= 6.5) {
+        // Single 1P string among predominantly 2P parallel inputs (>=14A siblings, >=6.5A self P90)
+        // Guard prevents doubling a chronically degraded string (e.g. 3.9A vs 7.6A) into looking healthy!
         stringMultiplierMap.set(s.id, {
           multiplier: 0.5,
           normFactor: 2.0,
@@ -798,12 +799,17 @@ export function analyzeStringAnomalies(
         const histDropAbsNorm = histCurrNorm - currNorm;
         const expDropAbsNorm = effectiveExpectedNorm - currNorm;
 
-        // Metric 1: Peer Current Variance (on normalized scale so 2P strings don't skew peers)
+        // Metric 1: Peer Current Variance (on normalized scale; no arbitrary 6.5A cap so 2P branch drops like 14A->6.6A are caught!)
         const isPeerCurrDev =
           peerMedianNormCurrent >= 2.0 &&
-          peerDropAbsNorm >= 1.8 &&
-          currNorm < 0.75 * peerMedianNormCurrent &&
-          currNorm < 6.5;
+          peerDropAbsNorm >= 1.2 &&
+          currNorm < 0.75 * peerMedianNormCurrent;
+
+        // Severe Peer Current Deficit Override (catches chronically broken strings >30d whose own 30d history already drifted down)
+        const isSeverePeerCurrDeficit =
+          peerMedianNormCurrent >= 2.5 &&
+          peerDropAbsNorm >= 1.5 &&
+          currNorm < 0.55 * peerMedianNormCurrent;
 
         // Metric 1: Peer Voltage Variance
         const isPeerVoltDev =
@@ -811,12 +817,17 @@ export function analyzeStringAnomalies(
           peerMedianVoltage - volt >= (hasFewStrings ? 50 : 40) &&
           volt < (hasFewStrings ? 0.8 : 0.85) * peerMedianVoltage;
 
+        // Severe Peer Voltage Deficit Override (catches chronic bypassed/shorted module strings >= 70V & >= 18% below peers)
+        const isSeverePeerVoltDeficit =
+          peerMedianVoltage >= 300 &&
+          peerMedianVoltage - volt >= 70 &&
+          volt < 0.82 * peerMedianVoltage;
+
         // Metric 2: Historical Self Variance (normalized)
         const isHistCurrDev =
           histCurrNorm >= 1.5 &&
           histDropAbsNorm >= 1.0 &&
-          currNorm < 0.8 * histCurrNorm &&
-          currNorm < 6.5;
+          currNorm < 0.8 * histCurrNorm;
 
         // Historical Vmp droop
         const isHistVoltDev =
@@ -861,9 +872,9 @@ export function analyzeStringAnomalies(
           detectedType = "mppt_curtailed";
         } else if (isDisconnected) {
           detectedType = "string_disconnected";
-        } else if (hasFullPeerGroup && isPeerCurrDev && isHistCurrDev && isExpCurrDev) {
+        } else if (hasFullPeerGroup && ((isPeerCurrDev && isHistCurrDev && isExpCurrDev) || isSeverePeerCurrDeficit)) {
           detectedType = "sustained_underperformance";
-        } else if (hasFullPeerGroup && currRaw >= 1.5 && isHistVoltDev && (hasFewStrings ? true : isPeerVoltDev)) {
+        } else if (hasFullPeerGroup && currRaw >= 1.5 && ((isHistVoltDev && (hasFewStrings ? true : isPeerVoltDev)) || isSeverePeerVoltDeficit)) {
           detectedType = "voltage_droop";
         }
 

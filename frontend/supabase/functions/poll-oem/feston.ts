@@ -557,26 +557,28 @@ export class FestonAdapter implements OemAdapter {
         const temp = Number(resOrig.T_AC_RDT1 || resOrig.ENV_T0 || 35.0);
         const pf = Number(resOrig.L_A_P_A_R_P || 1.0);
 
-        // Dynamic MPPT Strings
+        // Dynamic MPPT Strings (emit all 1..8 channels including 0V/0A so sync.ts records genuine
+        // string disconnects/blown fuses on registered channels while skipping never-populated slots)
         const stringTelemetries: NormalizedStringTelemetry[] = [];
         let dcSumW = 0.0;
         for (let idx = 1; idx <= 8; idx++) {
-          const dv = Number(resOrig[`DV${idx}`] || 0);
-          const dc = Number(resOrig[`DC${idx}`] || 0);
-          const dp = Number(resOrig[`DP${idx}`] || 0);
+          const hasKeys = resOrig[`DV${idx}`] !== undefined || resOrig[`DC${idx}`] !== undefined || resOrig[`DP${idx}`] !== undefined;
+          if (!hasKeys && idx > 2) continue;
+          const dv = Math.max(0, Number(resOrig[`DV${idx}`] || 0));
+          const dc = Math.max(0, Number(resOrig[`DC${idx}`] || 0));
+          const dp = Math.max(0, Number(resOrig[`DP${idx}`] || 0) || dv * dc);
 
-          // Filter out unconnected or zero-panel MPPT channels (require meaningful solar voltage > 50V or active current > 0.1A)
           if (dv > 50.0 || (dv > 10.0 && dc > 0.1)) {
             dcSumW += dp;
-            stringTelemetries.push({
-              string_index: idx,
-              voltage_v: Math.round(dv * 100) / 100,
-              current_a: Math.round(dc * 100) / 100,
-              power_kw: Math.round((dp / 1000.0) * 1000) / 1000,
-              status: dv > 10.0 && dc > 0.05 ? "ok" : "standby",
-              metrics: { raw_v: dv, raw_i: dc, raw_p: dp }
-            });
           }
+          stringTelemetries.push({
+            string_index: idx,
+            voltage_v: Math.round(dv * 100) / 100,
+            current_a: Math.round(dc * 100) / 100,
+            power_kw: Math.round((dp / 1000.0) * 1000) / 1000,
+            status: dv > 10.0 && dc > 0.05 ? "ok" : (dv > 50.0 ? "standby" : "offline"),
+            metrics: { raw_v: dv, raw_i: dc, raw_p: dp }
+          });
         }
 
         const dcKw = dcSumW > 0 ? dcSumW / 1000.0 : acKw;

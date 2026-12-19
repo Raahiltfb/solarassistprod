@@ -64,14 +64,13 @@ export default async function TechnicalIntelligencePage({
     return chunkResults.flat();
   }
 
-  // 2. Fetch inverters, tickets, active alerts, telemetry, and fleet-wide string telemetry in parallel with safe chunking
-  const stringTelemetrySinceIso = new Date(Date.now() - 3 * 86400_000).toISOString();
-  const [allInverters, allResolvedTickets, activeAlerts, telemetryRes, fleetStringTelemetryRes] = await Promise.all([
+  // 2. Fetch inverters, tickets, active alerts, and recent inverter telemetry in parallel
+  const stringTelemetrySinceIso = new Date(Date.now() - 36 * 3600_000).toISOString();
+  const [allInverters, allResolvedTickets, activeAlerts, telemetryRes] = await Promise.all([
     fetchChunkedIn<any>("inverters", "site_id", siteIds),
     fetchChunkedIn<any>("tickets", "site_id", siteIds, "*", (q) => q.eq("status", "resolved").order("created_at", { ascending: false }).limit(100)),
     fetchChunkedIn<any>("alerts", "site_id", siteIds, "*, inverters(serial_number)", (q) => q.in("status", ["open", "acknowledged"]).order("triggered_at", { ascending: false })),
     sb.from("telemetry").select("*").order("timestamp", { ascending: false }).limit(500),
-    sb.from("string_telemetry").select("string_id, timestamp, voltage_v, current_a, power_kw, status").gte("timestamp", stringTelemetrySinceIso).order("timestamp", { ascending: false }).limit(3000),
   ]);
 
   const allInverterIds = allInverters.map((i) => i.id);
@@ -87,14 +86,44 @@ export default async function TechnicalIntelligencePage({
       : Promise.resolve({ data: [] }),
   ]);
   const allTelemetry = telemetryRes.data ?? [];
-  const fleetStringTelemetry = fleetStringTelemetryRes.data ?? [];
+
+  // Helper: fetch bounded per-string telemetry via indexed LATERAL RPC in safe chunks (<1000 rows/chunk)
+  // so PostgREST's 1,000-row cap NEVER truncates fleet-wide string fault detection.
+  async function fetchRecentStringTelemetryBatched(
+    targetStringIds: string[],
+    perString: number,
+    sinceIso: string
+  ): Promise<any[]> {
+    if (targetStringIds.length === 0) return [];
+    const maxStringsPerChunk = Math.max(10, Math.floor(900 / Math.max(1, perString)));
+    const chunks: string[][] = [];
+    for (let i = 0; i < targetStringIds.length; i += maxStringsPerChunk) {
+      chunks.push(targetStringIds.slice(i, i + maxStringsPerChunk));
+    }
+    const out: any[] = [];
+    // Run in small parallel waves of 4 to stay fast without saturating Postgres connections
+    for (let i = 0; i < chunks.length; i += 4) {
+      const wave = chunks.slice(i, i + 4);
+      const waveResults = await Promise.all(
+        wave.map(async (ids) => {
+          const { data } = await sb.rpc("get_recent_string_telemetry", {
+            p_string_ids: ids,
+            p_per_string: perString,
+            p_since: sinceIso,
+          });
+          return (data ?? []) as any[];
+        })
+      );
+      for (const rows of waveResults) out.push(...rows);
+    }
+    return out;
+  }
 
   // Recurring structural shadow detection runs in-memory on fetched telemetry + cached strings metadata
-  // (never run heavy 7-day SQL window scans across all fleet strings on page load!)
   const shadowDipHistory: any[] = [];
 
-  // 3. Fetch targeted string telemetry for the active site's strings
-  let activeSiteStringTelemetry: any[] = [];
+  // 3. Fetch guaranteed multi-interval telemetry for EVERY string in the fleet (16 pts/string = ~4h)
+  //    PLUS higher-resolution 72h telemetry (48 pts/string) for the currently selected site.
   const activeSiteInverterIds = allInverters
     .filter((i) => i.site_id === selectedSite.id)
     .map((i) => i.id);
@@ -102,18 +131,16 @@ export default async function TechnicalIntelligencePage({
   const activeSiteStringIds = allStrings
     .filter((s) => activeSiteInverterIds.includes(s.inverter_id))
     .map((s) => s.id);
+  const activeSiteStringSet = new Set(activeSiteStringIds);
+  const otherFleetStringIds = allStrings
+    .filter((s) => !activeSiteStringSet.has(s.id))
+    .map((s) => s.id);
 
-  if (activeSiteStringIds.length > 0) {
-    const { data: stData } = await sb
-      .from("string_telemetry")
-      .select("string_id, timestamp, voltage_v, current_a, power_kw, status")
-      .in("string_id", activeSiteStringIds)
-      .gte("timestamp", stringTelemetrySinceIso)
-      .order("timestamp", { ascending: false })
-      .limit(1500);
-
-    activeSiteStringTelemetry = stData ?? [];
-  }
+  const activeSinceIso = new Date(Date.now() - 3 * 86400_000).toISOString();
+  const [fleetStringTelemetry, activeSiteStringTelemetry] = await Promise.all([
+    fetchRecentStringTelemetryBatched(otherFleetStringIds, 16, stringTelemetrySinceIso),
+    fetchRecentStringTelemetryBatched(activeSiteStringIds, 48, activeSinceIso),
+  ]);
 
   // Merge fleet string telemetry and active site string telemetry (dedup by string_id + timestamp)
   const telMap = new Map<string, any>();

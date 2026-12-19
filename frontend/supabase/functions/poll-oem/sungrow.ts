@@ -257,7 +257,8 @@ export class SungrowAdapter implements OemAdapter {
       metrics: d
     };
 
-    // Extract strings / MPPT channels
+    // Extract strings / MPPT channels (emit all 1..8 including 0V/0A so sync.ts preserves
+    // disconnect visibility on registered strings while skipping never-active slots)
     const stringTelemetries: NormalizedStringTelemetry[] = [];
     const mpptMap: [number, string, string][] = [
       [1, "p5", "p6"],
@@ -270,19 +271,17 @@ export class SungrowAdapter implements OemAdapter {
       [8, "p53", "p54"],
     ];
     for (const [idx, vKey, iKey] of mpptMap) {
-      const v = parseFloat(String(d[vKey] ?? d[`p8303${idx}_v`] ?? d[`pv${idx}_voltage`] ?? 0));
-      const c = parseFloat(String(d[iKey] ?? d[`p8303${idx}_i`] ?? d[`pv${idx}_current`] ?? 0));
-      if (v > 10.0 || c > 0.05) {
-        const pKw = Math.round(((v * c) / 1000.0) * 1000) / 1000;
-        stringTelemetries.push({
-          string_index: idx,
-          voltage_v: v,
-          current_a: c,
-          power_kw: pKw,
-          status: pKw > 0.05 ? "normal" : "low_current",
-          metrics: { string: idx }
-        });
-      }
+      const v = Math.max(0, parseFloat(String(d[vKey] ?? d[`p8303${idx}_v`] ?? d[`pv${idx}_voltage`] ?? 0)) || 0);
+      const c = Math.max(0, parseFloat(String(d[iKey] ?? d[`p8303${idx}_i`] ?? d[`pv${idx}_current`] ?? 0)) || 0);
+      const pKw = Math.round(((v * c) / 1000.0) * 1000) / 1000;
+      stringTelemetries.push({
+        string_index: idx,
+        voltage_v: Math.round(v * 100) / 100,
+        current_a: Math.round(c * 100) / 100,
+        power_kw: pKw,
+        status: pKw > 0.05 ? "normal" : (v > 20.0 ? "low_current" : "offline"),
+        metrics: { string: idx }
+      });
     }
 
     return [telemetry, stringTelemetries];

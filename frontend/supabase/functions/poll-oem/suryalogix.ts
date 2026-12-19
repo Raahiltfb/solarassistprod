@@ -190,31 +190,35 @@ export class SuryalogixAdapter implements OemAdapter {
       const dcPower = (parseFloat(inv.DC_W) || 0) / 1000.0;
       const isOnline = inv.inverter_status === 4 || acPower > 0 || dcPower > 0;
 
-      // Count hardware channels based on configuration and discovered channels
+      // Count hardware channels based on this inverter's own MPPT registers first
       let stringCount = 0;
       const mppData = typeof inv.MPP_DATA === "string" ? (() => { try { return JSON.parse(inv.MPP_DATA); } catch { return {}; } })() : (inv.MPP_DATA || {});
+      let mppSumW = 0;
       for (let i = 1; i <= 18; i++) {
-        if (parseFloat(inv[`MPP_V${i}`]) > 0 || parseFloat(inv[`MPP_I${i}`]) > 0 || parseFloat(mppData[`v${i}`]) > 0 || parseFloat(mppData[`i${i}`]) > 0) {
+        const mv = parseFloat(inv[`MPP_V${i}`]) || parseFloat(mppData[`v${i}`]) || 0;
+        const mi = parseFloat(inv[`MPP_I${i}`]) || parseFloat(mppData[`i${i}`]) || 0;
+        const mw = parseFloat(inv[`MPP_W${i}`]) || (mv * mi);
+        if (mv > 0 || mi > 0) {
           stringCount = Math.max(stringCount, i);
+          mppSumW += mw;
         }
       }
 
-      // Check SMB channel count if present
-      if (entry?.smb) {
-        for (const smb of Object.values<any>(entry.smb)) {
-          for (let s = 1; s <= 20; s++) {
-            if (parseFloat(smb[`I${s}`]) > 0 || parseFloat(smb.V) > 0) {
-              stringCount = Math.max(stringCount, s);
-            }
+      // Only attribute an SMB box to THIS inverter if the SMB physically feeds THIS inverter
+      // (i.e., inverter's own MPPT sum does not already account for its DC_W, and SMB matches inv index or DC_I)
+      const invDcW = parseFloat(inv.DC_W) || 0;
+      const invDcI = parseFloat(inv.DC_I) || 0;
+      const matchedSmb = this.findMatchingSmb(entry?.smb, invId, invDcW, invDcI, mppSumW);
+      if (matchedSmb) {
+        for (let s = 1; s <= 20; s++) {
+          if (parseFloat(matchedSmb.smb[`I${s}`]) > 0.05) {
+            stringCount = Math.max(stringCount, s);
           }
         }
       }
 
-      // Authoritative site topology: Omya Warehouse inverters I2-I5 are 18-string hardware installations
-      if (plantId === "dHVSQWF5TVZoUHF3UmlZS2trUTk5b2YzN2Y2VGcyN2dvQktTMGU0SU5xQT0=" && ["I2", "I3", "I4", "I5"].includes(invId)) {
-        stringCount = Math.max(stringCount, 18);
-      } else if (stringCount === 0) {
-        stringCount = 4;
+      if (stringCount === 0) {
+        stringCount = 2;
       }
 
       const deviceIsoTime = new Date(parseInt(latestTs, 10) * 1000).toISOString();
@@ -257,6 +261,46 @@ export class SuryalogixAdapter implements OemAdapter {
     }
 
     return devices;
+  }
+
+  /**
+   * Match an SMB (String Monitoring Box) in entry.smb exclusively to its true parent inverter.
+   * Never attach an SMB box to inverters whose own MPPT registers already reconcile ~100% of DC_W
+   * (e.g. Omya Warehouse I2..I5 are 50kW MPPT inverters, while S1 physically feeds 100kW I1).
+   */
+  private findMatchingSmb(
+    smbMap: Record<string, any> | undefined,
+    invId: string,
+    invDcW: number,
+    invDcI: number,
+    mppSumW: number
+  ): { key: string; smb: any } | null {
+    if (!smbMap || typeof smbMap !== "object") return null;
+    // If this inverter's own MPPT channels already account for >= 75% of its total DC power,
+    // it has direct MPPT sensing and does NOT belong to a separate SMB combiner box.
+    if (invDcW > 500 && mppSumW >= invDcW * 0.75) {
+      return null;
+    }
+
+    const invNumMatch = invId.match(/(\d+)/);
+    const invNum = invNumMatch ? invNumMatch[1] : null;
+
+    for (const [smbKey, smb] of Object.entries<any>(smbMap)) {
+      const smbV = parseFloat(smb?.V) || 0;
+      const smbItot = parseFloat(smb?.ITOT) || 0;
+      if (smbV <= 50 && smbItot <= 0.5) continue;
+
+      const smbNumMatch = smbKey.match(/(\d+)/);
+      const smbNum = smbNumMatch ? smbNumMatch[1] : null;
+      const indexMatches = Boolean(invNum && smbNum && invNum === smbNum);
+      const currentMatches =
+        invDcI > 2.0 && smbItot > 2.0 && Math.abs(smbItot - invDcI) / Math.max(invDcI, smbItot) <= 0.30;
+
+      if (indexMatches || currentMatches) {
+        return { key: smbKey, smb };
+      }
+    }
+    return null;
   }
 
   async fetchTelemetry(deviceId: string): Promise<[NormalizedTelemetry | null, NormalizedStringTelemetry[]]> {
@@ -333,54 +377,53 @@ export class SuryalogixAdapter implements OemAdapter {
       }
     };
 
-    // Extract individual string/MPPT metrics preserving exact hardware channel indices
+    // Extract individual string/MPPT metrics preserving exact hardware channel indices.
+    // CRITICAL: Always emit 0V/0A readings for channels 1..18 (or SMB 1..20) so sync.ts records
+    // genuine disconnects/blown fuses on already-registered strings (while ignoring never-active slots).
     const stringTelemetries: NormalizedStringTelemetry[] = [];
     const mppData = typeof inv.MPP_DATA === "string" ? (() => { try { return JSON.parse(inv.MPP_DATA); } catch { return {}; } })() : (inv.MPP_DATA || {});
+
+    const invDcW = parseFloat(inv.DC_W) || 0;
+    const invDcI = parseFloat(inv.DC_I) || 0;
+    let mppSumW = 0;
+    const mppCandidates: NormalizedStringTelemetry[] = [];
 
     for (let i = 1; i <= 18; i++) {
       const v = parseFloat(inv[`MPP_V${i}`]) || parseFloat(mppData[`v${i}`]) || 0;
       const c = parseFloat(inv[`MPP_I${i}`]) || parseFloat(mppData[`i${i}`]) || 0;
       const w = parseFloat(inv[`MPP_W${i}`]) || (v * c);
-      if (v > 10.0 || c > 0.05 || w > 10.0) {
-        const pKw = w / 1000.0;
-        stringTelemetries.push({
-          string_index: i,
-          voltage_v: v,
-          current_a: c,
-          power_kw: pKw,
-          status: pKw > 0.05 ? "normal" : (v > 20.0 ? "low_current" : "offline"),
-          metrics: { mppt_channel: i, raw_w: w }
-        });
-      }
+      mppSumW += w;
+      const pKw = Math.round((w / 1000.0) * 1000) / 1000;
+      mppCandidates.push({
+        string_index: i,
+        voltage_v: Math.round(v * 100) / 100,
+        current_a: Math.round(c * 100) / 100,
+        power_kw: pKw,
+        status: pKw > 0.05 ? "normal" : (v > 20.0 ? "low_current" : "offline"),
+        metrics: { mppt_channel: i, raw_w: w }
+      });
     }
 
-    // Include SMB channels if present (e.g. Omya Warehouse inverters I2-I5)
-    if (entry?.smb) {
-      for (const [smbKey, smb] of Object.entries<any>(entry.smb)) {
-        const smbV = parseFloat(smb.V) || parseFloat(inv.DC_V) || 0;
-        for (let s = 1; s <= 20; s++) {
-          const sI = parseFloat(smb[`I${s}`]) || 0;
-          if (sI > 0.05 || smbV > 50) {
-            const sKw = (smbV * sI) / 1000.0;
-            const smbItem: NormalizedStringTelemetry = {
-              string_index: s,
-              voltage_v: smbV,
-              current_a: sI,
-              power_kw: sKw,
-              status: sKw > 0.05 ? "normal" : (smbV > 20.0 ? "low_current" : "offline"),
-              metrics: { smb_channel: s, smb_box: smbKey }
-            };
-            const existingIdx = stringTelemetries.findIndex((st) => st.string_index === s);
-            if (existingIdx >= 0) {
-              if (sI > 0 && stringTelemetries[existingIdx].current_a === 0) {
-                stringTelemetries[existingIdx] = smbItem;
-              }
-            } else {
-              stringTelemetries.push(smbItem);
-            }
-          }
-        }
+    // Check if an SMB (String Monitoring Box) physically feeds THIS specific inverter (e.g. Omya Warehouse S1 -> I1).
+    // If matched, report the SMB's 20 clean individual string channels exclusively (never mixing 2x combined MPPTs
+    // with 1x SMB strings, and NEVER overwriting a dead MPPT or copying S1 onto unrelated inverters I2..I5!).
+    const matchedSmb = this.findMatchingSmb(entry?.smb, invId, invDcW, invDcI, mppSumW);
+    if (matchedSmb) {
+      const smbV = Math.round((parseFloat(matchedSmb.smb.V) || parseFloat(inv.DC_V) || 0) * 100) / 100;
+      for (let s = 1; s <= 20; s++) {
+        const sI = Math.round((parseFloat(matchedSmb.smb[`I${s}`]) || 0) * 100) / 100;
+        const sKw = Math.round(((smbV * sI) / 1000.0) * 1000) / 1000;
+        stringTelemetries.push({
+          string_index: s,
+          voltage_v: smbV,
+          current_a: sI,
+          power_kw: sKw,
+          status: sKw > 0.05 ? "normal" : (smbV > 20.0 ? "low_current" : "offline"),
+          metrics: { smb_channel: s, smb_box: matchedSmb.key }
+        });
       }
+    } else {
+      stringTelemetries.push(...mppCandidates);
     }
 
     return [telemetry, stringTelemetries];

@@ -567,8 +567,16 @@ export class GrowattAdapter implements OemAdapter {
       metrics
     };
 
+    // Dynamically extend beyond hardcoded stringCount if any higher MPPT (up to 8) reports active voltage/current
+    let effectiveStringCount = stringCount;
+    for (let idx = stringCount + 1; idx <= 8; idx++) {
+      if (Number(d[`vpv${idx}`] || 0) > 50 || Number(d[`ipv${idx}`] || 0) > 0.1) {
+        effectiveStringCount = idx;
+      }
+    }
+
     const stringTelemetries: NormalizedStringTelemetry[] = [];
-    for (let idx = 1; idx <= stringCount; idx++) {
+    for (let idx = 1; idx <= effectiveStringCount; idx++) {
       const v = Math.round(Number(d[`vpv${idx}`] || 0) * 100) / 100;
       const a = Math.round(Number(d[`ipv${idx}`] || 0) * 100) / 100;
       const rawP = Number(d[`ppv${idx}`] || 0) / 1000;

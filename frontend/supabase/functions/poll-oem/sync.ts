@@ -312,9 +312,11 @@ async function analyzeStringsForAnomalies(
     const sid = registeredStringMap[idx];
     const p90 = Number(stringBaselinesById[sid]?.historical_p90_current_a || 0);
     const ratio = siblingMedianP90 > 0 && p90 > 0 ? p90 / siblingMedianP90 : 1.0;
-    if (ratio >= 1.75 && ratio <= 2.25) {
+    if (ratio >= 1.75 && ratio <= 2.25 && p90 >= 12.0) {
       normFactorByIndex.set(idx, { multiplier: 2.0, normFactor: 0.5 });
-    } else if (ratio >= 0.45 && ratio <= 0.55) {
+    } else if (ratio >= 0.45 && ratio <= 0.55 && siblingMedianP90 >= 14.0 && p90 >= 6.5) {
+      // Only treat as a healthy 1P string among majority 2P inputs when siblings are genuinely 2P (>=14A)
+      // and this string itself is in healthy single-string range (>=6.5A) — never double a degraded string!
       normFactorByIndex.set(idx, { multiplier: 0.5, normFactor: 2.0 });
     } else {
       normFactorByIndex.set(idx, { multiplier: 1.0, normFactor: 1.0 });
@@ -1263,20 +1265,18 @@ export async function pollAndSyncAll(
                   }
                 }
 
-                // Creation of dynamic string telemetry
+                // Creation of dynamic string telemetry (UNIVERSAL across all OEMs)
+                // CRITICAL: NEVER delete or drop an already-registered string when it falls to 0V/0A!
+                // A blown DC fuse, open MC4 connector, or switched-off isolator drops a real string to 0V/0A
+                // while sibling strings keep generating. Skip ONLY brand-new unpopulated slots never seen active.
                 const stringTelemetryBatch: any[] = [];
+                const seenStringIndices = new Set<number>();
                 for (const st of stringTelemetries) {
                   let stringId = stringMap[st.string_index];
-                  const isActive = (st.voltage_v > 10.0 || st.current_a > 0.1);
+                  const isActive = (st.voltage_v > 10.0 && st.current_a > 0.1) || st.current_a > 0.25;
 
-                  if (provider === "solis") {
-                    // CRITICAL: NEVER delete an already-registered Solis string when it drops to 0V/0A!
-                    // A DC isolator switch OFF or blown fuse drops a real string to 0V/0A while sibling strings
-                    // still generate power; deleting it would erase its history and blind string fault detection.
-                    // Only skip auto-creating brand-new rows for unpopulated Solis channels (1..32) never seen active.
-                    if (!isActive && !stringId) {
-                      continue;
-                    }
+                  if (!isActive && !stringId) {
+                    continue;
                   }
 
                   if (!stringId) {
@@ -1298,6 +1298,7 @@ export async function pollAndSyncAll(
                   }
 
                   if (stringId && telemetry) {
+                    seenStringIndices.add(st.string_index);
                     stringTelemetryBatch.push({
                       string_id: stringId,
                       timestamp: telemetry.timestamp,
@@ -1306,6 +1307,33 @@ export async function pollAndSyncAll(
                       power_kw: st.power_kw,
                       status: st.status
                     });
+                  }
+                }
+
+                // Universal zero-drop safeguard: if the inverter is online & generating and an adapter
+                // omitted an already-registered string channel, explicitly record 0V / 0A so fault detection
+                // sees the disconnect immediately across every OEM.
+                if (telemetry && telemetry.online_status && stringTelemetries.length > 0) {
+                  for (const [idxKey, regStringId] of Object.entries(stringMap)) {
+                    const idxNum = Number(idxKey);
+                    if (!seenStringIndices.has(idxNum)) {
+                      const zeroEntry: NormalizedStringTelemetry = {
+                        string_index: idxNum,
+                        voltage_v: 0,
+                        current_a: 0,
+                        power_kw: 0,
+                        status: "offline",
+                      };
+                      stringTelemetries.push(zeroEntry);
+                      stringTelemetryBatch.push({
+                        string_id: regStringId,
+                        timestamp: telemetry.timestamp,
+                        voltage_v: 0,
+                        current_a: 0,
+                        power_kw: 0,
+                        status: "offline",
+                      });
+                    }
                   }
                 }
 
