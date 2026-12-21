@@ -9,6 +9,7 @@ import {
   generateBuckets,
   getBucketKey,
   isoToTzDateStr,
+  normalizeTimeZone,
   resolveDateContext,
   type DateRangeWindow,
 } from "@/lib/directors-view-dates";
@@ -264,7 +265,7 @@ export async function GET(req: NextRequest) {
     const allProfiles = (profilesRes.data ?? []) as any[];
     const siteIds = sites.map((s) => s.id);
 
-    const orgTimezone = sites.find((s) => s.timezone)?.timezone || "Asia/Kolkata";
+    const orgTimezone = normalizeTimeZone(sites.find((s) => s.timezone)?.timezone);
 
     const sp = req.nextUrl.searchParams;
     const dateCtx = resolveDateContext({
@@ -411,7 +412,7 @@ export async function GET(req: NextRequest) {
               service
                 .from("tickets")
                 .select(
-                  "id, site_id, alert_id, inverter_id, title, status, priority, sla_due_at, resolved_at, created_at, updated_at, reopened_count, reopened_at, senior_owner_id, delegated_technician_id, request_source"
+                  "id, site_id, alert_id, inverter_id, title, status, priority, sla_due_at, resolved_at, verified_at, created_at, reopened_count, reopened_at, senior_owner_id, delegated_technician_id, request_source"
                 )
                 .in("site_id", siteIds)
                 .order("created_at", { ascending: false })
@@ -548,7 +549,7 @@ export async function GET(req: NextRequest) {
       const ticketsResolved = tickets.filter((t) => {
         const isRes = t.status === "resolved" || t.status === "closed" || Boolean(t.resolved_at);
         if (!isRes) return false;
-        const resDate = isoToTzDateStr(t.resolved_at || t.updated_at, timezone);
+        const resDate = isoToTzDateStr(t.resolved_at || t.verified_at || t.created_at, timezone);
         return inDateRange(resDate, w);
       });
 
@@ -556,11 +557,12 @@ export async function GET(req: NextRequest) {
       let slaEvaluated = 0;
       let slaMet = 0;
       for (const t of ticketsResolved) {
-        const hrs = diffHours(t.created_at, t.resolved_at || t.updated_at);
+        const resolvedTs = t.resolved_at || t.verified_at;
+        const hrs = diffHours(t.created_at, resolvedTs);
         if (hrs !== null) resHoursList.push(hrs);
-        if (t.sla_due_at && (t.resolved_at || t.updated_at)) {
+        if (t.sla_due_at && resolvedTs) {
           slaEvaluated++;
-          if (new Date(t.resolved_at || t.updated_at).getTime() <= new Date(t.sla_due_at).getTime()) {
+          if (new Date(resolvedTs).getTime() <= new Date(t.sla_due_at).getTime()) {
             slaMet++;
           }
         }
@@ -947,7 +949,7 @@ export async function GET(req: NextRequest) {
         return d >= b.startDate && d <= b.endDate;
       });
       const resolved = opsCur.ticketsResolved.filter((t) => {
-        const d = isoToTzDateStr(t.resolved_at || t.updated_at, timezone);
+        const d = isoToTzDateStr(t.resolved_at || t.verified_at || t.created_at, timezone);
         return d >= b.startDate && d <= b.endDate;
       });
 
@@ -957,7 +959,7 @@ export async function GET(req: NextRequest) {
         if (!cDate || cDate > b.endDate) return false;
         const isClosed = t.status === "resolved" || t.status === "closed" || Boolean(t.resolved_at);
         if (!isClosed) return true;
-        const rDate = isoToTzDateStr(t.resolved_at || t.updated_at, timezone);
+        const rDate = isoToTzDateStr(t.resolved_at || t.verified_at || t.created_at, timezone);
         return rDate > b.endDate;
       }).length;
 
@@ -965,11 +967,12 @@ export async function GET(req: NextRequest) {
       let sEval = 0;
       let sMet = 0;
       for (const t of resolved) {
-        const h = diffHours(t.created_at, t.resolved_at || t.updated_at);
+        const resolvedTs = t.resolved_at || t.verified_at;
+        const h = diffHours(t.created_at, resolvedTs);
         if (h !== null) hrs.push(h);
-        if (t.sla_due_at && (t.resolved_at || t.updated_at)) {
+        if (t.sla_due_at && resolvedTs) {
           sEval++;
-          if (new Date(t.resolved_at || t.updated_at).getTime() <= new Date(t.sla_due_at).getTime()) {
+          if (new Date(resolvedTs).getTime() <= new Date(t.sla_due_at).getTime()) {
             sMet++;
           }
         }
@@ -1088,11 +1091,12 @@ export async function GET(req: NextRequest) {
       .map((t: any) => {
         const isOpen = t.status !== "resolved" && t.status !== "closed";
         const isOverdue = Boolean(isOpen && t.sla_due_at && new Date(t.sla_due_at).getTime() < nowMs);
+        const resolvedTs = t.resolved_at || t.verified_at;
         let slaBreached: boolean | null = null;
         if (t.sla_due_at) {
-          if (!isOpen && (t.resolved_at || t.updated_at)) {
+          if (!isOpen && resolvedTs) {
             slaBreached =
-              new Date(t.resolved_at || t.updated_at).getTime() > new Date(t.sla_due_at).getTime();
+              new Date(resolvedTs).getTime() > new Date(t.sla_due_at).getTime();
           } else {
             slaBreached = isOverdue;
           }
@@ -1109,7 +1113,7 @@ export async function GET(req: NextRequest) {
           slaDueAt: t.sla_due_at || null,
           isOverdue,
           slaBreached,
-          resolutionHours: !isOpen ? diffHours(t.created_at, t.resolved_at || t.updated_at) : null,
+          resolutionHours: !isOpen ? diffHours(t.created_at, resolvedTs) : null,
           reopenedCount: Number(t.reopened_count || 0),
           requestSource: t.request_source || null,
           ownerName: getPersonName(t.delegated_technician_id || t.senior_owner_id),
@@ -1739,7 +1743,7 @@ export async function GET(req: NextRequest) {
       const resTickets = tickets.filter((t) => {
         const isRes = t.status === "resolved" || t.status === "closed" || Boolean(t.resolved_at);
         if (!isRes) return false;
-        return inDateRange(isoToTzDateStr(t.resolved_at || t.updated_at, timezone), w);
+        return inDateRange(isoToTzDateStr(t.resolved_at || t.verified_at || t.created_at, timezone), w);
       });
       const ftrCount = resTickets.filter((t) => Number(t.reopened_count || 0) === 0).length;
       const firstTimeResolutionPct =

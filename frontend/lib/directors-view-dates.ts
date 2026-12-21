@@ -58,6 +58,21 @@ export const COMPARISON_OPTIONS: Array<{ value: ComparisonMode; label: string }>
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
+/** Normalize legacy/non-IANA timezone strings (e.g. "UTC+05:30", "IST") to a valid IANA zone. */
+export function normalizeTimeZone(tz?: string | null): string {
+  if (!tz) return "Asia/Kolkata";
+  const trimmed = tz.trim();
+  if (!trimmed || /^(utc|gmt)?\s*\+0?5:?30$/i.test(trimmed) || /^ist$/i.test(trimmed)) {
+    return "Asia/Kolkata";
+  }
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: trimmed });
+    return trimmed;
+  } catch {
+    return "Asia/Kolkata";
+  }
+}
+
 /** Return YYYY-MM-DD for a given Date in the target IANA timezone (default Asia/Kolkata). */
 export function formatDateInTz(date: Date, timeZone = "Asia/Kolkata"): string {
   try {
@@ -178,7 +193,7 @@ export function resolveDateContext(params: {
   timezone?: string | null;
   now?: Date;
 }): ResolvedDateContext {
-  const timezone = params.timezone || "Asia/Kolkata";
+  const timezone = normalizeTimeZone(params.timezone);
   const now = params.now ?? new Date();
   const todayStr = formatDateInTz(now, timezone);
   const [curY, curM] = todayStr.split("-").map(Number);

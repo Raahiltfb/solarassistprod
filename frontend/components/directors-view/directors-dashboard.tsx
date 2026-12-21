@@ -77,16 +77,25 @@ export function DirectorsDashboard() {
     fetchDashboard();
   }, [fetchDashboard]);
 
-  const refreshedLabel = data?.meta.refreshedAt
-    ? new Date(data.meta.refreshedAt).toLocaleString("en-IN", {
+  const refreshedLabel = (() => {
+    if (!data?.meta.refreshedAt) return "—";
+    const tz =
+      data.meta.timezone && data.meta.timezone.includes("/")
+        ? data.meta.timezone
+        : "Asia/Kolkata";
+    try {
+      return new Date(data.meta.refreshedAt).toLocaleString("en-IN", {
         day: "numeric",
         month: "short",
         hour: "2-digit",
         minute: "2-digit",
         second: "2-digit",
-        timeZone: data.meta.timezone || "Asia/Kolkata",
-      })
-    : "—";
+        timeZone: tz,
+      });
+    } catch {
+      return new Date(data.meta.refreshedAt).toLocaleString("en-IN");
+    }
+  })();
 
   const hasComparison = Boolean(data?.meta.comparisonRange && data.meta.compare !== "none");
 
