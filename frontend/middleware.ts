@@ -18,6 +18,8 @@ const technicianBlockedRoutes = [
   "/tickets",
   "/workforce",
   "/operations",
+  "/client",
+  "/inverters",
 ];
 
 const seniorTechnicianBlockedRoutes = [
@@ -32,24 +34,38 @@ const seniorTechnicianBlockedRoutes = [
   "/client",
 ];
 
+// Client users are ONLY allowed on /client, /client/*, and /settings
+const clientAllowedPagePrefixes = ["/client", "/settings"];
+
 export async function middleware(request: NextRequest) {
-  const response = await updateSession(request);
+  const { response, userId, role, shortCircuited } = await updateSession(request);
+  if (shortCircuited) {
+    return response;
+  }
 
   const pathname = request.nextUrl.pathname;
+
+  // API routes handle their own fine-grained RBAC/org authorization via requireAuth()
+  if (pathname.startsWith("/api/")) {
+    return response;
+  }
 
   if (pathname.startsWith("/work-orders") || pathname.startsWith("/workorders")) {
     const newPath = pathname.replace(/^\/(work-orders|workorders)/, "/service-requests");
     return NextResponse.redirect(new URL(newPath + request.nextUrl.search, request.url));
   }
 
-  const role =
-    request.cookies.get("user-role")?.value;
+  // Only enforce role-based page redirects for authenticated sessions using DB-verified role
+  if (!userId || !role) {
+    return response;
+  }
 
   if (role === "client") {
-    if (pathname === "/dashboard" || pathname === "/" || pathname.startsWith("/senior-technician")) {
-      return NextResponse.redirect(
-        new URL("/client", request.url)
-      );
+    const isAllowed = clientAllowedPagePrefixes.some(
+      (prefix) => pathname === prefix || pathname.startsWith(prefix + "/")
+    );
+    if (!isAllowed) {
+      return NextResponse.redirect(new URL("/client", request.url));
     }
   }
 

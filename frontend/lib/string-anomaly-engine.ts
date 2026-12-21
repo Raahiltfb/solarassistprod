@@ -708,7 +708,8 @@ export function analyzeStringAnomalies(
         return (
           (rawC <= 0.2 && peerMedianNormCurrent >= 1.0) ||
           (v < 50 && peerMedianNormCurrent >= 1.0) ||
-          normC < 0.8 * peerMedianNormCurrent
+          normC < 0.8 * peerMedianNormCurrent ||
+          (peerMedianVoltage >= 180 && v > 0 && v < 0.88 * peerMedianVoltage)
         );
       });
 

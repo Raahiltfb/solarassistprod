@@ -1,41 +1,25 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createClient, createServiceClient } from "@/lib/supabase/server";
 import { isValidStateTransition } from "@/lib/cleaning-domain";
-import { DEMO_ORG_ID } from "@/lib/demo-seed";
+import {
+  applyOrgScope,
+  canAccessOrg,
+  isValidUuid,
+  requireAuth,
+  sanitizeEvidencePhotoField,
+} from "@/lib/security/auth-guard";
 
 export const dynamic = "force-dynamic";
 
-const ALLOWED_ROLES = new Set([
-  "super_admin",
-  "epc_admin",
-  "senior_technician",
-  "technician",
-]);
-
 export async function POST(req: NextRequest) {
   try {
-    const sb = await createClient();
-    const {
-      data: { user },
-    } = await sb.auth.getUser();
-
-    if (!user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
-
-    const service = createServiceClient();
-    const { data: profile } = await service
-      .from("profiles")
-      .select("id, role, org_id")
-      .eq("id", user.id)
-      .single();
-
-    if (!profile || !ALLOWED_ROLES.has(profile.role)) {
-      return NextResponse.json(
-        { error: "Only technicians, senior technicians, and admins can log cleanings." },
-        { status: 403 }
-      );
-    }
+    const auth = await requireAuth({
+      allowedRoles: ["super_admin", "epc_admin", "senior_technician", "technician"],
+    });
+    if (auth.error) return auth.error;
+    const { ctx } = auth;
+    const user = ctx.user;
+    const profile = ctx.profile;
+    const service = ctx.service;
 
     const body = await req.json();
     const {
@@ -70,26 +54,49 @@ export async function POST(req: NextRequest) {
     const completedAtIso = performedAt || new Date().toISOString();
     const todayDate = completedAtIso.slice(0, 10);
 
-    // Fetch & authorize target sites
-    let sitesQ = service
-      .from("sites")
-      .select("id, org_id, name, cleaning_cycle_days, cleaning_location_id")
-      .in("id", targetSiteIds);
-
-    if (profile.org_id === DEMO_ORG_ID) {
-      sitesQ = sitesQ.eq("org_id", DEMO_ORG_ID);
-    } else if (profile.role !== "super_admin" && profile.org_id) {
-      sitesQ = sitesQ.eq("org_id", profile.org_id);
-    } else {
-      sitesQ = sitesQ.neq("org_id", DEMO_ORG_ID);
-    }
+    // Fetch & authorize target sites strictly within caller's organization
+    const sitesQ = applyOrgScope(
+      service
+        .from("sites")
+        .select("id, org_id, name, cleaning_cycle_days, cleaning_location_id")
+        .in("id", targetSiteIds),
+      ctx
+    );
 
     const { data: targetSites, error: siteErr } = await sitesQ;
     if (siteErr) {
-      return NextResponse.json({ error: siteErr.message }, { status: 500 });
+      return NextResponse.json({ error: "Failed to load target sites" }, { status: 500 });
     }
     if (!targetSites || targetSites.length === 0) {
       return NextResponse.json({ error: "Selected site(s) not found or access denied." }, { status: 403 });
+    }
+
+    // Validate selectedGroupId belongs to caller's organization if supplied
+    let validatedGroupId: string | null = null;
+    if (selectedGroupId && isValidUuid(selectedGroupId)) {
+      const { data: grp } = await service
+        .from("cleaning_locations")
+        .select("id, org_id")
+        .eq("id", selectedGroupId)
+        .maybeSingle();
+      if (!grp || !canAccessOrg(ctx, grp.org_id)) {
+        return NextResponse.json({ error: "Forbidden: invalid location group" }, { status: 403 });
+      }
+      validatedGroupId = grp.id;
+    }
+
+    // Validate workOrderId belongs to caller's organization if supplied
+    let validatedWorkOrderId: string | null = null;
+    if (workOrderId && isValidUuid(workOrderId)) {
+      const { data: wo } = await service
+        .from("work_orders")
+        .select("id, org_id")
+        .eq("id", workOrderId)
+        .maybeSingle();
+      if (!wo || !canAccessOrg(ctx, wo.org_id)) {
+        return NextResponse.json({ error: "Forbidden: invalid work order" }, { status: 403 });
+      }
+      validatedWorkOrderId = wo.id;
     }
 
     const authorizedSiteIds = targetSites.map((s) => s.id);
@@ -156,12 +163,17 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    const safeSafetyPhotoUrl = sanitizeEvidencePhotoField(safetyPhotoUrl, ctx);
+    const safeBeforePhotoUrl = sanitizeEvidencePhotoField(beforePhotoUrl, ctx);
+    const safeAfterPhotoUrl = sanitizeEvidencePhotoField(afterPhotoUrl, ctx);
+    const safeDamagePhotoUrl = sanitizeEvidencePhotoField(damagePhotoUrl, ctx);
+
     const logRows = targetSites.map((site) => {
       const cycleDays = site.cleaning_cycle_days || 15;
       const nextDue = new Date(Date.now() + cycleDays * 86400_000).toISOString().slice(0, 10);
       return {
         site_id: site.id,
-        work_order_id: workOrderId || null,
+        work_order_id: validatedWorkOrderId,
         team_id: resolvedTeamId,
         performed_by: user.id,
         performed_at: completedAtIso,
@@ -172,12 +184,12 @@ export async function POST(req: NextRequest) {
         day_number: dayNumber,
         total_days: totalDays,
         is_cycle_complete: effectiveCycleComplete,
-        safety_photo_url: isNotDone ? null : safetyPhotoUrl,
-        before_photo_url: beforePhotoUrl,
-        after_photo_url: isNotDone ? null : afterPhotoUrl,
+        safety_photo_url: isNotDone ? null : safeSafetyPhotoUrl,
+        before_photo_url: safeBeforePhotoUrl,
+        after_photo_url: isNotDone ? null : safeAfterPhotoUrl,
         damage_observed: isNotDone ? false : Boolean(damageObserved),
         damage_type: !isNotDone && damageObserved ? damageType || null : null,
-        damage_photo_url: !isNotDone && damageObserved ? damagePhotoUrl || null : null,
+        damage_photo_url: !isNotDone && damageObserved ? safeDamagePhotoUrl : null,
         latitude: latitude ?? null,
         longitude: longitude ?? null,
         gps_accuracy: gpsAccuracy ?? null,
@@ -226,7 +238,7 @@ export async function POST(req: NextRequest) {
     // Sync coordinated cleaning_visits (for explicit group logs OR sites belonging to a cleaning_location_id)
     const targetGroupIds = Array.from(
       new Set([
-        ...(selectedGroupId ? [selectedGroupId] : []),
+        ...(validatedGroupId ? [validatedGroupId] : []),
         ...targetSites.map((s: any) => s.cleaning_location_id).filter(Boolean),
       ])
     );
@@ -333,7 +345,7 @@ export async function POST(req: NextRequest) {
 
     // Sync linked Work Order AND any open cleaning work orders scheduled on or before today for these sites
     if (effectiveCycleComplete) {
-      if (workOrderId) {
+      if (validatedWorkOrderId) {
         await service
           .from("work_orders")
           .update({
@@ -341,7 +353,7 @@ export async function POST(req: NextRequest) {
             completed_at: completedAtIso,
             updated_at: completedAtIso,
           })
-          .eq("id", workOrderId);
+          .eq("id", validatedWorkOrderId);
       }
 
       await service
@@ -369,65 +381,58 @@ export async function POST(req: NextRequest) {
   }
 }
 
-const DELETE_ALLOWED_ROLES = new Set(["super_admin", "epc_admin"]);
-
 export async function DELETE(req: NextRequest) {
   try {
-    const sb = await createClient();
-    const {
-      data: { user },
-    } = await sb.auth.getUser();
+    const auth = await requireAuth({ allowedRoles: ["super_admin", "epc_admin"] });
+    if (auth.error) return auth.error;
+    const { ctx } = auth;
+    const service = ctx.service;
 
-    if (!user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    const body = await req.json().catch(() => ({}));
+    const logIds: string[] = Array.isArray(body.logIds)
+      ? body.logIds.filter((id: any) => isValidUuid(id))
+      : [];
+
+    if (logIds.length === 0) {
+      return NextResponse.json({ error: "At least one valid logId is required." }, { status: 400 });
     }
 
-    const service = createServiceClient();
-    const { data: profile } = await service
-      .from("profiles")
-      .select("id, role, org_id")
-      .eq("id", user.id)
-      .single();
+    // Fetch affected logs + owning org_id BEFORE deletion to enforce strict tenant isolation
+    const { data: toDelete } = await service
+      .from("cleaning_logs")
+      .select("id, site_id, sites(org_id)")
+      .in("id", logIds);
 
-    if (!profile || !DELETE_ALLOWED_ROLES.has(profile.role)) {
+    if (!toDelete || toDelete.length === 0) {
+      return NextResponse.json({ error: "Cleaning log(s) not found." }, { status: 404 });
+    }
+
+    const unauthorized = toDelete.some((r: any) => !canAccessOrg(ctx, r.sites?.org_id));
+    if (unauthorized) {
       return NextResponse.json(
-        { error: "Only Admins and Super Admins can delete cleaning logs." },
+        { error: "Forbidden: cannot delete cleaning logs outside your organization." },
         { status: 403 }
       );
     }
 
-    const body = await req.json().catch(() => ({}));
-    const logIds: string[] = Array.isArray(body.logIds)
-      ? body.logIds.filter((id: any) => typeof id === "string" && id.trim().length > 0)
-      : [];
-
-    if (logIds.length === 0) {
-      return NextResponse.json({ error: "At least one logId is required." }, { status: 400 });
-    }
-
-    // Fetch affected site_ids before deletion so we can keep last_cleaned_on accurate
-    const { data: toDelete } = await service
-      .from("cleaning_logs")
-      .select("id, site_id")
-      .in("id", logIds);
-
+    const authorizedLogIds = toDelete.map((r: any) => r.id);
     const affectedSiteIds = Array.from(
-      new Set((toDelete || []).map((r: any) => r.site_id).filter(Boolean))
+      new Set(toDelete.map((r: any) => r.site_id).filter(Boolean))
     ) as string[];
 
-    // Clear any execution_log_id FK references on cleaning_visits before deleting logs
     await service
       .from("cleaning_visits")
       .update({ execution_log_id: null })
-      .in("execution_log_id", logIds);
+      .in("execution_log_id", authorizedLogIds);
 
     const { error: delErr } = await service
       .from("cleaning_logs")
       .delete()
-      .in("id", logIds);
+      .in("id", authorizedLogIds);
 
     if (delErr) {
-      return NextResponse.json({ error: delErr.message }, { status: 500 });
+      console.error("[api/cleaning/log DELETE] Error:", delErr);
+      return NextResponse.json({ error: "Failed to delete cleaning log." }, { status: 500 });
     }
 
     // Recalculate last_cleaned_on for affected sites from their remaining latest completed log

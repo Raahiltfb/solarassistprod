@@ -201,19 +201,20 @@ export async function processOfflineQueue(sb: SupabaseClient): Promise<{
           if (urls.length === 0) return null;
           const resolved: string[] = [];
           for (const item of urls) {
-            if (item.startsWith("http")) {
+            if (/^https?:\/\//i.test(item) || item.startsWith("/api/storage/media?")) {
               resolved.push(item);
-            } else if (item.startsWith("data:")) {
+            } else if (/^data:image\/(jpeg|jpg|png|webp|gif|heic|heif);base64,/i.test(item)) {
               const blob = dataURLtoBlob(item);
-              const path = `cleaning/offline-${crypto.randomUUID()}-${kind}.jpg`;
+              if (blob.size > 10 * 1024 * 1024) continue;
+              const { resolveUploadOrgPrefix, buildAuthorizedMediaUrl } = await import("@/lib/photo-evidence");
+              const orgPrefix = await resolveUploadOrgPrefix(sb);
+              if (!orgPrefix) throw new Error("Missing organization context for photo upload");
+              const path = `${orgPrefix}/cleaning/offline-${crypto.randomUUID()}-${kind}.jpg`;
               const { error: upErr } = await sb.storage
                 .from("solar-uploads")
-                .upload(path, blob, { upsert: true, contentType: "image/jpeg" });
+                .upload(path, blob, { upsert: false, contentType: "image/jpeg" });
               if (upErr) throw upErr;
-              const { data: pubData } = sb.storage.from("solar-uploads").getPublicUrl(path);
-              resolved.push(pubData.publicUrl);
-            } else {
-              resolved.push(item);
+              resolved.push(buildAuthorizedMediaUrl(path));
             }
           }
           return serializePhotoUrls(resolved);
@@ -312,7 +313,6 @@ export async function processOfflineQueue(sb: SupabaseClient): Promise<{
                   .update({
                     status: "missed",
                     execution_log_id: executionLogId,
-                    planner_rationale: `Attempted — Not Completed: ${p.notDoneReason || "See remarks"}`,
                     updated_at: completedAtIso,
                   })
                   .eq("id", activeVisit.id);

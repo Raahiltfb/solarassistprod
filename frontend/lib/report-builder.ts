@@ -1,6 +1,7 @@
 import { calculateClientHealthScore } from "@/lib/client-health-score";
 import { resolveSiteCleaning } from "@/lib/cleaning-schedule-sync";
 import { sanitizeServiceEvents } from "@/lib/client-sanitizer";
+import { parsePhotoUrls } from "@/lib/photo-evidence";
 import type {
   AvailableMonthOption,
   ComparisonSeriesItem,
@@ -807,9 +808,9 @@ export async function buildMonthlyReportData({
     .filter((wo: any) => (wo.measurements_json || {}).visible_to_client !== false)
     .map((wo: any) => {
       const m = wo.measurements_json || {};
-      const beforePhotos: string[] = Array.isArray(m.before_photos) ? m.before_photos : [];
-      const afterPhotos: string[] = Array.isArray(m.after_photos) ? m.after_photos : [];
-      const fallbackEvidence: string[] = Array.isArray(wo.evidence_photos) ? wo.evidence_photos : [];
+      const beforePhotos: string[] = parsePhotoUrls(m.before_photos);
+      const afterPhotos: string[] = parsePhotoUrls(m.after_photos);
+      const fallbackEvidence: string[] = parsePhotoUrls(wo.evidence_photos);
       const resolvedBefore =
         beforePhotos.length > 0
           ? beforePhotos

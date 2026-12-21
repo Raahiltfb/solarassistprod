@@ -1,26 +1,16 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { createServiceClient } from "@/lib/supabase/server";
 import { verifyTicketResolution } from "@/lib/verification-engine";
+import { verifyCronSecret } from "@/lib/security/auth-guard";
 
 export async function GET(req: NextRequest) {
   try {
-    const authHeader = req.headers.get("authorization");
-    const secret = req.nextUrl.searchParams.get("secret");
-    const cronSecret = process.env.CRON_SECRET;
-
-    const isAuthorized =
-      !cronSecret ||
-      secret === cronSecret ||
-      authHeader === `Bearer ${cronSecret}`;
-
-    if (!isAuthorized) {
-      return NextResponse.json({ error: "unauthorized" }, { status: 401 });
+    if (!verifyCronSecret(req)) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
     const sb = createServiceClient();
 
-    // Fetch resolved / completed tickets pending verification or currently under verification.
-    // Order by created_at ASC to ensure FIFO processing and prevent older tickets from being starved.
     const { data: tickets, error: ticketErr } = await sb
       .from("tickets")
       .select(`
@@ -57,7 +47,6 @@ export async function GET(req: NextRequest) {
       let peerTel: any[] = [];
 
       if (invId) {
-        // Fetch string IDs belonging to this inverter
         const { data: invStrings } = await sb
           .from("strings")
           .select("id")
@@ -66,7 +55,6 @@ export async function GET(req: NextRequest) {
         const strIds = (invStrings || []).map((s: any) => s.id);
 
         if (strIds.length > 0) {
-          // Fetch recent post-repair string telemetry for this specific inverter's strings
           const { data: stData } = await sb
             .from("string_telemetry")
             .select("*")
@@ -107,7 +95,6 @@ export async function GET(req: NextRequest) {
           : undefined,
       });
 
-      // Apply DB state updates if verification state changed
       if (evalResult.verification_status !== ticket.verification_status || evalResult.new_status !== ticket.status) {
         const updateData: any = {
           verification_status: evalResult.verification_status,
@@ -138,9 +125,9 @@ export async function GET(req: NextRequest) {
       success: true,
       timestamp: new Date().toISOString(),
       evaluated_count: results.length,
-      results,
     });
-  } catch (err: any) {
-    return NextResponse.json({ success: false, error: err.message }, { status: 500 });
+  } catch (err) {
+    console.error("[cron/verify-resolutions] Error:", err);
+    return NextResponse.json({ success: false, error: "Verification run failed" }, { status: 500 });
   }
 }

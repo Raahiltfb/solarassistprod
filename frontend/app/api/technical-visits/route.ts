@@ -1,94 +1,94 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createClient, createServiceClient } from "@/lib/supabase/server";
 import { getTodayIST } from "@/lib/cleaning-schedule-sync";
-import { DEMO_ORG_ID } from "@/lib/demo-seed";
+import {
+  applyOrgScope,
+  canAccessOrg,
+  canClientAccessSite,
+  isValidUuid,
+  requireAuth,
+  sanitizeHttpUrlList,
+} from "@/lib/security/auth-guard";
 
 export const dynamic = "force-dynamic";
 
-const ALLOWED_LOG_ROLES = new Set(["senior_technician", "epc_admin", "super_admin"]);
-
 export async function GET(req: NextRequest) {
   try {
-    const sb = await createClient();
-    const {
-      data: { user },
-    } = await sb.auth.getUser();
-
-    if (!user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
-
-    const serviceClient = createServiceClient();
-    const { data: profile } = await serviceClient
-      .from("profiles")
-      .select("id, role, org_id, full_name")
-      .eq("id", user.id)
-      .single();
-
-    if (!profile) {
-      return NextResponse.json({ error: "Profile not found" }, { status: 403 });
-    }
+    const auth = await requireAuth({
+      allowedRoles: ["super_admin", "epc_admin", "senior_technician", "client"],
+    });
+    if (auth.error) return auth.error;
+    const { ctx } = auth;
 
     const { searchParams } = new URL(req.url);
     const siteId = searchParams.get("site_id");
-    const limit = Math.min(Number(searchParams.get("limit") || 50), 100);
+    const limit = Math.min(Math.max(1, Number(searchParams.get("limit") || 50)), 100);
 
-    let query = serviceClient
+    if (siteId && !isValidUuid(siteId)) {
+      return NextResponse.json({ error: "Invalid site_id" }, { status: 400 });
+    }
+
+    let query = ctx.service
       .from("work_orders")
-      .select("*, sites(id, name, location, capacity_kwp), profiles:technician_id(id, full_name, role)")
+      .select("*, sites(id, name, location, capacity_kwp, org_id, client_id, client_org_id), profiles:technician_id(id, full_name, role)")
       .neq("type", "cleaning")
       .eq("status", "completed")
       .order("completed_at", { ascending: false, nullsFirst: false })
       .order("created_at", { ascending: false })
       .limit(limit);
 
-    if (siteId) {
-      query = query.eq("site_id", siteId);
-    }
+    if (ctx.role === "client") {
+      let sitesQ = ctx.service.from("sites").select("id, org_id, client_id, client_org_id");
+      if (ctx.orgId) {
+        sitesQ = sitesQ.or(`client_id.eq.${ctx.user.id},client_org_id.eq.${ctx.orgId}`);
+      } else {
+        sitesQ = sitesQ.eq("client_id", ctx.user.id);
+      }
+      const { data: clientSites } = await sitesQ;
+      const allowedSiteIds = (clientSites ?? [])
+        .filter((s: any) => canClientAccessSite(ctx, s))
+        .map((s: any) => s.id);
 
-    if (profile.org_id === DEMO_ORG_ID) {
-      query = query.eq("org_id", DEMO_ORG_ID);
-    } else if (profile.role !== "super_admin" && profile.org_id) {
-      query = query.eq("org_id", profile.org_id);
-    } else if (profile.role === "super_admin") {
-      query = query.neq("org_id", DEMO_ORG_ID);
+      if (allowedSiteIds.length === 0) {
+        return NextResponse.json({ visits: [] });
+      }
+      if (siteId && !allowedSiteIds.includes(siteId)) {
+        return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+      }
+      query = query.in("site_id", siteId ? [siteId] : allowedSiteIds);
+    } else {
+      query = applyOrgScope(query, ctx);
+      if (siteId) {
+        query = query.eq("site_id", siteId);
+      }
     }
 
     const { data: rows, error } = await query;
     if (error) {
-      return NextResponse.json({ error: error.message }, { status: 500 });
+      console.error("[api/technical-visits GET] Error:", error);
+      return NextResponse.json({ error: "Failed to load technical visits" }, { status: 500 });
     }
 
-    return NextResponse.json({ visits: rows ?? [] });
-  } catch (err: any) {
-    return NextResponse.json({ error: err?.message || "Server error" }, { status: 500 });
+    const visits =
+      ctx.role === "client"
+        ? (rows ?? []).filter(
+            (r: any) => (r.measurements_json as any)?.visible_to_client !== false
+          )
+        : rows ?? [];
+
+    return NextResponse.json({ visits });
+  } catch (err) {
+    console.error("[api/technical-visits GET] Error:", err);
+    return NextResponse.json({ error: "Server error" }, { status: 500 });
   }
 }
 
 export async function POST(req: NextRequest) {
   try {
-    const sb = await createClient();
-    const {
-      data: { user },
-    } = await sb.auth.getUser();
-
-    if (!user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
-
-    const serviceClient = createServiceClient();
-    const { data: profile } = await serviceClient
-      .from("profiles")
-      .select("id, role, org_id, full_name, username")
-      .eq("id", user.id)
-      .single();
-
-    if (!profile || !ALLOWED_LOG_ROLES.has(profile.role)) {
-      return NextResponse.json(
-        { error: "Only Senior Technicians and Admins can log technical site visits." },
-        { status: 403 }
-      );
-    }
+    const auth = await requireAuth({
+      allowedRoles: ["senior_technician", "epc_admin", "super_admin"],
+    });
+    if (auth.error) return auth.error;
+    const { ctx } = auth;
 
     const body = await req.json();
     const siteId = String(body.site_id || "").trim();
@@ -110,19 +110,15 @@ export async function POST(req: NextRequest) {
     const dcVoltage = String(body.dc_voltage || "").trim();
     const acVoltage = String(body.ac_voltage || "").trim();
     const stringCurrent = String(body.string_current || "").trim();
-    const beforePhotos: string[] = Array.isArray(body.before_photos)
-      ? body.before_photos.filter((u: any) => typeof u === "string" && u.trim().length > 0)
-      : [];
-    const afterPhotos: string[] = Array.isArray(body.after_photos)
-      ? body.after_photos.filter((u: any) => typeof u === "string" && u.trim().length > 0)
-      : [];
+    const beforePhotos = sanitizeHttpUrlList(body.before_photos, ctx);
+    const afterPhotos = sanitizeHttpUrlList(body.after_photos, ctx);
     const visibleToClient = body.visible_to_client !== false;
     const resolveLinkedTicket = body.resolve_linked_ticket !== false;
     const latitude = typeof body.latitude === "number" ? body.latitude : null;
     const longitude = typeof body.longitude === "number" ? body.longitude : null;
 
-    if (!siteId) {
-      return NextResponse.json({ error: "Please select a site." }, { status: 400 });
+    if (!isValidUuid(siteId)) {
+      return NextResponse.json({ error: "Please select a valid site." }, { status: 400 });
     }
     if (!title) {
       return NextResponse.json({ error: "Please enter a short visit title." }, { status: 400 });
@@ -131,17 +127,34 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Please describe the work done and findings." }, { status: 400 });
     }
 
-    const { data: site, error: siteErr } = await serviceClient
+    const { data: site, error: siteErr } = await ctx.service
       .from("sites")
       .select("id, name, org_id")
       .eq("id", siteId)
-      .single();
+      .maybeSingle();
 
     if (siteErr || !site) {
       return NextResponse.json({ error: "Selected site not found." }, { status: 404 });
     }
+    if (!canAccessOrg(ctx, site.org_id)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
 
-    const orgId = site.org_id || profile.org_id;
+    if (ticketId) {
+      if (!isValidUuid(ticketId)) {
+        return NextResponse.json({ error: "Invalid ticket_id" }, { status: 400 });
+      }
+      const { data: linkedTicket } = await ctx.service
+        .from("tickets")
+        .select("id, org_id")
+        .eq("id", ticketId)
+        .maybeSingle();
+      if (!linkedTicket || !canAccessOrg(ctx, linkedTicket.org_id)) {
+        return NextResponse.json({ error: "Forbidden: invalid linked ticket" }, { status: 403 });
+      }
+    }
+
+    const orgId = site.org_id;
     const nowIso = new Date().toISOString();
     const todayIst = getTodayIST();
     const completedAtIso = visitDate === todayIst ? nowIso : `${visitDate}T12:00:00+05:30`;
@@ -150,9 +163,9 @@ export async function POST(req: NextRequest) {
     const measurements: Record<string, any> = {
       is_senior_technical_visit: true,
       visit_category: visitCategory,
-      logged_by_id: profile.id,
-      logged_by_name: profile.full_name || profile.username || "Senior Technician",
-      logged_by_role: profile.role,
+      logged_by_id: ctx.profile.id,
+      logged_by_name: ctx.profile.full_name || ctx.profile.username || "Senior Technician",
+      logged_by_role: ctx.profile.role,
       visible_to_client: visibleToClient,
       before_photos: beforePhotos,
       after_photos: afterPhotos,
@@ -164,14 +177,14 @@ export async function POST(req: NextRequest) {
     if (acVoltage) measurements.ac_voltage = acVoltage;
     if (stringCurrent) measurements.string_current = stringCurrent;
 
-    const { data: workOrder, error: woErr } = await serviceClient
+    const { data: workOrder, error: woErr } = await ctx.service
       .from("work_orders")
       .insert({
         org_id: orgId,
         site_id: siteId,
         ticket_id: ticketId,
-        technician_id: profile.id,
-        created_by: profile.id,
+        technician_id: ctx.profile.id,
+        created_by: ctx.profile.id,
         title,
         description: workDone,
         type: visitType,
@@ -187,26 +200,26 @@ export async function POST(req: NextRequest) {
         evidence_photos: allEvidencePhotos,
         measurements_json: measurements,
         senior_reviewed_at: nowIso,
-        senior_reviewed_by: profile.id,
+        senior_reviewed_by: ctx.profile.id,
         senior_review_outcome: "approved",
-        senior_review_notes: `Technical site visit logged directly by ${profile.full_name || "Senior Technician"}.`,
+        senior_review_notes: `Technical site visit logged directly by ${ctx.profile.full_name || "Senior Technician"}.`,
         updated_at: nowIso,
       })
       .select("*, sites(id, name)")
       .single();
 
     if (woErr || !workOrder) {
+      console.error("[api/technical-visits POST] Insert error:", woErr);
       return NextResponse.json(
-        { error: woErr?.message || "Failed to save technical visit log." },
+        { error: "Failed to save technical visit log." },
         { status: 500 }
       );
     }
 
-    // If linked to an open ticket or client visit request, attach evidence & mark physically resolved
     if (ticketId) {
       const ticketUpdates: Record<string, any> = {
         technician_remarks: workDone,
-        verified_by: profile.id,
+        verified_by: ctx.profile.id,
         verified_at: nowIso,
       };
       if (beforePhotos[0]) ticketUpdates.before_photo_url = beforePhotos[0];
@@ -218,14 +231,18 @@ export async function POST(req: NextRequest) {
         ticketUpdates.resolved_at = nowIso;
       }
 
-      await serviceClient.from("tickets").update(ticketUpdates).eq("id", ticketId);
+      await ctx.service
+        .from("tickets")
+        .update(ticketUpdates)
+        .eq("id", ticketId)
+        .eq("org_id", orgId);
 
-      await serviceClient.from("ticket_activity").insert({
+      await ctx.service.from("ticket_activity").insert({
         ticket_id: ticketId,
         activity_type: "visit_logged",
-        message: `${profile.full_name || "Senior Technician"} logged physical site visit (${visitCategory}): "${title}" with ${allEvidencePhotos.length} photo(s).${resolveLinkedTicket ? " Issue marked Physically Resolved." : ""}`,
-        actor_name: profile.full_name || profile.username || "Senior Technician",
-        actor_role: profile.role,
+        message: `${ctx.profile.full_name || "Senior Technician"} logged physical site visit (${visitCategory}): "${title}" with ${allEvidencePhotos.length} photo(s).${resolveLinkedTicket ? " Issue marked Physically Resolved." : ""}`,
+        actor_name: ctx.profile.full_name || ctx.profile.username || "Senior Technician",
+        actor_role: ctx.profile.role,
         metadata: {
           work_order_id: workOrder.id,
           visit_category: visitCategory,
@@ -242,7 +259,8 @@ export async function POST(req: NextRequest) {
         ? `Technical visit logged for ${site.name} and published to Client Portal & Reports.`
         : `Technical visit logged internally for ${site.name}.`,
     });
-  } catch (err: any) {
-    return NextResponse.json({ error: err?.message || "Server error" }, { status: 500 });
+  } catch (err) {
+    console.error("[api/technical-visits POST] Error:", err);
+    return NextResponse.json({ error: "Server error" }, { status: 500 });
   }
 }

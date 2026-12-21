@@ -1,98 +1,137 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createClient, createServiceClient } from "@/lib/supabase/server";
+import {
+  applyOrgScope,
+  canAccessOrg,
+  isValidUuid,
+  requireAuth,
+} from "@/lib/security/auth-guard";
 
 export const dynamic = "force-dynamic";
 
-export async function GET(req: NextRequest) {
+export async function GET() {
   try {
-    const sb = await createClient();
-    const {
-      data: { user },
-    } = await sb.auth.getUser();
+    const auth = await requireAuth({
+      allowedRoles: ["super_admin", "epc_admin", "senior_technician", "technician"],
+    });
+    if (auth.error) return auth.error;
+    const { ctx } = auth;
 
-    if (!user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
-
-    const service = createServiceClient();
-    const [profilesRes, membersRes, teamsRes] = await Promise.all([
-      service
+    const profilesQ = applyOrgScope(
+      ctx.service
         .from("profiles")
         .select("id, username, full_name, role, org_id, base_address, created_at")
         .eq("role", "technician")
         .order("full_name"),
-      service
-        .from("technician_team_members")
-        .select("id, team_id, technician_id"),
-      service
+      ctx
+    );
+
+    const teamsQ = applyOrgScope(
+      ctx.service
         .from("technician_teams")
         .select("id, name, color_code, is_active"),
-    ]);
+      ctx
+    );
+
+    const [profilesRes, teamsRes] = await Promise.all([profilesQ, teamsQ]);
+    const teamIds = (teamsRes.data ?? []).map((t: any) => t.id);
+
+    const membersRes =
+      teamIds.length > 0
+        ? await ctx.service
+            .from("technician_team_members")
+            .select("id, team_id, technician_id")
+            .in("team_id", teamIds)
+        : { data: [] };
 
     const teamMap = new Map<string, any>();
-    (teamsRes.data ?? []).forEach((t) => teamMap.set(t.id, t));
+    (teamsRes.data ?? []).forEach((t: any) => teamMap.set(t.id, t));
 
     const techTeamMap = new Map<string, any>();
-    (membersRes.data ?? []).forEach((m) => {
+    (membersRes.data ?? []).forEach((m: any) => {
       const team = teamMap.get(m.team_id);
       if (team) {
         techTeamMap.set(m.technician_id, team);
       }
     });
 
-    const technicians = (profilesRes.data ?? []).map((p) => ({
+    const technicians = (profilesRes.data ?? []).map((p: any) => ({
       ...p,
       assigned_team: techTeamMap.get(p.id) || null,
     }));
 
     return NextResponse.json({ technicians });
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message || "Failed to load technicians" }, { status: 500 });
+  } catch (err) {
+    console.error("[api/technicians GET] Error:", err);
+    return NextResponse.json({ error: "Failed to load technicians" }, { status: 500 });
   }
 }
 
 export async function POST(req: NextRequest) {
   try {
-    const sb = await createClient();
-    const {
-      data: { user },
-    } = await sb.auth.getUser();
-
-    if (!user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
-
-    const service = createServiceClient();
-    const { data: userProfile } = await service
-      .from("profiles")
-      .select("role, org_id")
-      .eq("id", user.id)
-      .single();
-
-    if (!userProfile || (userProfile.role !== "super_admin" && userProfile.role !== "epc_admin")) {
-      return NextResponse.json({ error: "Forbidden: Admin privileges required to add technicians" }, { status: 403 });
-    }
+    const auth = await requireAuth({
+      allowedRoles: ["super_admin", "epc_admin"],
+    });
+    if (auth.error) return auth.error;
+    const { ctx } = auth;
 
     const body = await req.json();
-    const fullName = (body.full_name || body.name || "").trim();
-    const rawUsername = (body.username || "").trim().toLowerCase().replace(/[^a-z0-9._-]/g, "");
-    const phone = (body.phone || "").trim();
-    const password = (body.password || "").trim() || "SolarAssist@1234";
-    const baseAddress = typeof body.base_address === "string" && body.base_address.trim() ? body.base_address.trim() : null;
-    const orgId = userProfile.org_id || "ac763745-aed5-469d-9956-459fb00a337e";
+    const fullName = typeof body.full_name === "string"
+      ? body.full_name.trim()
+      : typeof body.name === "string"
+      ? body.name.trim()
+      : "";
+    const rawUsername = (typeof body.username === "string" ? body.username : "")
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]/g, "");
+    const phone = typeof body.phone === "string" ? body.phone.trim() : "";
+    const password = typeof body.password === "string" ? body.password.trim() : "";
+    const baseAddress =
+      typeof body.base_address === "string" && body.base_address.trim()
+        ? body.base_address.trim()
+        : null;
+
+    if (!ctx.orgId) {
+      return NextResponse.json(
+        { error: "Organization context is required to create technicians" },
+        { status: 400 }
+      );
+    }
 
     if (!fullName || fullName.length < 2) {
       return NextResponse.json({ error: "Full name must be at least 2 characters" }, { status: 400 });
     }
 
     if (!rawUsername || rawUsername.length < 2) {
-      return NextResponse.json({ error: "A valid username (min 2 characters) is required" }, { status: 400 });
+      return NextResponse.json(
+        { error: "A valid username (min 2 characters) is required" },
+        { status: 400 }
+      );
+    }
+
+    if (password.length < 8) {
+      return NextResponse.json(
+        { error: "A password of at least 8 characters is required" },
+        { status: 400 }
+      );
+    }
+
+    // Check username collision upfront and NEVER overwrite existing accounts
+    const { data: existingProf } = await ctx.service
+      .from("profiles")
+      .select("id")
+      .ilike("username", rawUsername)
+      .maybeSingle();
+
+    if (existingProf) {
+      return NextResponse.json(
+        { error: `Username "${rawUsername}" already exists` },
+        { status: 409 }
+      );
     }
 
     const internalAuthEmail = `${rawUsername}@solarassist.co.in`;
-
-    // 1. Create or fetch Auth user in Supabase
-    const { data: authData, error: authErr } = await service.auth.admin.createUser({
+    const { data: authData, error: authErr } = await ctx.service.auth.admin.createUser({
       email: internalAuthEmail,
       password,
       email_confirm: true,
@@ -104,50 +143,22 @@ export async function POST(req: NextRequest) {
       },
     });
 
-    let userId: string;
-
-    if (authErr) {
-      if (authErr.message.toLowerCase().includes("already registered") || authErr.message.toLowerCase().includes("unique constraint")) {
-        const { data: existingProf } = await service
-          .from("profiles")
-          .select("id")
-          .ilike("username", rawUsername)
-          .maybeSingle();
-
-        if (existingProf) {
-          await service
-            .from("profiles")
-            .update({
-              full_name: fullName,
-              username: rawUsername,
-              email: null,
-              role: "technician",
-              base_address: baseAddress,
-              updated_at: new Date().toISOString(),
-            })
-            .eq("id", existingProf.id);
-
-          return NextResponse.json({
-            success: true,
-            message: `Updated existing technician ${fullName} (${rawUsername})`,
-            technician: { id: existingProf.id, username: rawUsername, full_name: fullName, role: "technician" },
-          });
-        } else {
-          return NextResponse.json({ error: `Username "${rawUsername}" already exists` }, { status: 400 });
-        }
-      } else {
-        return NextResponse.json({ error: `Failed to create technician login: ${authErr.message}` }, { status: 400 });
-      }
-    } else {
-      userId = authData.user.id;
+    if (authErr || !authData?.user) {
+      const isConflict =
+        authErr?.message?.toLowerCase().includes("already registered") ||
+        authErr?.message?.toLowerCase().includes("unique constraint");
+      return NextResponse.json(
+        { error: isConflict ? `Username "${rawUsername}" already exists` : "Failed to create technician login" },
+        { status: isConflict ? 409 : 400 }
+      );
     }
 
-    // 2. Ensure profile record is inserted/upserted in public.profiles (username-only, no email)
-    const { data: profile, error: profErr } = await service
+    const userId = authData.user.id;
+    const { data: profile, error: profErr } = await ctx.service
       .from("profiles")
       .upsert({
         id: userId,
-        org_id: orgId,
+        org_id: ctx.orgId,
         username: rawUsername,
         email: null,
         full_name: fullName,
@@ -155,67 +166,83 @@ export async function POST(req: NextRequest) {
         base_address: baseAddress,
         updated_at: new Date().toISOString(),
       })
-      .select()
+      .select("id, org_id, username, full_name, role, base_address, created_at")
       .single();
 
     if (profErr) {
-      return NextResponse.json({ error: `Failed to create profile: ${profErr.message}` }, { status: 500 });
+      await ctx.service.auth.admin.deleteUser(userId).catch(() => null);
+      console.error("[api/technicians POST] Profile upsert error:", profErr);
+      return NextResponse.json({ error: "Failed to create technician profile" }, { status: 500 });
     }
 
-    return NextResponse.json({
-      success: true,
-      message: `Technician ${fullName} created successfully`,
-      technician: profile,
-    }, { status: 201 });
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message || "Internal server error" }, { status: 500 });
+    return NextResponse.json(
+      {
+        success: true,
+        message: `Technician ${fullName} created successfully`,
+        technician: profile,
+      },
+      { status: 201 }
+    );
+  } catch (err) {
+    console.error("[api/technicians POST] Error:", err);
+    return NextResponse.json({ error: "Internal server error" }, { status: 500 });
   }
 }
 
 export async function DELETE(req: NextRequest) {
   try {
-    const sb = await createClient();
-    const {
-      data: { user },
-    } = await sb.auth.getUser();
-
-    if (!user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
-
-    const service = createServiceClient();
-    const { data: userProfile } = await service
-      .from("profiles")
-      .select("role")
-      .eq("id", user.id)
-      .single();
-
-    if (!userProfile || (userProfile.role !== "super_admin" && userProfile.role !== "epc_admin")) {
-      return NextResponse.json({ error: "Forbidden: Admin privileges required" }, { status: 403 });
-    }
+    const auth = await requireAuth({
+      allowedRoles: ["super_admin", "epc_admin"],
+    });
+    if (auth.error) return auth.error;
+    const { ctx } = auth;
 
     const { searchParams } = new URL(req.url);
     const techId = searchParams.get("id");
 
-    if (!techId) {
-      return NextResponse.json({ error: "Technician ID is required" }, { status: 400 });
+    if (!isValidUuid(techId)) {
+      return NextResponse.json({ error: "Valid technician ID is required" }, { status: 400 });
     }
 
-    // Remove team memberships
-    await service.from("technician_team_members").delete().eq("technician_id", techId);
+    if (techId === ctx.user.id) {
+      return NextResponse.json({ error: "Cannot delete your own account" }, { status: 400 });
+    }
 
-    // Delete profile
-    const { error: delProfErr } = await service.from("profiles").delete().eq("id", techId);
+    const { data: targetProfile } = await ctx.service
+      .from("profiles")
+      .select("id, role, org_id")
+      .eq("id", techId)
+      .maybeSingle();
+
+    if (!targetProfile) {
+      return NextResponse.json({ error: "Technician not found" }, { status: 404 });
+    }
+
+    // Strict role & tenant isolation: only technicians within the caller's organization may be deleted here
+    if (targetProfile.role !== "technician") {
+      return NextResponse.json(
+        { error: "Forbidden: target account is not a technician" },
+        { status: 403 }
+      );
+    }
+
+    if (!canAccessOrg(ctx, targetProfile.org_id)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+
+    await ctx.service.from("technician_team_members").delete().eq("technician_id", techId);
+
+    const { error: delProfErr } = await ctx.service.from("profiles").delete().eq("id", techId);
     if (delProfErr) {
-      return NextResponse.json({ error: delProfErr.message }, { status: 500 });
+      console.error("[api/technicians DELETE] Error:", delProfErr);
+      return NextResponse.json({ error: "Failed to delete technician" }, { status: 500 });
     }
 
-    // Delete auth user
-    await service.auth.admin.deleteUser(techId).catch(() => null);
+    await ctx.service.auth.admin.deleteUser(techId).catch(() => null);
 
     return NextResponse.json({ success: true, message: "Technician removed" });
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message || "Internal server error" }, { status: 500 });
+  } catch (err) {
+    console.error("[api/technicians DELETE] Error:", err);
+    return NextResponse.json({ error: "Internal server error" }, { status: 500 });
   }
 }
-

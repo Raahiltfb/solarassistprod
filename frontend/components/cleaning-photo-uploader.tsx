@@ -66,6 +66,17 @@ export function CleaningPhotoUploader({
       let localFallbackCount = 0;
 
       for (const file of files) {
+        const {
+          validateImageUploadFile,
+          resolveUploadOrgPrefix,
+          buildAuthorizedMediaUrl,
+        } = await import("@/lib/photo-evidence");
+        const check = validateImageUploadFile(file);
+        if (!check.ok) {
+          toast.error(`${file.name}: ${check.error}`);
+          continue;
+        }
+
         if (!navigator.onLine) {
           if (allowOfflineFallback) {
             const dataUrl = await readFileAsDataUrl(file);
@@ -78,11 +89,15 @@ export function CleaningPhotoUploader({
         }
 
         try {
-          const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
-          const path = `cleaning/${crypto.randomUUID()}-${kind}-${safeName}`;
+          const orgPrefix = await resolveUploadOrgPrefix(sb);
+          if (!orgPrefix) {
+            toast.error("Unable to verify organization context for upload.");
+            continue;
+          }
+          const path = `${orgPrefix}/cleaning/${crypto.randomUUID()}-${kind}.${check.ext}`;
           const { error } = await sb.storage
             .from("solar-uploads")
-            .upload(path, file, { upsert: true });
+            .upload(path, file, { upsert: false, contentType: check.contentType });
 
           if (error) {
             if (allowOfflineFallback) {
@@ -95,10 +110,7 @@ export function CleaningPhotoUploader({
             continue;
           }
 
-          const { data } = sb.storage.from("solar-uploads").getPublicUrl(path);
-          if (data?.publicUrl) {
-            uploadedUrls.push(data.publicUrl);
-          }
+          uploadedUrls.push(buildAuthorizedMediaUrl(path));
         } catch {
           if (allowOfflineFallback) {
             const dataUrl = await readFileAsDataUrl(file);
@@ -200,7 +212,7 @@ export function CleaningPhotoUploader({
               <span className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded bg-black/70 text-[10px] font-mono text-white">
                 #{idx + 1}
               </span>
-              {url.startsWith("http") && (
+              {(url.startsWith("http") || url.startsWith("/api/storage/media?")) && (
                 <a
                   href={url}
                   target="_blank"

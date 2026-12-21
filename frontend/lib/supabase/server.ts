@@ -28,7 +28,7 @@ function getSupabaseServiceKey(): string {
   if (envKey && envKey.length > 20) {
     return envKey;
   }
-  return "";
+  throw new Error("SUPABASE_SERVICE_ROLE_KEY environment variable is not configured.");
 }
 
 export async function createClient() {

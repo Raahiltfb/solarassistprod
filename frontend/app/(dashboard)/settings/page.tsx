@@ -17,6 +17,11 @@ export default async function SettingsPage() {
   // Client Role Account Settings:
   // Overhauled view showing ONLY username, site name, and the option to change password.
   // Integrations, API keys, sub-navigation tabs and developer options are excluded.
+  if (profile?.role === "technician") {
+    const { redirect } = await import("next/navigation");
+    redirect("/technician/route");
+  }
+
   if (profile?.role === "senior_technician") {
     return (
       <div className="max-w-2xl mx-auto space-y-6" data-testid="senior-tech-settings-page">
@@ -56,7 +61,7 @@ export default async function SettingsPage() {
     let sitesQuery = serviceClient.from("sites").select("id, name").order("name");
     if (profile.org_id) {
       sitesQuery = sitesQuery.or(
-        `client_id.eq.${profile.id},client_org_id.eq.${profile.org_id},org_id.eq.${profile.org_id}`
+        `client_id.eq.${profile.id},client_org_id.eq.${profile.org_id}`
       ).limit(25);
     } else {
       sitesQuery = sitesQuery.eq("client_id", profile.id).limit(25);

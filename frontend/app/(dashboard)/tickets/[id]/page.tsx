@@ -155,8 +155,9 @@ export default function TicketDetailsPage({
 
       setTicket(enrichedTicket);
       setRemarks(targetTicket.technician_remarks || "");
-      setBeforePhoto(targetTicket.before_photo_url || "");
-      setAfterPhoto(targetTicket.after_photo_url || "");
+      const { toAuthorizedPhotoUrl } = await import("@/lib/photo-evidence");
+      setBeforePhoto(targetTicket.before_photo_url ? toAuthorizedPhotoUrl(targetTicket.before_photo_url) : "");
+      setAfterPhoto(targetTicket.after_photo_url ? toAuthorizedPhotoUrl(targetTicket.after_photo_url) : "");
     }
   }
 
@@ -187,24 +188,39 @@ export default function TicketDetailsPage({
   }
 
   async function uploadPhoto(file: File, kind: "before" | "after") {
+    const {
+      validateImageUploadFile,
+      resolveUploadOrgPrefix,
+      buildAuthorizedMediaUrl,
+    } = await import("@/lib/photo-evidence");
+    const check = validateImageUploadFile(file);
+    if (!check.ok) {
+      toast.error(check.error);
+      return;
+    }
     setUploadingKind(kind);
     try {
-      const path = `tickets/${crypto.randomUUID()}-${kind}-${file.name}`;
+      const orgPrefix = await resolveUploadOrgPrefix(supabase, ticket?.org_id);
+      if (!orgPrefix) {
+        toast.error("Unable to verify organization context for upload.");
+        return;
+      }
+      const path = `${orgPrefix}/tickets/${crypto.randomUUID()}-${kind}.${check.ext}`;
       const { error } = await supabase.storage
         .from("solar-uploads")
-        .upload(path, file, { upsert: true });
+        .upload(path, file, { upsert: false, contentType: check.contentType });
 
       if (error) {
         toast.error(error.message);
         return;
       }
 
-      const { data } = supabase.storage.from("solar-uploads").getPublicUrl(path);
+      const mediaUrl = buildAuthorizedMediaUrl(path);
 
       if (kind === "before") {
-        setBeforePhoto(data.publicUrl);
+        setBeforePhoto(mediaUrl);
       } else {
-        setAfterPhoto(data.publicUrl);
+        setAfterPhoto(mediaUrl);
       }
 
       toast.success(`${kind === "before" ? "Before Work" : "After Work"} photo uploaded`);
@@ -469,7 +485,17 @@ export default function TicketDetailsPage({
                 )}
                 {Array.isArray(linkedWorkOrder.evidence_photos) && linkedWorkOrder.evidence_photos.length > 0 && (
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
-                    {linkedWorkOrder.evidence_photos.map((url: string, idx: number) => (
+                    {linkedWorkOrder.evidence_photos
+                      .filter((u: unknown): u is string => typeof u === "string" && u.trim().length > 0)
+                      .map((u: string) => {
+                        const t = u.trim();
+                        if (t.startsWith("/api/storage/media?")) return t;
+                        const m = t.match(/\/storage\/v1\/object\/(?:public|sign|authenticated)\/solar-uploads\/([^?#]+)/i);
+                        if (m && m[1]) return `/api/storage/media?path=${encodeURIComponent(decodeURIComponent(m[1]))}`;
+                        return /^https?:\/\//i.test(t) ? t : "";
+                      })
+                      .filter(Boolean)
+                      .map((url: string, idx: number) => (
                       <a key={idx} href={url} target="_blank" rel="noopener noreferrer" className="block rounded border overflow-hidden">
                         <img src={url} alt={`Evidence ${idx + 1}`} className="w-full h-24 object-cover" />
                       </a>

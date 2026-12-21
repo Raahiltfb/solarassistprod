@@ -66,6 +66,10 @@ export async function GET() {
       .in("role", ["technician", "senior_technician"])
       .order("full_name");
 
+    if (!isSuper && !orgId) {
+      return NextResponse.json({ error: "Forbidden: organization assignment required" }, { status: 403 });
+    }
+
     if (!isSuper && orgId) {
       allSitesQ = allSitesQ.eq("org_id", orgId);
       ticketsQ = ticketsQ.eq("org_id", orgId);

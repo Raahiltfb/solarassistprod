@@ -28,10 +28,16 @@ export default async function UsersPage() {
   }
 
   const isDemoOrg = currentProfile.org_id === DEMO_ORG_ID;
+  const isSuperAdmin = currentProfile.role === "super_admin";
+  if (!isSuperAdmin && !currentProfile.org_id) {
+    redirect("/dashboard");
+  }
   const scopeOrg = (q: any) =>
     isDemoOrg
       ? q.eq("org_id", DEMO_ORG_ID)
-      : q.or(`org_id.is.null,org_id.neq.${DEMO_ORG_ID}`);
+      : isSuperAdmin
+      ? q.or(`org_id.is.null,org_id.neq.${DEMO_ORG_ID}`)
+      : q.eq("org_id", currentProfile.org_id);
 
   const [usersRes, sitesRes, locsRes, teamsRes, membersRes] = await Promise.all([
     scopeOrg(

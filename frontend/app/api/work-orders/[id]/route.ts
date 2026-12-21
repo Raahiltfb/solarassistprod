@@ -1,15 +1,21 @@
 import { NextResponse } from "next/server";
-import { createServiceClient, createClient } from "@/lib/supabase/server";
+import { canAccessOrg, canClientAccessSite, isValidUuid, requireAuth } from "@/lib/security/auth-guard";
 
 export async function GET(
-  req: Request,
+  _req: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const { id } = await params;
-    const sb = process.env.SUPABASE_SERVICE_ROLE_KEY ? createServiceClient() : await createClient();
+    const auth = await requireAuth();
+    if (auth.error) return auth.error;
+    const { ctx } = auth;
 
-    const { data: woData, error } = await sb
+    const { id } = await params;
+    if (!isValidUuid(id)) {
+      return NextResponse.json({ error: "Invalid work order id" }, { status: 400 });
+    }
+
+    const { data: woData, error } = await ctx.service
       .from("work_orders")
       .select(`
         *,
@@ -20,14 +26,42 @@ export async function GET(
       .maybeSingle();
 
     if (error || !woData) {
-      return NextResponse.json({ error: "Service Request Not Found", id }, { status: 404 });
+      return NextResponse.json({ error: "Service Request Not Found" }, { status: 404 });
+    }
+
+    if (ctx.role === "client") {
+      if (!canClientAccessSite(ctx, (woData as any).sites)) {
+        return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+      }
+    } else if (ctx.role === "technician") {
+      if (!canAccessOrg(ctx, woData.org_id)) {
+        return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+      }
+      let authorized = woData.technician_id === ctx.user.id;
+      if (!authorized && woData.team_id) {
+        const { data: tm } = await ctx.service
+          .from("technician_team_members")
+          .select("team_id")
+          .eq("team_id", woData.team_id)
+          .eq("technician_id", ctx.user.id)
+          .maybeSingle();
+        authorized = Boolean(tm);
+      }
+      if (!authorized) {
+        return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+      }
+    } else {
+      if (!canAccessOrg(ctx, woData.org_id)) {
+        return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+      }
     }
 
     let assignedTechProfile = null;
     if (woData.technician_id) {
-      const { data: techProf } = await sb
+      const cols = ctx.role === "client" ? "id, full_name" : "id, full_name, email, phone";
+      const { data: techProf } = await ctx.service
         .from("profiles")
-        .select("id, full_name, email, phone")
+        .select(cols)
         .eq("id", woData.technician_id)
         .maybeSingle();
       assignedTechProfile = techProf;
@@ -40,7 +74,8 @@ export async function GET(
         profiles: assignedTechProfile,
       },
     });
-  } catch (err: any) {
-    return NextResponse.json({ error: err?.message || "Server error" }, { status: 500 });
+  } catch (err) {
+    console.error("[api/work-orders/[id]] Error:", err);
+    return NextResponse.json({ error: "Server error" }, { status: 500 });
   }
 }

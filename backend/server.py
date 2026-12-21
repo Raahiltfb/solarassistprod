@@ -94,8 +94,31 @@ async def health_check():
     """Aggregate health and diagnostics endpoint."""
     return get_readiness_payload()
 
+import hmac
+from fastapi import Header, HTTPException, status
+from typing import Optional
+
+def _verify_cron_bearer(authorization: Optional[str]) -> None:
+    """Fail-closed constant-time bearer verification for backend operational endpoints."""
+    cron_secret = (os.getenv("CRON_SECRET") or "").strip()
+    if not cron_secret or len(cron_secret) < 16:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="CRON_SECRET is not configured on backend."
+        )
+    expected = f"Bearer {cron_secret}"
+    if not authorization or not hmac.compare_digest(authorization, expected):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Unauthorized."
+        )
+
 @api_router.post("/status", response_model=StatusCheck)
-async def create_status_check(input: StatusCheckCreate):
+async def create_status_check(
+    input: StatusCheckCreate,
+    authorization: Optional[str] = Header(None),
+):
+    _verify_cron_bearer(authorization)
     if not db:
         raise HTTPException(status_code=503, detail="MongoDB not configured")
     status_dict = input.model_dump()
@@ -109,7 +132,8 @@ async def create_status_check(input: StatusCheckCreate):
     return status_obj
 
 @api_router.get("/status", response_model=List[StatusCheck])
-async def get_status_checks():
+async def get_status_checks(authorization: Optional[str] = Header(None)):
+    _verify_cron_bearer(authorization)
     if not db:
         return []
     # Exclude MongoDB's _id field from the query results
@@ -122,9 +146,6 @@ async def get_status_checks():
     
     return status_checks
 
-from fastapi import Header, HTTPException, status
-from typing import Optional
-
 class SyncRequest(BaseModel):
     trigger_source: str = "manual"
     oem_filter: Optional[str] = None
@@ -133,17 +154,10 @@ class SyncRequest(BaseModel):
 async def trigger_manual_sync(
     background_tasks: BackgroundTasks,
     payload: SyncRequest = None,
-    authorization: str = Header(None)
+    authorization: Optional[str] = Header(None)
 ):
     """Trigger a sync cycle for all active OEM integrations in the background."""
-    cron_secret = os.getenv("CRON_SECRET")
-    if cron_secret:
-        expected = f"Bearer {cron_secret}"
-        if not authorization or authorization != expected:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Unauthorized: Invalid CRON_SECRET token."
-            )
+    _verify_cron_bearer(authorization)
             
     trigger_source = payload.trigger_source if payload else "manual"
     oem_filter = payload.oem_filter if payload else None
@@ -158,12 +172,17 @@ async def trigger_manual_sync(
 # Include the router in the main app
 app.include_router(api_router)
 
+_cors_origins = [
+    o.strip()
+    for o in os.environ.get("CORS_ORIGINS", "https://app.solarassist.co.in").split(",")
+    if o.strip() and o.strip() != "*"
+]
 app.add_middleware(
     CORSMiddleware,
     allow_credentials=True,
-    allow_origins=os.environ.get('CORS_ORIGINS', '*').split(','),
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=_cors_origins or ["https://app.solarassist.co.in"],
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 
 # Configure logging

@@ -215,6 +215,8 @@ export function Shell({ profile, children }: { profile: Profile; children: React
     document.cookie = "demo-mode=; path=/; max-age=0; expires=Thu, 01 Jan 1970 00:00:00 GMT";
     try {
       localStorage.removeItem("user-role");
+      localStorage.removeItem("solarassist_offline_queue_v1");
+      localStorage.removeItem("solarassist_cached_today_route_v1");
     } catch (e) {}
     await createClient().auth.signOut();
     window.location.href = "/login";

@@ -52,7 +52,7 @@ import {
 } from "recharts";
 import { cn, kWh, formatDate, formatDateTime } from "@/lib/utils";
 import { sanitizeClientRemarks } from "@/lib/client-sanitizer";
-import { parsePhotoUrls } from "@/lib/photo-evidence";
+import { parsePhotoUrls, toAuthorizedPhotoUrl } from "@/lib/photo-evidence";
 import { ClientEvidenceViewer } from "@/components/client-evidence-viewer";
 
 export interface ReportSiteData {
@@ -1744,20 +1744,24 @@ export function ClientReportView({
           <div className={cn("space-y-4", !openSections.technical_visits && "hidden print:block")}>
             {technicalVisits.map((tv) => {
               const visitPhotos: Array<{ url: string; tag: string; tone: string }> = [];
-              tv.before_photos.forEach((url, idx) =>
+              tv.before_photos.forEach((rawUrl, idx) => {
+                const url = toAuthorizedPhotoUrl(rawUrl);
+                if (!url) return;
                 visitPhotos.push({
                   url,
                   tag: tv.before_photos.length > 1 ? `Before Work (${idx + 1})` : "Before Work",
                   tone: "bg-amber-500/10 text-amber-700 border-amber-500/20 print:bg-amber-50 print:text-amber-800 print:border-amber-300",
-                })
-              );
-              tv.after_photos.forEach((url, idx) =>
+                });
+              });
+              tv.after_photos.forEach((rawUrl, idx) => {
+                const url = toAuthorizedPhotoUrl(rawUrl);
+                if (!url) return;
                 visitPhotos.push({
                   url,
                   tag: tv.after_photos.length > 1 ? `After Work (${idx + 1})` : "After Work",
                   tone: "bg-emerald-500/10 text-emerald-700 border-emerald-500/20 print:bg-emerald-50 print:text-emerald-800 print:border-emerald-300",
-                })
-              );
+                });
+              });
 
               return (
                 <div

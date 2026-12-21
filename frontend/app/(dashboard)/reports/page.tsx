@@ -52,9 +52,14 @@ export default async function ReportsPage({
   if (isDemoOrg) {
     sitesQuery = sitesQuery.eq("org_id", DEMO_ORG_ID);
     clientsQuery = clientsQuery.eq("org_id", DEMO_ORG_ID);
-  } else {
+  } else if (profile.role === "super_admin") {
     sitesQuery = sitesQuery.neq("org_id", DEMO_ORG_ID);
     clientsQuery = clientsQuery.or(`org_id.is.null,org_id.neq.${DEMO_ORG_ID}`);
+  } else if (profile.org_id) {
+    sitesQuery = sitesQuery.eq("org_id", profile.org_id);
+    clientsQuery = clientsQuery.eq("org_id", profile.org_id);
+  } else {
+    redirect("/dashboard");
   }
 
   const [sitesRes, clientsRes, orgRes] = await Promise.all([

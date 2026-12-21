@@ -1,60 +1,72 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createClient, createServiceClient } from "@/lib/supabase/server";
+import {
+  applyOrgScope,
+  canAccessOrg,
+  canAccessSite,
+  isValidUuid,
+  requireAuth,
+} from "@/lib/security/auth-guard";
 
 export const dynamic = "force-dynamic";
 
+async function getAuthorizedSiteIds(ctx: NonNullable<Awaited<ReturnType<typeof requireAuth>>["ctx"]>): Promise<string[]> {
+  if (ctx.role === "client") {
+    let q = ctx.service.from("sites").select("id, org_id, client_id, client_org_id");
+    q = applyOrgScope(q, ctx, "org_id");
+    const { data } = await q;
+    return (data ?? [])
+      .filter((s: any) => canAccessSite(ctx, s))
+      .map((s: any) => s.id);
+  }
+
+  let q = ctx.service.from("sites").select("id");
+  q = applyOrgScope(q, ctx, "org_id");
+  const { data } = await q;
+  return (data ?? []).map((s: any) => s.id);
+}
+
 export async function GET(req: NextRequest) {
   try {
-    const sb = await createClient();
-    const {
-      data: { user },
-    } = await sb.auth.getUser();
-
-    if (!user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
-
-    const serviceClient = createServiceClient();
-    const { data: profile } = await serviceClient
-      .from("profiles")
-      .select("*")
-      .eq("id", user.id)
-      .single();
-
-    if (!profile) {
-      return NextResponse.json({ error: "Profile not found" }, { status: 403 });
-    }
+    const auth = await requireAuth({
+      allowedRoles: ["super_admin", "epc_admin", "senior_technician", "client"],
+    });
+    if (auth.error) return auth.error;
+    const { ctx } = auth;
 
     const { searchParams } = new URL(req.url);
     const siteId = searchParams.get("site_id");
-    const month = searchParams.get("month"); // e.g. "2026-10"
+    const month = searchParams.get("month");
     const action = searchParams.get("action") || "status";
 
-    // Permission check for client
-    if (profile.role === "client" && siteId && siteId !== "all") {
-      const { data: site } = await serviceClient
+    if (siteId && siteId !== "all") {
+      if (!isValidUuid(siteId)) {
+        return NextResponse.json({ error: "Invalid site_id" }, { status: 400 });
+      }
+      const { data: site } = await ctx.service
         .from("sites")
         .select("id, client_id, client_org_id, org_id")
         .eq("id", siteId)
-        .single();
+        .maybeSingle();
 
       if (!site) {
         return NextResponse.json({ error: "Site not found" }, { status: 404 });
       }
-
-      const hasAccess =
-        site.client_id === profile.id ||
-        (profile.org_id && (site.client_org_id === profile.org_id || site.org_id === profile.org_id));
-
-      if (!hasAccess) {
+      if (!canAccessSite(ctx, site)) {
         return NextResponse.json({ error: "Access denied to this site" }, { status: 403 });
       }
     }
 
+    const allowedSiteIds = await getAuthorizedSiteIds(ctx);
+
     if (action === "list") {
-      let query = serviceClient
+      if (allowedSiteIds.length === 0) {
+        return NextResponse.json({ reports: [] });
+      }
+
+      let query = ctx.service
         .from("monthly_report_records")
         .select("*")
+        .in("site_id", allowedSiteIds)
         .order("year_month", { ascending: false });
 
       if (siteId && siteId !== "all") {
@@ -63,25 +75,29 @@ export async function GET(req: NextRequest) {
 
       const { data: records, error } = await query;
       if (error) {
-        return NextResponse.json({ error: error.message }, { status: 500 });
+        console.error("[api/reports/monthly GET list] Error:", error);
+        return NextResponse.json({ error: "Failed to load reports" }, { status: 500 });
       }
 
       return NextResponse.json({ reports: records ?? [] });
     }
 
-    // Single month status check
     if (month) {
-      let query = serviceClient
-        .from("monthly_report_records")
-        .select("*")
-        .eq("year_month", month);
+      let record = null;
+      if (allowedSiteIds.length > 0) {
+        let query = ctx.service
+          .from("monthly_report_records")
+          .select("*")
+          .eq("year_month", month)
+          .in("site_id", allowedSiteIds);
 
-      if (siteId && siteId !== "all") {
-        query = query.eq("site_id", siteId);
+        if (siteId && siteId !== "all") {
+          query = query.eq("site_id", siteId);
+        }
+
+        const { data: records } = await query.limit(1);
+        record = records?.[0] || null;
       }
-
-      const { data: records } = await query.limit(1);
-      const record = records?.[0] || null;
 
       return NextResponse.json({
         year_month: month,
@@ -94,23 +110,20 @@ export async function GET(req: NextRequest) {
     }
 
     return NextResponse.json({ ok: true });
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message || "Internal server error" }, { status: 500 });
+  } catch (err) {
+    console.error("[api/reports/monthly GET] Error:", err);
+    return NextResponse.json({ error: "Internal server error" }, { status: 500 });
   }
 }
 
 export async function POST(req: NextRequest) {
   try {
-    const sb = await createClient();
-    const {
-      data: { user },
-    } = await sb.auth.getUser();
+    const auth = await requireAuth({
+      allowedRoles: ["super_admin", "epc_admin"],
+    });
+    if (auth.error) return auth.error;
+    const { ctx } = auth;
 
-    if (!user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
-
-    const serviceClient = createServiceClient();
     const body = await req.json();
     const {
       site_id,
@@ -129,12 +142,31 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Missing required report parameters" }, { status: 400 });
     }
 
-    // Upsert report record into monthly_report_records
-    const { data: record, error } = await serviceClient
+    const normalizedSiteId = site_id && site_id !== "all" ? site_id : null;
+    if (normalizedSiteId) {
+      if (!isValidUuid(normalizedSiteId)) {
+        return NextResponse.json({ error: "Invalid site_id" }, { status: 400 });
+      }
+      const { data: site } = await ctx.service
+        .from("sites")
+        .select("id, org_id")
+        .eq("id", normalizedSiteId)
+        .maybeSingle();
+      if (!site) {
+        return NextResponse.json({ error: "Site not found" }, { status: 404 });
+      }
+      if (!canAccessOrg(ctx, site.org_id)) {
+        return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+      }
+    } else if (!ctx.isSuperAdmin) {
+      return NextResponse.json({ error: "site_id is required" }, { status: 400 });
+    }
+
+    const { data: record, error } = await ctx.service
       .from("monthly_report_records")
       .upsert(
         {
-          site_id: site_id && site_id !== "all" ? site_id : null,
+          site_id: normalizedSiteId,
           year_month,
           month_label,
           period_start,
@@ -142,7 +174,7 @@ export async function POST(req: NextRequest) {
           total_generation_kwh: Number(total_generation_kwh || 0),
           specific_yield: Number(specific_yield || 0),
           performance_ratio: performance_ratio ? Number(performance_ratio) : null,
-          is_contractual_record,
+          is_contractual_record: Boolean(is_contractual_record),
           template_version: "v2",
           generation_status: "ready",
           metadata,
@@ -154,11 +186,13 @@ export async function POST(req: NextRequest) {
       .single();
 
     if (error) {
-      return NextResponse.json({ error: error.message }, { status: 500 });
+      console.error("[api/reports/monthly POST] Error:", error);
+      return NextResponse.json({ error: "Failed to save report record" }, { status: 500 });
     }
 
     return NextResponse.json({ success: true, record });
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message || "Internal server error" }, { status: 500 });
+  } catch (err) {
+    console.error("[api/reports/monthly POST] Error:", err);
+    return NextResponse.json({ error: "Internal server error" }, { status: 500 });
   }
 }

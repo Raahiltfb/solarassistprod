@@ -46,11 +46,17 @@ export default async function ClientReportsPage({
   if (profile.role === "client") {
     if (profile.org_id) {
       sitesQuery = sitesQuery
-        .or(`client_id.eq.${profile.id},client_org_id.eq.${profile.org_id},org_id.eq.${profile.org_id}`)
+        .or(`client_id.eq.${profile.id},client_org_id.eq.${profile.org_id}`)
         .limit(25);
     } else {
       sitesQuery = sitesQuery.eq("client_id", profile.id).limit(25);
     }
+  } else if (profile.role === "super_admin") {
+    sitesQuery = sitesQuery.neq("org_id", "d0000000-0000-4000-a000-000000000001").limit(50);
+  } else if (profile.org_id) {
+    sitesQuery = sitesQuery.eq("org_id", profile.org_id).limit(50);
+  } else {
+    redirect("/login");
   }
   const { data: sitesRes } = await sitesQuery;
   const sites = sitesRes ?? [];

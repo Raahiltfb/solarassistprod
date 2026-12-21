@@ -81,6 +81,12 @@ export default async function ClientSiteDetailPage({ params }: { params: Promise
       orClauses.push(`cleaning_location_id.in.(${approverLocIds.join(",")})`);
     }
     siteQuery = siteQuery.or(orClauses.join(","));
+  } else if (profile.role === "super_admin") {
+    siteQuery = siteQuery.neq("org_id", "d0000000-0000-4000-a000-000000000001");
+  } else if (profile.org_id) {
+    siteQuery = siteQuery.eq("org_id", profile.org_id);
+  } else {
+    notFound();
   }
   const { data: site } = await siteQuery.maybeSingle();
 
@@ -176,10 +182,25 @@ export default async function ClientSiteDetailPage({ params }: { params: Promise
 
   async function acknowledgeCleaning(formData: FormData) {
     "use server";
+    const { requireAuth, canAccessSite, isValidUuid } = await import("@/lib/security/auth-guard");
+    const auth = await requireAuth({
+      allowedRoles: ["client", "super_admin", "epc_admin", "senior_technician"],
+    });
+    if (auth.error) return;
+    const { ctx } = auth;
+
     const logId = formData.get("logId") as string;
-    if (!logId) return;
-    const sbService = createServiceClient();
-    await sbService
+    if (!isValidUuid(logId)) return;
+
+    const { data: logRow } = await ctx.service
+      .from("cleaning_logs")
+      .select("id, sites(id, org_id, client_id, client_org_id)")
+      .eq("id", logId)
+      .maybeSingle();
+
+    if (!logRow || !canAccessSite(ctx, (logRow as any).sites)) return;
+
+    await ctx.service
       .from("cleaning_logs")
       .update({ client_acknowledged: true, client_acknowledged_at: new Date().toISOString() })
       .eq("id", logId);

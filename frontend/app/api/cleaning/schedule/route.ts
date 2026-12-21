@@ -1,10 +1,9 @@
 import { NextResponse } from "next/server";
-import { createClient, createServiceClient } from "@/lib/supabase/server";
 import { getTodayIST } from "@/lib/cleaning-schedule-sync";
+import { canAccessOrg, requireAuth } from "@/lib/security/auth-guard";
 
 export const dynamic = "force-dynamic";
 
-const DEFAULT_ORG_ID = "ac763745-aed5-469d-9956-459fb00a337e";
 const GROUP_TAG_REGEX = /^\[GROUP:([^:\]]+):([^:\]]+):(\d+)\]\s*/;
 
 function buildGroupTag(locationId: string, locationName: string, count: number): string {
@@ -39,27 +38,9 @@ function isValidDateStr(val: unknown): val is string {
 }
 
 async function authorizeAdmin() {
-  const sb = await createClient();
-  const {
-    data: { user },
-  } = await sb.auth.getUser();
-
-  if (!user) {
-    return { error: NextResponse.json({ error: "Unauthorized" }, { status: 401 }) };
-  }
-
-  const service = createServiceClient();
-  const { data: profile } = await service
-    .from("profiles")
-    .select("id, org_id, role")
-    .eq("id", user.id)
-    .single();
-
-  if (!profile || (profile.role !== "epc_admin" && profile.role !== "super_admin")) {
-    return { error: NextResponse.json({ error: "Forbidden: Admin access required" }, { status: 403 }) };
-  }
-
-  return { user, profile, service };
+  const auth = await requireAuth({ allowedRoles: ["super_admin", "epc_admin"] });
+  if (auth.error) return { error: auth.error };
+  return { user: auth.ctx.user, profile: auth.ctx.profile, service: auth.ctx.service, ctx: auth.ctx };
 }
 
 async function ensureMonthlyPlan(service: any, orgId: string, scheduledDate: string, userId: string) {
@@ -501,7 +482,7 @@ export async function POST(req: Request) {
   try {
     const auth = await authorizeAdmin();
     if ("error" in auth) return auth.error;
-    const { user, profile, service } = auth;
+    const { user, profile, service, ctx } = auth;
 
     const body = await req.json();
     const {
@@ -524,7 +505,7 @@ export async function POST(req: Request) {
     const nowIso = new Date().toISOString();
 
     const isGroup = isValidUuid(cleaningLocationId);
-    let orgId: string = profile.org_id || DEFAULT_ORG_ID;
+    let orgId: string = profile.org_id || "";
     let location: any = null;
     let memberSites: any[] = [];
     let primarySite: any = null;
@@ -540,8 +521,11 @@ export async function POST(req: Request) {
       if (locErr || !locData) {
         return NextResponse.json({ error: "Cleaning location group not found" }, { status: 404 });
       }
+      if (!canAccessOrg(ctx, locData.org_id)) {
+        return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+      }
       location = locData;
-      orgId = locData.org_id || orgId;
+      orgId = locData.org_id;
 
       const allLocSites = (locData.sites || []).sort((a: any, b: any) => a.name.localeCompare(b.name));
       if (Array.isArray(siteIds) && siteIds.length > 0) {
@@ -570,7 +554,10 @@ export async function POST(req: Request) {
       if (siteErr || !siteData) {
         return NextResponse.json({ error: "Site not found" }, { status: 404 });
       }
-      orgId = siteData.org_id || orgId;
+      if (!canAccessOrg(ctx, siteData.org_id)) {
+        return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+      }
+      orgId = siteData.org_id;
       memberSites = [siteData];
       primarySite = siteData;
 
@@ -897,7 +884,7 @@ export async function PATCH(req: Request) {
   try {
     const auth = await authorizeAdmin();
     if ("error" in auth) return auth.error;
-    const { user, profile, service } = auth;
+    const { user, profile, service, ctx } = auth;
 
     const body = await req.json();
     const { visitId, assignmentId, workOrderId, scheduledDate: rawDate, teamId, technicianId, notes } = body || {};
@@ -911,6 +898,15 @@ export async function PATCH(req: Request) {
 
     if (!visit && !assignment && !workOrder) {
       return NextResponse.json({ error: "Scheduled cleaning record not found" }, { status: 404 });
+    }
+
+    const targetOrgId =
+      visit?.org_id ||
+      workOrder?.org_id ||
+      assignment?.sites?.org_id ||
+      "";
+    if (!canAccessOrg(ctx, targetOrgId)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
     if (visit?.status === "completed" || workOrder?.status === "completed") {
@@ -934,8 +930,10 @@ export async function PATCH(req: Request) {
       visit?.org_id ||
       workOrder?.org_id ||
       assignment?.sites?.org_id ||
-      profile.org_id ||
-      DEFAULT_ORG_ID;
+      "";
+    if (!canAccessOrg(ctx, orgId)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
 
     const requestedTeamId = teamId !== undefined ? teamId : (visit?.assigned_team_id || assignment?.team_id || workOrder?.team_id);
     const requestedTechId = technicianId !== undefined ? technicianId : (visit?.assigned_technician_id || workOrder?.technician_id);
@@ -1157,7 +1155,7 @@ export async function DELETE(req: Request) {
   try {
     const auth = await authorizeAdmin();
     if ("error" in auth) return auth.error;
-    const { service } = auth;
+    const { service, ctx } = auth;
 
     const url = new URL(req.url);
     let visitId = url.searchParams.get("visitId");
@@ -1184,6 +1182,15 @@ export async function DELETE(req: Request) {
 
     if (!visit && !assignment && !workOrder) {
       return NextResponse.json({ error: "Scheduled cleaning record not found" }, { status: 404 });
+    }
+
+    const targetOrgId =
+      visit?.org_id ||
+      workOrder?.org_id ||
+      assignment?.sites?.org_id ||
+      "";
+    if (!canAccessOrg(ctx, targetOrgId)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
     if (visit?.status === "completed" || workOrder?.status === "completed") {

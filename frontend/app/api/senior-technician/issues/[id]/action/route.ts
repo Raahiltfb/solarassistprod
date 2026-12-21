@@ -48,8 +48,8 @@ export async function POST(
       return NextResponse.json({ error: "Issue not found" }, { status: 404 });
     }
 
-    // Tenant boundary enforcement
-    if (profile.role !== "super_admin" && profile.org_id && ticket.org_id && profile.org_id !== ticket.org_id) {
+    // Strict tenant boundary enforcement (fail closed on missing org_id)
+    if (profile.role !== "super_admin" && (!profile.org_id || !ticket.org_id || profile.org_id !== ticket.org_id)) {
       return NextResponse.json({ error: "Forbidden: cross-organisation action denied" }, { status: 403 });
     }
 

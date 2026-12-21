@@ -468,7 +468,17 @@ export default function SeniorTechnicianIssueDetailPage({
                 <div className="font-semibold text-foreground">Submitted Photographic Evidence</div>
                 {Array.isArray(latestDelegatedWo.evidence_photos) && latestDelegatedWo.evidence_photos.length > 0 ? (
                   <div className="grid grid-cols-2 gap-2">
-                    {latestDelegatedWo.evidence_photos.map((url: string, idx: number) => (
+                    {latestDelegatedWo.evidence_photos
+                      .filter((u: unknown): u is string => typeof u === "string" && u.trim().length > 0)
+                      .map((u: string) => {
+                        const t = u.trim();
+                        if (t.startsWith("/api/storage/media?")) return t;
+                        const m = t.match(/\/storage\/v1\/object\/(?:public|sign|authenticated)\/solar-uploads\/([^?#]+)/i);
+                        if (m && m[1]) return `/api/storage/media?path=${encodeURIComponent(decodeURIComponent(m[1]))}`;
+                        return /^https?:\/\//i.test(t) ? t : "";
+                      })
+                      .filter(Boolean)
+                      .map((url: string, idx: number) => (
                       <a
                         key={idx}
                         href={url}

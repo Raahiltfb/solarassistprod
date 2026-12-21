@@ -1,46 +1,34 @@
 import { NextResponse } from "next/server";
-import { createClient, createServiceClient } from "@/lib/supabase/server";
 import {
   recordTicketActivity,
   createUserNotification,
 } from "@/lib/automation/senior-routing";
+import {
+  canAccessOrg,
+  isValidUuid,
+  requireAuth,
+  sanitizeHttpUrlList,
+} from "@/lib/security/auth-guard";
 
 export const dynamic = "force-dynamic";
 
-/**
- * Delegated Technical Site Visit Progress & Evidence Submission API.
- * Used by Site Technicians executing manually delegated technical troubleshooting jobs.
- * - NO GPS tracking required or collected.
- * - NEVER closes or resolves the underlying technical ticket (moves it to awaiting_senior_review).
- * - Automatically notifies the Senior Technician when evidence is submitted.
- */
 export async function POST(
   req: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const auth = await requireAuth({
+      allowedRoles: ["super_admin", "epc_admin", "senior_technician", "technician"],
+    });
+    if (auth.error) return auth.error;
+    const { ctx } = auth;
+
     const { id: workOrderId } = await params;
-    const sb = await createClient();
-    const {
-      data: { user },
-    } = await sb.auth.getUser();
-
-    if (!user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    if (!isValidUuid(workOrderId)) {
+      return NextResponse.json({ error: "Invalid work order id" }, { status: 400 });
     }
 
-    const service = createServiceClient();
-    const { data: profile } = await service
-      .from("profiles")
-      .select("id, role, org_id, full_name, username")
-      .eq("id", user.id)
-      .single();
-
-    if (!profile) {
-      return NextResponse.json({ error: "Profile not found" }, { status: 403 });
-    }
-
-    const { data: wo } = await service
+    const { data: wo } = await ctx.service
       .from("work_orders")
       .select("*, sites(id, name), tickets(id, title, senior_owner_id, assignee_id, org_id)")
       .eq("id", workOrderId)
@@ -50,6 +38,11 @@ export async function POST(
       return NextResponse.json({ error: "Delegated job not found" }, { status: 404 });
     }
 
+    // Strict tenant isolation for ALL roles (including epc_admin and senior_technician!)
+    if (!canAccessOrg(ctx, wo.org_id)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+
     if (wo.type === "cleaning") {
       return NextResponse.json(
         { error: "Use the cleaning logging workflow for cleaning visits." },
@@ -57,9 +50,8 @@ export async function POST(
       );
     }
 
-    // Only the delegated junior technician (or senior tech / admin) can update execution progress
-    const isAssignedTech = wo.technician_id === user.id;
-    const isPrivileged = ["super_admin", "epc_admin", "senior_technician"].includes(profile.role);
+    const isAssignedTech = wo.technician_id === ctx.user.id;
+    const isPrivileged = ["super_admin", "epc_admin", "senior_technician"].includes(ctx.role);
 
     if (!isAssignedTech && !isPrivileged) {
       return NextResponse.json(
@@ -71,27 +63,31 @@ export async function POST(
     const body = await req.json();
     const action = String(body.action || "").trim();
     const nowIso = new Date().toISOString();
-    const actorName = profile.full_name || profile.username || "Site Technician";
+    const actorName = ctx.profile.full_name || ctx.profile.username || "Site Technician";
 
     if (action === "accept") {
-      const { error } = await service
+      const { error } = await ctx.service
         .from("work_orders")
         .update({
           accepted_at: nowIso,
           updated_at: nowIso,
         })
-        .eq("id", workOrderId);
+        .eq("id", workOrderId)
+        .eq("org_id", wo.org_id);
 
-      if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+      if (error) {
+        console.error("[delegated/progress accept] Error:", error);
+        return NextResponse.json({ error: "Failed to accept assignment" }, { status: 500 });
+      }
 
       if (wo.ticket_id) {
-        await recordTicketActivity(service, {
+        await recordTicketActivity(ctx.service, {
           ticketId: wo.ticket_id,
           activityType: "work_accepted",
           message: `Delegated visit accepted by ${actorName}.`,
-          actorId: user.id,
+          actorId: ctx.user.id,
           actorName,
-          actorRole: profile.role,
+          actorRole: ctx.profile.role,
           metadata: { work_order_id: workOrderId },
         });
       }
@@ -100,7 +96,7 @@ export async function POST(
     }
 
     if (action === "start_visit") {
-      const { error } = await service
+      const { error } = await ctx.service
         .from("work_orders")
         .update({
           status: "in_progress",
@@ -108,26 +104,31 @@ export async function POST(
           check_in_at: nowIso,
           updated_at: nowIso,
         })
-        .eq("id", workOrderId);
+        .eq("id", workOrderId)
+        .eq("org_id", wo.org_id);
 
-      if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+      if (error) {
+        console.error("[delegated/progress start_visit] Error:", error);
+        return NextResponse.json({ error: "Failed to start visit" }, { status: 500 });
+      }
 
       if (wo.ticket_id) {
-        await service
+        await ctx.service
           .from("tickets")
           .update({
             status: "in_progress",
             troubleshooting_stage: "visit_in_progress",
           })
-          .eq("id", wo.ticket_id);
+          .eq("id", wo.ticket_id)
+          .eq("org_id", wo.org_id);
 
-        await recordTicketActivity(service, {
+        await recordTicketActivity(ctx.service, {
           ticketId: wo.ticket_id,
           activityType: "visit_started",
           message: `Site inspection/work started by ${actorName}.`,
-          actorId: user.id,
+          actorId: ctx.user.id,
           actorName,
-          actorRole: profile.role,
+          actorRole: ctx.profile.role,
           metadata: { work_order_id: workOrderId },
         });
       }
@@ -143,9 +144,8 @@ export async function POST(
       const followUpRecommendation = String(body.follow_up_recommendation || "").trim();
       const measurements =
         body.measurements && typeof body.measurements === "object" ? body.measurements : {};
-      const evidencePhotos: string[] = Array.isArray(body.evidence_photos)
-        ? body.evidence_photos.filter((u: any) => typeof u === "string" && u.trim().length > 0)
-        : [];
+      // Sanitize evidence URLs — allows authorized media paths & safe http/https, blocks cross-org paths & XSS
+      const evidencePhotos = sanitizeHttpUrlList(body.evidence_photos, ctx);
 
       if (!inspectionFindings && !workNotes) {
         return NextResponse.json(
@@ -164,7 +164,7 @@ export async function POST(
         .filter(Boolean)
         .join("\n");
 
-      const { error: woErr } = await service
+      const { error: woErr } = await ctx.service
         .from("work_orders")
         .update({
           status: "completed",
@@ -178,11 +178,14 @@ export async function POST(
           evidence_photos: evidencePhotos,
           updated_at: nowIso,
         })
-        .eq("id", workOrderId);
+        .eq("id", workOrderId)
+        .eq("org_id", wo.org_id);
 
-      if (woErr) return NextResponse.json({ error: woErr.message }, { status: 500 });
+      if (woErr) {
+        console.error("[delegated/progress submit_evidence] Error:", woErr);
+        return NextResponse.json({ error: "Failed to submit evidence" }, { status: 500 });
+      }
 
-      // CRITICAL: Move underlying ticket to 'awaiting_senior_review' — NEVER close/resolve it automatically!
       if (wo.ticket_id) {
         const ticketPatch: Record<string, any> = {
           status: "in_progress",
@@ -196,21 +199,25 @@ export async function POST(
           }
         }
 
-        await service.from("tickets").update(ticketPatch).eq("id", wo.ticket_id);
+        await ctx.service
+          .from("tickets")
+          .update(ticketPatch)
+          .eq("id", wo.ticket_id)
+          .eq("org_id", wo.org_id);
 
-        await service.from("maintenance_remarks").insert({
+        await ctx.service.from("maintenance_remarks").insert({
           ticket_id: wo.ticket_id,
-          author_id: user.id,
+          author_id: ctx.user.id,
           body: `[Delegated Visit Submitted — Awaiting Senior Technician Review]\n${combinedFindings}`,
         });
 
-        await recordTicketActivity(service, {
+        await recordTicketActivity(ctx.service, {
           ticketId: wo.ticket_id,
           activityType: "evidence_submitted",
           message: `${actorName} completed delegated visit and submitted findings/evidence (${evidencePhotos.length} photo(s)). Issue is now AWAITING SENIOR TECHNICIAN REVIEW.`,
-          actorId: user.id,
+          actorId: ctx.user.id,
           actorName,
-          actorRole: profile.role,
+          actorRole: ctx.profile.role,
           metadata: {
             work_order_id: workOrderId,
             photo_count: evidencePhotos.length,
@@ -218,14 +225,13 @@ export async function POST(
           },
         });
 
-        // Notify Senior Technician owner (or delegator)
         const seniorRecipient =
           wo.tickets?.senior_owner_id || wo.delegated_by || wo.tickets?.assignee_id;
         if (seniorRecipient) {
-          await createUserNotification(service, {
+          await createUserNotification(ctx.service, {
             orgId: wo.org_id,
             recipientId: seniorRecipient,
-            actorId: user.id,
+            actorId: ctx.user.id,
             ticketId: wo.ticket_id,
             workOrderId,
             eventType: "delegated_work_awaiting_review",
@@ -243,9 +249,10 @@ export async function POST(
     }
 
     return NextResponse.json({ error: `Unsupported action: ${action}` }, { status: 400 });
-  } catch (err: any) {
+  } catch (err) {
+    console.error("[delegated/progress] Error:", err);
     return NextResponse.json(
-      { error: err?.message || "Failed to update delegated work progress" },
+      { error: "Failed to update delegated work progress" },
       { status: 500 }
     );
   }

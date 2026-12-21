@@ -1,5 +1,6 @@
 import Link from "next/link";
-import { createClient } from "@/lib/supabase/server";
+import { createClient, createServiceClient } from "@/lib/supabase/server";
+import { DEMO_ORG_ID, ensureFreshDemoTelemetry } from "@/lib/demo-seed";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -37,8 +38,15 @@ export default async function SitesPage({
   const sb = await createClient();
   const { data: { user } } = await sb.auth.getUser();
 
-  const [profileRes, sitesRes, invertersRes, alertsRes, rulesRes, locsRes] = await Promise.all([
-    user ? sb.from("profiles").select("role").eq("id", user.id).maybeSingle() : Promise.resolve({ data: null }),
+  const profileRes = user
+    ? await sb.from("profiles").select("role, org_id").eq("id", user.id).maybeSingle()
+    : { data: null };
+
+  if (profileRes.data?.org_id === DEMO_ORG_ID) {
+    await ensureFreshDemoTelemetry(createServiceClient()).catch(() => {});
+  }
+
+  const [sitesRes, invertersRes, alertsRes, rulesRes, locsRes] = await Promise.all([
     sb.from("sites").select("*").order("name"),
     sb.from("inverters").select("id, status, site_id, capacity_kw, last_seen_at"),
     sb.from("alerts").select("id, site_id").eq("status", "open"),

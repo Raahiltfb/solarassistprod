@@ -53,7 +53,7 @@ export async function GET(
       (ticket.delegated_technician_id === user.id || ticket.assignee_id === user.id);
 
     if (!isSuper) {
-      if (profile.org_id && ticket.org_id && profile.org_id !== ticket.org_id) {
+      if (!profile.org_id || !ticket.org_id || profile.org_id !== ticket.org_id) {
         return NextResponse.json({ error: "Forbidden: cross-organisation access denied" }, { status: 403 });
       }
       if (!isAdminOrSenior && !isDelegatedJunior) {

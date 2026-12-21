@@ -64,6 +64,11 @@ export default async function ClientPortfolioPage() {
     redirect("/login");
   }
 
+  if (profile.org_id === "d0000000-0000-4000-a000-000000000001") {
+    const { ensureFreshDemoTelemetry } = await import("@/lib/demo-seed");
+    await ensureFreshDemoTelemetry(serviceClient).catch(() => {});
+  }
+
   // Fetch Customer Organization details if assigned
   let customerOrg = null;
   if (profile.org_id) {
@@ -79,16 +84,23 @@ export default async function ClientPortfolioPage() {
   const approverLocationIds = (approverLocationsRes ?? []).map((l: any) => l.id);
 
   // Fetch client accessible sites (strictly scoped via tenant rules + society approver locations)
+  // Non-client roles are ALSO strictly tenant-scoped so demo/tenant staff never leak cross-org production sites
   let sitesQuery = serviceClient.from("sites").select("*").order("name");
   if (profile.role === "client") {
     const orClauses: string[] = [`client_id.eq.${profile.id}`];
     if (profile.org_id) {
-      orClauses.push(`client_org_id.eq.${profile.org_id}`, `org_id.eq.${profile.org_id}`);
+      orClauses.push(`client_org_id.eq.${profile.org_id}`);
     }
     if (approverLocationIds.length > 0) {
       orClauses.push(`cleaning_location_id.in.(${approverLocationIds.join(",")})`);
     }
     sitesQuery = sitesQuery.or(orClauses.join(",")).limit(100);
+  } else if (profile.role === "super_admin") {
+    sitesQuery = sitesQuery.neq("org_id", "d0000000-0000-4000-a000-000000000001").limit(100);
+  } else if (profile.org_id) {
+    sitesQuery = sitesQuery.eq("org_id", profile.org_id).limit(100);
+  } else {
+    redirect("/login");
   }
   const { data: sitesRes } = await sitesQuery;
 
@@ -383,17 +395,35 @@ export default async function ClientPortfolioPage() {
   // Server action for acknowledging completed cleaning logs directly from client portal
   async function acknowledgeCleaning(formData: FormData) {
     "use server";
+    const { requireAuth, canAccessSite, isValidUuid } = await import("@/lib/security/auth-guard");
+    const auth = await requireAuth({
+      allowedRoles: ["client", "super_admin", "epc_admin", "senior_technician"],
+    });
+    if (auth.error) return;
+    const { ctx } = auth;
+
     const rawIds = ((formData.get("logIds") || formData.get("logId")) as string) || "";
     const ids = rawIds
       .split(",")
       .map((s) => s.trim())
-      .filter(Boolean);
+      .filter((s) => isValidUuid(s));
     if (ids.length === 0) return;
-    const sbService = createServiceClient();
-    await sbService
+
+    const { data: logs } = await ctx.service
+      .from("cleaning_logs")
+      .select("id, sites(id, org_id, client_id, client_org_id)")
+      .in("id", ids);
+
+    const authorizedIds = (logs ?? [])
+      .filter((l: any) => canAccessSite(ctx, l.sites))
+      .map((l: any) => l.id);
+
+    if (authorizedIds.length === 0) return;
+
+    await ctx.service
       .from("cleaning_logs")
       .update({ client_acknowledged: true, client_acknowledged_at: new Date().toISOString() })
-      .in("id", ids);
+      .in("id", authorizedIds);
     revalidatePath("/client");
   }
 

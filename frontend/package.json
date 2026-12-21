@@ -13,6 +13,8 @@
     "test:phase6": "tsx scripts/test-phase6-verification.ts",
     "test:phase7": "tsx scripts/test-phase7-client-experience.ts",
     "test:phase9": "tsx scripts/test-phase9-operational-infra.ts",
+    "test:security": "tsx scripts/test-security-hardening.ts",
+    "test:security:staging": "tsx scripts/test-staging-security-matrix.ts",
     "benchmark:scale": "tsx scripts/run-scale-benchmarks.ts"
   },
   "dependencies": {

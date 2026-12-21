@@ -32,6 +32,9 @@ export async function GET() {
 
     const isSuper = profile.role === "super_admin";
     const orgId = profile.org_id;
+    if (!isSuper && !orgId) {
+      return NextResponse.json({ error: "Forbidden: organization assignment required" }, { status: 403 });
+    }
 
     let sitesQ = service
       .from("sites")

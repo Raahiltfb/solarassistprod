@@ -1,15 +1,15 @@
 import { NextResponse } from "next/server";
 import { createServerClient } from "@supabase/ssr";
-import { createClient as createAdminClient } from "@supabase/supabase-js";
 import { cookies } from "next/headers";
+import { createServiceClient } from "@/lib/supabase/server";
+import { DEMO_ORG_ID, ensureFreshDemoTelemetry } from "@/lib/demo-seed";
+import { checkRateLimit, getClientIp } from "@/lib/security/auth-guard";
 
 const PROD_URL = "https://ylnmjvgnjootrkywbcsj.supabase.co";
 const PROD_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Inlsbm1qdmduam9vdHJreXdiY3NqIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzgwNjk1ODcsImV4cCI6MjA5MzY0NTU4N30.d9VUDRLSsruy7QSXf6GigVaIijkmmSdhP8nObWatB_8";
-const PROD_SERVICE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Inlsbm1qdmduam9vdHJreXdiY3NqIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc3ODA2OTU4NywiZXhwIjoyMDkzNjQ1NTg3fQ.955II1P09pciz-r3YQE7ZNWfzcEnkfr0W2oAS5hMGfE";
 
-const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL || PROD_URL;
-const SUPABASE_ANON_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || PROD_ANON_KEY;
-const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || PROD_SERVICE_KEY;
+const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() || PROD_URL;
+const SUPABASE_ANON_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim() || PROD_ANON_KEY;
 
 const INTERNAL_AUTH_DOMAIN = "solarassist.co.in";
 
@@ -97,38 +97,74 @@ const USERNAME_ALIAS_MAP: Record<string, string> = {
   "vijayvatika": "vijayvatika",
 };
 
+function sanitizeUsernameLookup(raw: string): string {
+  // Strip PostgREST/SQL wildcard characters so ilike behaves as exact case-insensitive match
+  return raw.replace(/[%_\\*]/g, "");
+}
+
 export async function POST(req: Request) {
   try {
-    const body = await req.json();
-    const rawIdentifier = (body.username || "").trim().toLowerCase();
-    const password = (body.password || "").trim();
+    const ip = getClientIp(req);
+    const ipLimit = checkRateLimit(`login:ip:${ip}`, 25, 15 * 60 * 1000);
+    if (!ipLimit.allowed) {
+      return NextResponse.json(
+        { error: "Too many login attempts. Please wait and try again." },
+        { status: 429, headers: { "Retry-After": String(ipLimit.retryAfterSec) } }
+      );
+    }
 
-    if (!rawIdentifier || !password) {
+    const body = await req.json();
+    const rawIdentifier = typeof body.username === "string" ? body.username.trim().toLowerCase() : "";
+    const password = typeof body.password === "string" ? body.password.trim() : "";
+
+    if (!rawIdentifier || !password || rawIdentifier.length > 120 || password.length > 200) {
       return NextResponse.json(
         { error: "Username and password are required." },
         { status: 400 }
       );
     }
 
-    const adminClient = createAdminClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
+    const userLimit = checkRateLimit(`login:id:${rawIdentifier}`, 12, 15 * 60 * 1000);
+    if (!userLimit.allowed) {
+      return NextResponse.json(
+        { error: "Too many login attempts for this account. Please try again later." },
+        { status: 429, headers: { "Retry-After": String(userLimit.retryAfterSec) } }
+      );
+    }
+
+    const adminClient = createServiceClient();
 
     // Resolve username -> internal auth identifier (<username>@solarassist.co.in)
-    const stripped = rawIdentifier.includes("@") ? rawIdentifier.split("@")[0] : rawIdentifier;
-    const canonicalUsername = USERNAME_ALIAS_MAP[stripped] || stripped;
+    const isFullEmail = rawIdentifier.includes("@");
+    const stripped = isFullEmail ? rawIdentifier.split("@")[0] : rawIdentifier;
+    const canonicalUsername = sanitizeUsernameLookup(USERNAME_ALIAS_MAP[stripped] || stripped);
 
-    let targetEmail = `${canonicalUsername}@${INTERNAL_AUTH_DOMAIN}`;
+    let targetEmail = isFullEmail
+      ? rawIdentifier
+      : `${canonicalUsername}@${INTERNAL_AUTH_DOMAIN}`;
 
-    // Verify if a profile exists by username (supports any newly created technician username dynamically)
-    const { data: matchedProfile } = await adminClient
-      .from("profiles")
-      .select("id, username, email")
-      .ilike("username", canonicalUsername)
-      .maybeSingle();
+    // Verify if a profile exists by exact email or sanitized username
+    if (isFullEmail) {
+      const { data: byEmail } = await adminClient
+        .from("profiles")
+        .select("id, username, email")
+        .eq("email", rawIdentifier)
+        .maybeSingle();
+      if (byEmail?.email) {
+        targetEmail = byEmail.email.toLowerCase();
+      }
+    } else if (canonicalUsername) {
+      const { data: matchedProfile } = await adminClient
+        .from("profiles")
+        .select("id, username, email")
+        .ilike("username", canonicalUsername)
+        .maybeSingle();
 
-    if (matchedProfile?.email) {
-      targetEmail = matchedProfile.email.toLowerCase();
-    } else if (matchedProfile?.username) {
-      targetEmail = `${matchedProfile.username.toLowerCase()}@${INTERNAL_AUTH_DOMAIN}`;
+      if (matchedProfile?.email) {
+        targetEmail = matchedProfile.email.toLowerCase();
+      } else if (matchedProfile?.username) {
+        targetEmail = `${matchedProfile.username.toLowerCase()}@${INTERNAL_AUTH_DOMAIN}`;
+      }
     }
 
     let cookieStore: any = null;
@@ -147,12 +183,17 @@ export async function POST(req: Request) {
         },
         setAll(cookiesToSet: Array<{ name: string; value: string; options?: any }>) {
           cookiesToSet.forEach(({ name, value, options }) => {
+            const hardenedOptions = {
+              ...options,
+              sameSite: options?.sameSite ?? "lax",
+              secure: process.env.NODE_ENV === "production",
+            };
             if (cookieStore?.set) {
               try {
-                cookieStore.set(name, value, options);
+                cookieStore.set(name, value, hardenedOptions);
               } catch {}
             }
-            response.cookies.set(name, value, options);
+            response.cookies.set(name, value, hardenedOptions);
           });
         },
       },
@@ -160,7 +201,7 @@ export async function POST(req: Request) {
 
     const { data: authData, error: authErr } = await supabaseServer.auth.signInWithPassword({
       email: targetEmail,
-      password: password,
+      password,
     });
 
     if (authErr || !authData?.user) {
@@ -170,31 +211,42 @@ export async function POST(req: Request) {
       );
     }
 
-    let { data: profile } = await adminClient
+    // Authoritative profile lookup strictly by authenticated user ID — never fall back to user_metadata or epc_admin!
+    const { data: profile } = await adminClient
       .from("profiles")
-      .select("*")
+      .select("id, role, org_id, full_name, username, email")
       .eq("id", authData.user.id)
       .maybeSingle();
 
-    if (!profile) {
-      const { data: profByUsername } = await adminClient
-        .from("profiles")
-        .select("*")
-        .ilike("username", canonicalUsername)
-        .maybeSingle();
-      profile = profByUsername;
+    if (!profile || !profile.role) {
+      await supabaseServer.auth.signOut().catch(() => {});
+      return NextResponse.json(
+        { error: "Account profile is not configured. Please contact your administrator." },
+        { status: 403 }
+      );
     }
 
-    const role = profile?.role || (authData.user.user_metadata?.role as string) || "epc_admin";
-    response.cookies.set("user-role", role, { path: "/", maxAge: 60 * 60 * 24 * 7 });
+    const role = profile.role;
+    const isProd = process.env.NODE_ENV === "production";
+    response.cookies.set("user-role", role, {
+      path: "/",
+      maxAge: 60 * 60 * 24 * 7,
+      sameSite: "lax",
+      secure: isProd,
+    });
 
-    const isDemoUser =
-      Boolean(authData.user.user_metadata?.is_demo) ||
-      (authData.user.email || "").toLowerCase().startsWith("demo.");
+    // Determine demo mode strictly from authoritative database org_id (never user_metadata!)
+    const isDemoUser = profile.org_id === DEMO_ORG_ID;
     if (isDemoUser) {
-      response.cookies.set("demo-mode", "1", { path: "/", maxAge: 60 * 60 * 24 * 7 });
+      await ensureFreshDemoTelemetry(adminClient).catch(() => {});
+      response.cookies.set("demo-mode", "1", {
+        path: "/",
+        maxAge: 60 * 60 * 24 * 7,
+        sameSite: "lax",
+        secure: isProd,
+      });
     } else {
-      response.cookies.set("demo-mode", "", { path: "/", maxAge: 0 });
+      response.cookies.set("demo-mode", "", { path: "/", maxAge: 0, sameSite: "lax", secure: isProd });
     }
 
     let redirectUrl = "/dashboard";
@@ -215,9 +267,10 @@ export async function POST(req: Request) {
       },
       { headers: response.headers }
     );
-  } catch (err: any) {
+  } catch (err) {
+    console.error("[auth/login] Unexpected error:", err);
     return NextResponse.json(
-      { error: err?.message || "Server error during sign in" },
+      { error: "Server error during sign in" },
       { status: 500 }
     );
   }

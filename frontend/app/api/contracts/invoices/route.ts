@@ -1,39 +1,37 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createClient, createServiceClient } from "@/lib/supabase/server";
 import { calculateInvoiceBreakdown } from "@/lib/contracts/contracts-engine";
+import {
+  applyOrgScope,
+  canAccessOrg,
+  isValidUuid,
+  requireAuth,
+} from "@/lib/security/auth-guard";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(req: NextRequest) {
   try {
-    const sb = await createClient();
-    const {
-      data: { user },
-    } = await sb.auth.getUser();
-
-    if (!user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
-
-    const serviceClient = createServiceClient();
-    const { data: profile } = await serviceClient
-      .from("profiles")
-      .select("role, org_id")
-      .eq("id", user.id)
-      .single();
-
-    if (!profile || (profile.role !== "super_admin" && profile.role !== "epc_admin")) {
-      return NextResponse.json({ error: "Access denied: Invoices are restricted to administrators" }, { status: 403 });
-    }
+    const auth = await requireAuth({ allowedRoles: ["super_admin", "epc_admin"] });
+    if (auth.error) return auth.error;
+    const { ctx } = auth;
 
     const { searchParams } = new URL(req.url);
     const contractId = searchParams.get("contract_id");
     const siteId = searchParams.get("site_id");
 
-    let query = serviceClient
+    if (contractId && !isValidUuid(contractId)) {
+      return NextResponse.json({ error: "Invalid contract_id" }, { status: 400 });
+    }
+    if (siteId && !isValidUuid(siteId)) {
+      return NextResponse.json({ error: "Invalid site_id" }, { status: 400 });
+    }
+
+    let query = ctx.service
       .from("billing_invoices")
       .select("*, sites(name, capacity_kwp), contracts(contract_number, contract_type, sla_tier)")
       .order("invoice_date", { ascending: false });
+
+    query = applyOrgScope(query, ctx);
 
     if (contractId) {
       query = query.eq("contract_id", contractId);
@@ -42,53 +40,26 @@ export async function GET(req: NextRequest) {
       query = query.eq("site_id", siteId);
     }
 
-    // Role-based scoping for client
-    if (profile.role === "client") {
-      const { data: clientSites } = await serviceClient
-        .from("sites")
-        .select("id")
-        .or(`client_id.eq.${user.id},client_org_id.eq.${profile.org_id || "null"}`);
-
-      const allowedIds = (clientSites ?? []).map((s) => s.id);
-      query = query.in("site_id", allowedIds.length > 0 ? allowedIds : ["00000000-0000-0000-0000-000000000000"]);
-    }
-
     const { data: invoices, error } = await query;
     if (error) {
-      return NextResponse.json({ error: error.message }, { status: 500 });
+      console.error("[api/contracts/invoices GET] Error:", error);
+      return NextResponse.json({ error: "Failed to load invoices" }, { status: 500 });
     }
 
     return NextResponse.json({ invoices: invoices ?? [] });
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message || "Internal server error" }, { status: 500 });
+  } catch (err) {
+    console.error("[api/contracts/invoices GET] Error:", err);
+    return NextResponse.json({ error: "Internal server error" }, { status: 500 });
   }
 }
 
 export async function POST(req: NextRequest) {
   try {
-    const sb = await createClient();
-    const {
-      data: { user },
-    } = await sb.auth.getUser();
+    const auth = await requireAuth({ allowedRoles: ["super_admin", "epc_admin"] });
+    if (auth.error) return auth.error;
+    const { ctx } = auth;
 
-    if (!user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
-
-    const serviceClient = createServiceClient();
-    const { data: profile } = await serviceClient
-      .from("profiles")
-      .select("role, org_id")
-      .eq("id", user.id)
-      .single();
-
-    if (!profile || (profile.role !== "super_admin" && profile.role !== "epc_admin")) {
-      return NextResponse.json({ error: "Forbidden: Admin privileges required" }, { status: 403 });
-    }
-
-    const orgId = profile.org_id || "ac763745-aed5-469d-9956-459fb00a337e";
     const body = await req.json();
-
     const {
       contract_id,
       invoice_number,
@@ -101,19 +72,21 @@ export async function POST(req: NextRequest) {
       notes,
     } = body;
 
-    if (!contract_id || !invoice_number || !due_date || !period_start || !period_end) {
+    if (!isValidUuid(contract_id) || !invoice_number || !due_date || !period_start || !period_end) {
       return NextResponse.json({ error: "Missing required billing invoice fields" }, { status: 400 });
     }
 
-    // Fetch contract
-    const { data: contract, error: contractErr } = await serviceClient
+    const { data: contract, error: contractErr } = await ctx.service
       .from("contracts")
       .select("*")
       .eq("id", contract_id)
-      .single();
+      .maybeSingle();
 
     if (contractErr || !contract) {
       return NextResponse.json({ error: "Contract not found" }, { status: 404 });
+    }
+    if (!canAccessOrg(ctx, contract.org_id)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
     const breakdown = calculateInvoiceBreakdown({
@@ -122,13 +95,13 @@ export async function POST(req: NextRequest) {
       penaltyCreditInr: Number(penalty_credit_inr || 0),
     });
 
-    const { data: newInvoice, error: invErr } = await serviceClient
+    const { data: newInvoice, error: invErr } = await ctx.service
       .from("billing_invoices")
       .insert({
-        org_id: orgId,
+        org_id: contract.org_id,
         contract_id,
         site_id: contract.site_id,
-        invoice_number: invoice_number.trim().toUpperCase(),
+        invoice_number: String(invoice_number).trim().toUpperCase(),
         invoice_date,
         due_date,
         period_start,
@@ -145,45 +118,44 @@ export async function POST(req: NextRequest) {
       .single();
 
     if (invErr) {
-      return NextResponse.json({ error: invErr.message }, { status: 422 });
+      console.error("[api/contracts/invoices POST] Error:", invErr);
+      return NextResponse.json({ error: "Failed to create invoice" }, { status: 422 });
     }
 
     return NextResponse.json({ success: true, invoice: newInvoice }, { status: 201 });
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message || "Internal server error" }, { status: 500 });
+  } catch (err) {
+    console.error("[api/contracts/invoices POST] Error:", err);
+    return NextResponse.json({ error: "Internal server error" }, { status: 500 });
   }
 }
 
 export async function PATCH(req: NextRequest) {
   try {
-    const sb = await createClient();
-    const {
-      data: { user },
-    } = await sb.auth.getUser();
-
-    if (!user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
-
-    const serviceClient = createServiceClient();
-    const { data: profile } = await serviceClient
-      .from("profiles")
-      .select("role, org_id")
-      .eq("id", user.id)
-      .single();
-
-    if (!profile || (profile.role !== "super_admin" && profile.role !== "epc_admin")) {
-      return NextResponse.json({ error: "Forbidden: Admin privileges required" }, { status: 403 });
-    }
+    const auth = await requireAuth({ allowedRoles: ["super_admin", "epc_admin"] });
+    if (auth.error) return auth.error;
+    const { ctx } = auth;
 
     const body = await req.json();
     const { id, status, payment_reference } = body;
 
-    if (!id || !status) {
-      return NextResponse.json({ error: "Invoice ID and new status are required" }, { status: 400 });
+    if (!isValidUuid(id) || !status) {
+      return NextResponse.json({ error: "Valid Invoice ID and new status are required" }, { status: 400 });
     }
 
-    const updatePayload: any = {
+    const { data: existing } = await ctx.service
+      .from("billing_invoices")
+      .select("id, org_id")
+      .eq("id", id)
+      .maybeSingle();
+
+    if (!existing) {
+      return NextResponse.json({ error: "Invoice not found" }, { status: 404 });
+    }
+    if (!canAccessOrg(ctx, existing.org_id)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+
+    const updatePayload: Record<string, any> = {
       status,
       updated_at: new Date().toISOString(),
     };
@@ -191,23 +163,26 @@ export async function PATCH(req: NextRequest) {
     if (status === "paid") {
       updatePayload.payment_date = new Date().toISOString();
       if (payment_reference) {
-        updatePayload.payment_reference = payment_reference;
+        updatePayload.payment_reference = String(payment_reference).trim();
       }
     }
 
-    const { data: updated, error } = await serviceClient
+    const { data: updated, error } = await ctx.service
       .from("billing_invoices")
       .update(updatePayload)
       .eq("id", id)
+      .eq("org_id", existing.org_id)
       .select()
       .single();
 
     if (error) {
-      return NextResponse.json({ error: error.message }, { status: 422 });
+      console.error("[api/contracts/invoices PATCH] Error:", error);
+      return NextResponse.json({ error: "Failed to update invoice" }, { status: 422 });
     }
 
     return NextResponse.json({ success: true, invoice: updated });
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message || "Internal server error" }, { status: 500 });
+  } catch (err) {
+    console.error("[api/contracts/invoices PATCH] Error:", err);
+    return NextResponse.json({ error: "Internal server error" }, { status: 500 });
   }
 }

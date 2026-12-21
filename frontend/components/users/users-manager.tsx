@@ -127,11 +127,22 @@ export function UsersManager({
   const [showCreatePwd, setShowCreatePwd] = useState(false);
   const [usernameTouched, setUsernameTouched] = useState(false);
   const [siteSearch, setSiteSearch] = useState("");
+  function generateTempPassword(): string {
+    const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%";
+    const bytes = new Uint8Array(12);
+    if (typeof window !== "undefined" && window.crypto?.getRandomValues) {
+      window.crypto.getRandomValues(bytes);
+    } else {
+      for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+    }
+    return Array.from(bytes, (b) => alphabet[b % alphabet.length]).join("");
+  }
+
   const [createForm, setCreateForm] = useState({
     role: "technician" as "senior_technician" | "technician" | "client" | "epc_admin" | "super_admin",
     full_name: "",
     username: "",
-    password: "SolarAssist@1234",
+    password: "",
     team_id: "",
     site_ids: [] as string[],
   });
@@ -148,7 +159,7 @@ export function UsersManager({
 
   // Reset Password Dialog
   const [resetTarget, setResetTarget] = useState<UserRecord | null>(null);
-  const [resetPasswordVal, setResetPasswordVal] = useState("SolarAssist@1234");
+  const [resetPasswordVal, setResetPasswordVal] = useState("");
   const [savingReset, setSavingReset] = useState(false);
 
   // Edit User / Username Dialog
@@ -245,7 +256,7 @@ export function UsersManager({
       role: defaultRole,
       full_name: "",
       username: "",
-      password: "SolarAssist@1234",
+      password: generateTempPassword(),
       team_id: "",
       site_ids: [],
     });
@@ -280,7 +291,7 @@ export function UsersManager({
           role: createForm.role,
           full_name: createForm.full_name.trim(),
           username: createForm.username.trim(),
-          password: createForm.password.trim() || "SolarAssist@1234",
+          password: createForm.password.trim(),
           team_id: createForm.team_id || null,
           site_ids: createForm.site_ids,
         }),
@@ -300,7 +311,7 @@ export function UsersManager({
       setCredentialsModal({
         full_name: data.credentials.full_name,
         username: data.credentials.username,
-        password: data.credentials.password,
+        password: createForm.password.trim(),
         role: data.credentials.role,
         siteNames: assignedNames,
       });
@@ -313,8 +324,8 @@ export function UsersManager({
   }
 
   async function handleResetPassword() {
-    if (!resetTarget || resetPasswordVal.trim().length < 6) {
-      return toast.error("Password must be at least 6 characters.");
+    if (!resetTarget || resetPasswordVal.trim().length < 8) {
+      return toast.error("Password must be at least 8 characters.");
     }
     setSavingReset(true);
     try {
@@ -730,7 +741,7 @@ export function UsersManager({
                                       size="sm"
                                       onClick={() => {
                                         setResetTarget(u);
-                                        setResetPasswordVal("SolarAssist@1234");
+                                        setResetPasswordVal(generateTempPassword());
                                       }}
                                       className="h-7 px-2 text-xs gap-1"
                                       title="Reset Password"
@@ -890,7 +901,7 @@ export function UsersManager({
                 </button>
               </div>
               <p className="text-[11px] text-muted-foreground">
-                Default team password is pre-filled (`SolarAssist@1234`). You can customize it here.
+                A unique temporary password is automatically generated (min 8 characters). You can customize it here.
               </p>
             </div>
 

@@ -54,6 +54,10 @@ export async function GET() {
       .select("id, full_name, username, role")
       .in("role", ["senior_technician", "technician", "epc_admin", "super_admin"]);
 
+    if (!isSuper && !orgId) {
+      return NextResponse.json({ error: "Forbidden: organization assignment required" }, { status: 403 });
+    }
+
     if (!isSuper && orgId) {
       ticketsQ = ticketsQ.eq("org_id", orgId);
       sitesQ = sitesQ.eq("org_id", orgId);

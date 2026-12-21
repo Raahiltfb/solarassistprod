@@ -112,7 +112,7 @@ const DEMO_INVERTERS = [
     serial_number: "DEMO-SN-B002",
     capacity_kw: 30,
     string_count: 4,
-    status: "fault",
+    status: "online",
   },
   {
     id: "d2000000-0000-4000-a000-000000000005",
@@ -148,6 +148,457 @@ const DEMO_PHOTOS = {
   after: "/demo/after-clean.jpg",
   damage: "/demo/damage-evidence.jpg",
 };
+
+const IST_OFFSET_MS = 5.5 * 3600_000;
+
+function getIstDateInfo(now: Date) {
+  const istDateObj = new Date(now.getTime() + IST_OFFSET_MS);
+  const istYmd = istDateObj.toISOString().slice(0, 10);
+  const istHour = istDateObj.getUTCHours() + istDateObj.getUTCMinutes() / 60;
+  return { istYmd, istHour };
+}
+
+function shiftIstYmd(baseIstYmd: string, deltaDays: number): string {
+  const baseMs = new Date(`${baseIstYmd}T12:00:00+05:30`).getTime();
+  return new Date(baseMs + deltaDays * 86400_000 + IST_OFFSET_MS).toISOString().slice(0, 10);
+}
+
+/**
+ * Seeds (or refreshes) realistic 60-day inverter telemetry, live heartbeat points,
+ * and 2-day multi-string telemetry for the 6 Demo Org inverters — including textbook
+ * fictional faults for Technical Intelligence:
+ *   - Horizon Wing A Inv A2 String #2 : Transient Shadow (30-min dip + clean recovery)
+ *   - Horizon Wing B Inv B1 String #4 : Voltage Droop (-26% Vdc / bypassed substring)
+ *   - Horizon Wing B Inv B2 String #3 : Sustained Underperformance (-75% current)
+ *   - GreenTech Park Inv G2 String #6 : String Disconnected (0.0 A / 12 V blown DC fuse)
+ *
+ * Strictly scoped to DEMO_ORG_ID inverters only.
+ */
+export async function refreshDemoTelemetryAndStrings(
+  serviceClient: SupabaseClient<any, "public", any>
+) {
+  const now = new Date();
+  const nowIso = now.toISOString();
+  const { istYmd, istHour } = getIstDateInfo(now);
+  const demoInvIds = DEMO_INVERTERS.map((i) => i.id);
+
+  // 1. Keep all 6 demo inverters strictly ONLINE with fresh last_seen_at
+  const sixMonthsAgo = new Date(now.getFullYear(), now.getMonth() - 5, 1).toISOString().slice(0, 10);
+  for (const inv of DEMO_INVERTERS) {
+    await serviceClient.from("inverters").upsert(
+      {
+        ...inv,
+        status: "online",
+        installed_on: sixMonthsAgo,
+        last_seen_at: nowIso,
+      },
+      { onConflict: "id" }
+    );
+  }
+
+  // 2. Clear & re-seed demo telemetry + strings/string_telemetry cleanly
+  const { data: existingStrings } = await serviceClient
+    .from("strings")
+    .select("id")
+    .in("inverter_id", demoInvIds);
+  const existingStringIds = (existingStrings ?? []).map((s: any) => s.id);
+  if (existingStringIds.length > 0) {
+    await serviceClient.from("string_telemetry").delete().in("string_id", existingStringIds);
+  }
+  await Promise.all([
+    serviceClient.from("strings").delete().in("inverter_id", demoInvIds),
+    serviceClient.from("telemetry").delete().in("inverter_id", demoInvIds),
+  ]);
+
+  // 3. Seed 60 Days of Realistic Inverter Telemetry + Intraday Solar Curve + Live Heartbeat
+  const telRows: any[] = [];
+  const cumulativeByInv = new Map<string, number>();
+
+  // Intraday solar slots in IST (07:30 IST to 17:30 IST every 45-60 mins)
+  const intradayTelCurve = [
+    { istTime: "07:30:00", powerFrac: 0.18, energyFrac: 0.06, temp: 31.8 },
+    { istTime: "08:30:00", powerFrac: 0.36, energyFrac: 0.16, temp: 34.4 },
+    { istTime: "09:30:00", powerFrac: 0.58, energyFrac: 0.31, temp: 38.2 },
+    { istTime: "10:30:00", powerFrac: 0.76, energyFrac: 0.49, temp: 41.5 },
+    { istTime: "11:30:00", powerFrac: 0.86, energyFrac: 0.67, temp: 44.1 },
+    { istTime: "12:30:00", powerFrac: 0.88, energyFrac: 0.81, temp: 45.2 },
+    { istTime: "13:30:00", powerFrac: 0.82, energyFrac: 0.91, temp: 44.6 },
+    { istTime: "14:30:00", powerFrac: 0.68, energyFrac: 0.96, temp: 42.3 },
+    { istTime: "15:30:00", powerFrac: 0.50, energyFrac: 0.99, temp: 39.8 },
+    { istTime: "16:30:00", powerFrac: 0.32, energyFrac: 1.0, temp: 37.2 },
+  ];
+
+  for (let dayOffset = 60; dayOffset >= 0; dayOffset--) {
+    const ymd = shiftIstYmd(istYmd, -dayOffset);
+
+    for (const inv of DEMO_INVERTERS) {
+      const cap = inv.capacity_kw;
+      const isFaultInv = inv.id === DEMO_INVERTERS[3].id && dayOffset <= 3;
+      const isVoltDroopInv = inv.id === DEMO_INVERTERS[2].id && dayOffset <= 3;
+      const isDisconnInv = inv.id === DEMO_INVERTERS[5].id && dayOffset <= 3;
+      const baseFactor = isFaultInv
+        ? 0.72
+        : isDisconnInv
+        ? 0.83
+        : isVoltDroopInv
+        ? 0.91
+        : 0.95 + (dayOffset % 5) * 0.012;
+      const dailyGen = Number((cap * 4.45 * baseFactor).toFixed(2));
+      const prevCum = cumulativeByInv.get(inv.id) || 12000;
+      const nextCum = Number((prevCum + dailyGen).toFixed(2));
+      cumulativeByInv.set(inv.id, nextCum);
+
+      if (dayOffset === 0) {
+        let lastEnergyFrac = 0.08;
+        let lastPowerFrac = 0.22;
+        for (const pt of intradayTelCurve) {
+          const tsIso = new Date(`${ymd}T${pt.istTime}+05:30`).toISOString();
+          if (new Date(tsIso).getTime() > now.getTime()) continue;
+          lastEnergyFrac = pt.energyFrac;
+          lastPowerFrac = pt.powerFrac;
+          const ac = Number((cap * pt.powerFrac * baseFactor).toFixed(3));
+          const dc = Number((ac / 0.974).toFixed(3));
+          const curDaily = Number((dailyGen * pt.energyFrac).toFixed(2));
+          telRows.push({
+            inverter_id: inv.id,
+            timestamp: tsIso,
+            ac_power_kw: ac,
+            dc_power_kw: dc,
+            energy_kwh: curDaily,
+            efficiency_pct: isFaultInv ? 93.8 : 97.4,
+            temperature_c: isFaultInv ? Number((pt.temp + 9.5).toFixed(1)) : pt.temp,
+            daily_generation_kwh: curDaily,
+            total_generation_kwh: Number((prevCum + curDaily).toFixed(2)),
+            specific_yield: Number((curDaily / cap).toFixed(2)),
+            voltage_r_v: 234.2,
+            voltage_s_v: 235.1,
+            voltage_t_v: 233.6,
+            online_status: true,
+            last_update: tsIso,
+          });
+        }
+
+        // Always append a fresh live heartbeat point at (now - 2 min) so inverters NEVER show offline
+        const liveTs = new Date(now.getTime() - 2 * 60_000).toISOString();
+        const isDaylightNow = istHour >= 6.5 && istHour <= 18.0;
+        const livePowerFrac = isDaylightNow ? Math.max(0.18, lastPowerFrac * 0.96) : 0.0;
+        const liveAc = Number((cap * livePowerFrac * baseFactor).toFixed(3));
+        const liveDc = liveAc > 0 ? Number((liveAc / 0.974).toFixed(3)) : 0;
+        const liveDaily = Number((dailyGen * Math.max(lastEnergyFrac, isDaylightNow ? 0.12 : 1.0)).toFixed(2));
+        telRows.push({
+          inverter_id: inv.id,
+          timestamp: liveTs,
+          ac_power_kw: liveAc,
+          dc_power_kw: liveDc,
+          energy_kwh: liveDaily,
+          efficiency_pct: isFaultInv ? 94.1 : 97.4,
+          temperature_c: isDaylightNow ? (isFaultInv ? 54.6 : 41.2) : 29.4,
+          daily_generation_kwh: liveDaily,
+          total_generation_kwh: Number((prevCum + liveDaily).toFixed(2)),
+          specific_yield: Number((liveDaily / cap).toFixed(2)),
+          voltage_r_v: 234.5,
+          voltage_s_v: 234.9,
+          voltage_t_v: 233.8,
+          online_status: true,
+          last_update: liveTs,
+        });
+      } else {
+        const ac = Number((cap * 0.74 * baseFactor).toFixed(3));
+        const dc = Number((ac / 0.975).toFixed(3));
+        const tsIso = new Date(`${ymd}T13:00:00+05:30`).toISOString();
+        telRows.push({
+          inverter_id: inv.id,
+          timestamp: tsIso,
+          ac_power_kw: ac,
+          dc_power_kw: dc,
+          energy_kwh: dailyGen,
+          efficiency_pct: isFaultInv ? 93.8 : 97.5,
+          temperature_c: isFaultInv ? 55.2 : 42.1,
+          daily_generation_kwh: dailyGen,
+          total_generation_kwh: nextCum,
+          specific_yield: Number((dailyGen / cap).toFixed(2)),
+          voltage_r_v: 234.0,
+          voltage_s_v: 234.8,
+          voltage_t_v: 233.9,
+          online_status: true,
+          last_update: tsIso,
+        });
+      }
+    }
+  }
+
+  for (let i = 0; i < telRows.length; i += 100) {
+    const { error: telErr } = await serviceClient.from("telemetry").insert(telRows.slice(i, i + 100));
+    if (telErr) throw new Error(`Demo telemetry insert failed: ${telErr.message}`);
+  }
+
+  // 4. Seed Strings with 30-day active baselines so anomaly engine always has active reference history
+  const stringInserts: any[] = [];
+  for (const inv of DEMO_INVERTERS) {
+    const perStrCap = Number((inv.capacity_kw / inv.string_count).toFixed(2));
+    for (let sIdx = 1; sIdx <= inv.string_count; sIdx++) {
+      let strStatus: "ok" | "underperforming" | "fault" = "ok";
+      if (inv.id === DEMO_INVERTERS[1].id && sIdx === 2) strStatus = "underperforming"; // Transient Shadow
+      if (inv.id === DEMO_INVERTERS[2].id && sIdx === 4) strStatus = "underperforming"; // Voltage Droop
+      if (inv.id === DEMO_INVERTERS[3].id && sIdx === 3) strStatus = "underperforming"; // Partial Degradation / Hotspot (-55%)
+      if (inv.id === DEMO_INVERTERS[5].id && sIdx === 6) strStatus = "underperforming"; // Auto-Learned Recurring Structural Shadow
+
+      stringInserts.push({
+        inverter_id: inv.id,
+        string_index: sIdx,
+        modules_count: 18,
+        capacity_kw: perStrCap,
+        status: strStatus,
+        historical_baseline_current_a: 10.2,
+        historical_baseline_voltage_v: 628.0,
+        historical_p90_current_a: 12.1,
+        baseline_updated_at: nowIso,
+      });
+    }
+  }
+
+  const { data: createdStrings, error: strErr } = await serviceClient
+    .from("strings")
+    .insert(stringInserts)
+    .select("id, inverter_id, string_index, capacity_kw, status");
+  if (strErr) throw new Error(`Demo strings insert failed: ${strErr.message}`);
+
+  // 5. Seed 3 Days of Dense Intraday String Telemetry in IST (15 slots/day = 45 pts/string <= 48 RPC limit):
+  //    Showcases 4 high-intelligence string analytics scenarios (ZERO 0A/disconnected strings!):
+  //      - Horizon Wing A Inv A2 String #2 : Transient Shadow (one-time 15-30m dip 10:15-10:30 IST + clean recovery)
+  //      - GreenTech Park Inv G2 String #6 : Recurring Structural Shadow (3-day auto-learned parapet shadow 09:30-09:45 IST)
+  //      - Horizon Wing B Inv B1 String #4 : Voltage Droop (normal current ~9A, -26% DC voltage / bypassed modules)
+  //      - Horizon Wing B Inv B2 String #3 : Sustained Underperformance (-55% partial degradation / hotspot, NOT 0A)
+  const useYesterdayAsAnomalyDay = istHour < 11.5;
+  const anomalyDayOffset = useYesterdayAsAnomalyDay ? -1 : 0;
+
+  // All consecutive slot gaps <= 45m so streaks never break; 15 slots x 3 days = 45 pts/string (fits 48-row window!)
+  const intradaySlotsIst = [
+    { ist: "08:45:00", frac: 0.56, isRecurringShadow: false, isTransientShadow: false },
+    { ist: "09:15:00", frac: 0.70, isRecurringShadow: false, isTransientShadow: false },
+    { ist: "09:30:00", frac: 0.77, isRecurringShadow: true,  isTransientShadow: false }, // Recurring shadow interval 1
+    { ist: "09:45:00", frac: 0.82, isRecurringShadow: true,  isTransientShadow: false }, // Recurring shadow interval 2
+    { ist: "10:00:00", frac: 0.87, isRecurringShadow: false, isTransientShadow: false }, // Clean recovery!
+    { ist: "10:15:00", frac: 0.91, isRecurringShadow: false, isTransientShadow: true  }, // Transient shadow interval 1
+    { ist: "10:30:00", frac: 0.94, isRecurringShadow: false, isTransientShadow: true  }, // Transient shadow interval 2
+    { ist: "10:45:00", frac: 0.96, isRecurringShadow: false, isTransientShadow: false }, // Clean recovery!
+    { ist: "11:30:00", frac: 1.00, isRecurringShadow: false, isTransientShadow: false },
+    { ist: "12:15:00", frac: 0.98, isRecurringShadow: false, isTransientShadow: false },
+    { ist: "13:00:00", frac: 0.92, isRecurringShadow: false, isTransientShadow: false },
+    { ist: "13:45:00", frac: 0.82, isRecurringShadow: false, isTransientShadow: false },
+    { ist: "14:30:00", frac: 0.70, isRecurringShadow: false, isTransientShadow: false },
+    { ist: "15:15:00", frac: 0.56, isRecurringShadow: false, isTransientShadow: false },
+    { ist: "16:00:00", frac: 0.40, isRecurringShadow: false, isTransientShadow: false },
+  ];
+
+  const dayPlan = [
+    { offset: anomalyDayOffset - 2, isAnomalyDay: false, hasRecurringShadow: true },
+    { offset: anomalyDayOffset - 1, isAnomalyDay: false, hasRecurringShadow: true },
+    { offset: anomalyDayOffset,     isAnomalyDay: true,  hasRecurringShadow: true },
+  ];
+
+  const strTelRows: any[] = [];
+  for (const dp of dayPlan) {
+    const ymd = shiftIstYmd(istYmd, dp.offset);
+    for (const slot of intradaySlotsIst) {
+      const tsDate = new Date(`${ymd}T${slot.ist}+05:30`);
+      if (dp.offset === 0 && tsDate.getTime() > now.getTime()) {
+        continue;
+      }
+      const tsIso = tsDate.toISOString();
+
+      for (const s of createdStrings ?? []) {
+        const isWingATransientShadow = s.inverter_id === DEMO_INVERTERS[1].id && s.string_index === 2;
+        const isWingBVoltageDroop = s.inverter_id === DEMO_INVERTERS[2].id && s.string_index === 4;
+        const isWingBSustainedDrop = s.inverter_id === DEMO_INVERTERS[3].id && s.string_index === 3;
+        const isGreenTechRecurringShadow = s.inverter_id === DEMO_INVERTERS[5].id && s.string_index === 6;
+
+        const jitterA = ((s.string_index % 4) - 1.5) * 0.14;
+        const jitterV = ((s.string_index % 3) - 1) * 3;
+        const nominalPeakA = 12.2;
+        const healthyA = Math.max(0.8, nominalPeakA * slot.frac + jitterA);
+        const healthyV = 618 + Math.round(slot.frac * 18) + jitterV;
+
+        let curA = healthyA;
+        let curV = healthyV;
+        let ptStatus: string = "ok";
+
+        if (isGreenTechRecurringShadow && dp.hasRecurringShadow && slot.isRecurringShadow) {
+          // Auto-Learned Recurring Structural Shadow (parapet/tank shadow 09:30-09:45 IST across 3 days, always recovers!)
+          curA = Number((healthyA * 0.42).toFixed(2));
+          curV = Number((healthyV - 12).toFixed(1));
+          ptStatus = "underperforming";
+        } else if (dp.isAnomalyDay) {
+          if (isWingBVoltageDroop) {
+            // Textbook Voltage Droop: healthy current (~9A) while DC voltage droops -26% (~465V vs ~630V)
+            curA = Number((healthyA * 0.97).toFixed(2));
+            curV = Number((healthyV * 0.74).toFixed(1));
+            ptStatus = "underperforming";
+          } else if (isWingBSustainedDrop) {
+            // Partial Degradation / Hotspot: sustained -55% current (~4.3A vs ~9.6A peers), NOT 0A!
+            curA = Number((healthyA * 0.45).toFixed(2));
+            curV = Number((healthyV - 18).toFixed(1));
+            ptStatus = "underperforming";
+          } else if (isWingATransientShadow && slot.isTransientShadow) {
+            // One-Time Transient Shadow: brief 15-30 min dip (-65% current), then recovers cleanly to 100%!
+            curA = Number((healthyA * 0.34).toFixed(2));
+            curV = Number((healthyV - 14).toFixed(1));
+            ptStatus = "underperforming";
+          }
+        }
+
+        const kw = Number(((curV * curA) / 1000).toFixed(3));
+        strTelRows.push({
+          string_id: s.id,
+          timestamp: tsIso,
+          voltage_v: Number(curV.toFixed(1)),
+          current_a: Number(curA.toFixed(2)),
+          power_kw: kw,
+          status: ptStatus,
+        });
+      }
+    }
+  }
+
+  for (let i = 0; i < strTelRows.length; i += 200) {
+    const { error: stErr } = await serviceClient.from("string_telemetry").insert(strTelRows.slice(i, i + 200));
+    if (stErr) throw new Error(`Demo string_telemetry insert failed: ${stErr.message}`);
+  }
+
+  return { invertersUpdated: DEMO_INVERTERS.length, telemetryPoints: telRows.length, stringPoints: strTelRows.length };
+}
+
+let demoRefreshInFlight: Promise<void> | null = null;
+
+/**
+ * Lightweight, throttled auto-refresher for Demo Org telemetry.
+ * Ensures the 6 Demo inverters are ALWAYS online with up-to-date inverter + string
+ * telemetry (including fictional voltage droop, transient shadow, and string drop).
+ * - If fresh (< 10 mins old & has recent string telemetry), returns immediately in ~15 ms.
+ * - If stale on the same IST day (< 6h old), bumps heartbeat + live telemetry (< 80 ms).
+ * - If stale across days or missing string data, refreshes demo telemetry & strings
+ *   without touching user-created demo cleaning logs, tickets, or schedules.
+ */
+export async function ensureFreshDemoTelemetry(
+  serviceClient: SupabaseClient<any, "public", any>
+): Promise<void> {
+  if (demoRefreshInFlight) {
+    return demoRefreshInFlight;
+  }
+
+  demoRefreshInFlight = (async () => {
+    try {
+      const now = new Date();
+      const { istYmd, istHour } = getIstDateInfo(now);
+      const demoInvIds = DEMO_INVERTERS.map((i) => i.id);
+
+      const { data: invRows } = await serviceClient
+        .from("inverters")
+        .select("id, status, last_seen_at")
+        .in("id", demoInvIds);
+
+      if (!invRows || invRows.length < DEMO_INVERTERS.length) {
+        await refreshDemoTelemetryAndStrings(serviceClient);
+        return;
+      }
+
+      const oldestSeenMs = Math.min(
+        ...invRows.map((r: any) => (r.last_seen_at ? new Date(r.last_seen_at).getTime() : 0))
+      );
+      const ageMins = (now.getTime() - oldestSeenMs) / 60_000;
+      const anyOfflineOrFault = invRows.some((r: any) => r.status !== "online");
+
+      // Fast path: already fresh within last 10 minutes and all online
+      if (!anyOfflineOrFault && ageMins < 10) {
+        return;
+      }
+
+      // Check whether recent string_telemetry exists (within last 28 hours)
+      const { data: strRow } = await serviceClient
+        .from("strings")
+        .select("id")
+        .eq("inverter_id", DEMO_INVERTERS[2].id)
+        .limit(1)
+        .maybeSingle();
+
+      let hasRecentStrings = false;
+      if (strRow?.id) {
+        const cutoffIso = new Date(now.getTime() - 28 * 3600_000).toISOString();
+        const { data: latestSt } = await serviceClient
+          .from("string_telemetry")
+          .select("timestamp")
+          .eq("string_id", strRow.id)
+          .gte("timestamp", cutoffIso)
+          .order("timestamp", { ascending: false })
+          .limit(1)
+          .maybeSingle();
+        if (latestSt?.timestamp) {
+          const stIstYmd = getIstDateInfo(new Date(latestSt.timestamp)).istYmd;
+          // Refresh full curve when crossing into a new IST afternoon (>11:30) or if >24h old
+          hasRecentStrings = istHour < 11.5 ? true : stIstYmd === istYmd;
+        }
+      }
+
+      if (!hasRecentStrings || ageMins > 360) {
+        await refreshDemoTelemetryAndStrings(serviceClient);
+        return;
+      }
+
+      // Ultra-fast same-day heartbeat refresh (< 80 ms): bump last_seen_at + append 1 live telemetry point per inverter
+      const nowIso = now.toISOString();
+      const liveTs = new Date(now.getTime() - 60_000).toISOString();
+      const isDaylightNow = istHour >= 6.5 && istHour <= 18.0;
+      const bellFrac = isDaylightNow
+        ? Math.max(0.18, Math.sin(((istHour - 6.0) / 12.0) * Math.PI) * 0.88)
+        : 0;
+
+      await serviceClient
+        .from("inverters")
+        .update({ status: "online", last_seen_at: nowIso })
+        .in("id", demoInvIds);
+
+      const livePoints = DEMO_INVERTERS.map((inv) => {
+        const factor =
+          inv.id === DEMO_INVERTERS[3].id
+            ? 0.72
+            : inv.id === DEMO_INVERTERS[5].id
+            ? 0.83
+            : inv.id === DEMO_INVERTERS[2].id
+            ? 0.91
+            : 0.96;
+        const ac = Number((inv.capacity_kw * bellFrac * factor).toFixed(3));
+        const dc = ac > 0 ? Number((ac / 0.974).toFixed(3)) : 0;
+        const dailyFrac = Math.min(1, Math.max(0.15, (istHour - 6.5) / 10.5));
+        const dailyGen = Number((inv.capacity_kw * 4.45 * factor * dailyFrac).toFixed(2));
+        return {
+          inverter_id: inv.id,
+          timestamp: liveTs,
+          ac_power_kw: ac,
+          dc_power_kw: dc,
+          energy_kwh: dailyGen,
+          efficiency_pct: inv.id === DEMO_INVERTERS[3].id ? 94.1 : 97.4,
+          temperature_c: isDaylightNow ? (inv.id === DEMO_INVERTERS[3].id ? 54.6 : 41.2) : 29.4,
+          daily_generation_kwh: dailyGen,
+          total_generation_kwh: Number((18500 + dailyGen).toFixed(2)),
+          specific_yield: Number((dailyGen / inv.capacity_kw).toFixed(2)),
+          voltage_r_v: 234.5,
+          voltage_s_v: 234.9,
+          voltage_t_v: 233.8,
+          online_status: true,
+          last_update: liveTs,
+        };
+      });
+
+      await serviceClient.from("telemetry").insert(livePoints);
+    } catch (err) {
+      console.error("[demo-seed] ensureFreshDemoTelemetry warning:", err);
+    } finally {
+      demoRefreshInFlight = null;
+    }
+  })();
+
+  return demoRefreshInFlight;
+}
 
 export async function ensureAndResetDemoData(serviceClient: SupabaseClient<any, "public", any>) {
   // 1. Upsert Demo Organization
@@ -344,191 +795,8 @@ export async function ensureAndResetDemoData(serviceClient: SupabaseClient<any, 
     serviceClient.from("contracts").delete().in("site_id", demoSiteIds),
   ]);
 
-  // 7. Seed 60 Days of Realistic Site/Inverter Telemetry + Intraday Points for Today
-  const telRows: any[] = [];
-  const cumulativeByInv = new Map<string, number>();
-
-  for (let dayOffset = 60; dayOffset >= 0; dayOffset--) {
-    const d = new Date(today.getTime() - dayOffset * 86400_000);
-    const ymd = d.toISOString().slice(0, 10);
-
-    for (const inv of DEMO_INVERTERS) {
-      const cap = inv.capacity_kw;
-      // Introduce realistic dip on Wing B Inv B2 over last 3 days (string fault)
-      const isFaultInv = inv.id === DEMO_INVERTERS[3].id && dayOffset <= 3;
-      const isSoiledInv = inv.id === DEMO_INVERTERS[5].id && dayOffset <= 5;
-      const baseFactor = isFaultInv ? 0.58 : isSoiledInv ? 0.84 : 0.94 + ((dayOffset % 5) * 0.015);
-      const dailyGen = Number((cap * 4.35 * baseFactor).toFixed(2));
-      const prevCum = cumulativeByInv.get(inv.id) || 12000;
-      const nextCum = Number((prevCum + dailyGen).toFixed(2));
-      cumulativeByInv.set(inv.id, nextCum);
-
-      if (dayOffset === 0) {
-        // Seed intraday solar curve for today (08:00 to 15:00 IST -> 02:30 to 09:30 UTC)
-        const curve = [
-          { utcHour: "02:30:00", powerFrac: 0.24, energyFrac: 0.12, temp: 33.4 },
-          { utcHour: "04:00:00", powerFrac: 0.55, energyFrac: 0.34, temp: 38.2 },
-          { utcHour: "05:30:00", powerFrac: 0.78, energyFrac: 0.62, temp: 42.8 },
-          { utcHour: "07:00:00", powerFrac: 0.84, energyFrac: 0.86, temp: isFaultInv ? 58.4 : 44.1 },
-          { utcHour: "08:30:00", powerFrac: 0.68, energyFrac: 1.0, temp: isFaultInv ? 56.9 : 41.6 },
-        ];
-        for (const pt of curve) {
-          const ac = Number((cap * pt.powerFrac * baseFactor).toFixed(3));
-          const dc = Number((ac / 0.974).toFixed(3));
-          const curDaily = Number((dailyGen * pt.energyFrac).toFixed(2));
-          telRows.push({
-            inverter_id: inv.id,
-            timestamp: `${ymd}T${pt.utcHour}.000Z`,
-            ac_power_kw: ac,
-            dc_power_kw: dc,
-            energy_kwh: curDaily,
-            efficiency_pct: isFaultInv ? 93.4 : 97.4,
-            temperature_c: pt.temp,
-            daily_generation_kwh: curDaily,
-            total_generation_kwh: Number((prevCum + curDaily).toFixed(2)),
-            specific_yield: Number((curDaily / cap).toFixed(2)),
-            online_status: true,
-            last_update: `${ymd}T${pt.utcHour}.000Z`,
-          });
-        }
-      } else {
-        const ac = Number((cap * 0.74 * baseFactor).toFixed(3));
-        const dc = Number((ac / 0.975).toFixed(3));
-        telRows.push({
-          inverter_id: inv.id,
-          timestamp: `${ymd}T07:30:00.000Z`,
-          ac_power_kw: ac,
-          dc_power_kw: dc,
-          energy_kwh: dailyGen,
-          efficiency_pct: isFaultInv ? 93.8 : 97.5,
-          temperature_c: isFaultInv ? 55.2 : 42.1,
-          daily_generation_kwh: dailyGen,
-          total_generation_kwh: nextCum,
-          specific_yield: Number((dailyGen / cap).toFixed(2)),
-          online_status: true,
-          last_update: `${ymd}T07:30:00.000Z`,
-        });
-      }
-    }
-  }
-
-  for (let i = 0; i < telRows.length; i += 100) {
-    const { error: telErr } = await serviceClient.from("telemetry").insert(telRows.slice(i, i + 100));
-    if (telErr) throw new Error(`Demo telemetry insert failed: ${telErr.message}`);
-  }
-
-  // 7b. Seed Strings & String Telemetry (Powers Technical Intelligence /diagnostics)
-  const stringInserts: any[] = [];
-  for (const inv of DEMO_INVERTERS) {
-    const perStrCap = Number((inv.capacity_kw / inv.string_count).toFixed(2));
-    for (let sIdx = 1; sIdx <= inv.string_count; sIdx++) {
-      let strStatus: "ok" | "underperforming" | "fault" = "ok";
-      if (inv.id === DEMO_INVERTERS[3].id && sIdx === 3) strStatus = "fault";
-      if (inv.id === DEMO_INVERTERS[5].id && sIdx === 6) strStatus = "underperforming";
-      if (inv.id === DEMO_INVERTERS[1].id && sIdx === 2) strStatus = "underperforming";
-
-      stringInserts.push({
-        inverter_id: inv.id,
-        string_index: sIdx,
-        modules_count: 18,
-        capacity_kw: perStrCap,
-        status: strStatus,
-      });
-    }
-  }
-
-  const { data: createdStrings, error: strErr } = await serviceClient
-    .from("strings")
-    .insert(stringInserts)
-    .select("id, inverter_id, string_index, capacity_kw, status");
-  if (strErr) throw new Error(`Demo strings insert failed: ${strErr.message}`);
-
-  // Intraday solar bell-curve timestamps (all gaps <= 30m so streaks never falsely reset)
-  // Includes two 15-min polling intervals at 04:45 & 05:00 UTC (10:15 & 10:30 IST) for a realistic transient shadow dip + recovery
-  const intradaySlots = [
-    { utc: "02:30:00", frac: 0.30, isShadowWindow: false },
-    { utc: "03:00:00", frac: 0.46, isShadowWindow: false },
-    { utc: "03:30:00", frac: 0.62, isShadowWindow: false },
-    { utc: "04:00:00", frac: 0.76, isShadowWindow: false },
-    { utc: "04:30:00", frac: 0.86, isShadowWindow: false },
-    { utc: "04:45:00", frac: 0.90, isShadowWindow: true },
-    { utc: "05:00:00", frac: 0.93, isShadowWindow: true },
-    { utc: "05:30:00", frac: 0.97, isShadowWindow: false },
-    { utc: "06:00:00", frac: 1.00, isShadowWindow: false },
-    { utc: "06:30:00", frac: 0.98, isShadowWindow: false },
-    { utc: "07:00:00", frac: 0.94, isShadowWindow: false },
-    { utc: "07:30:00", frac: 0.88, isShadowWindow: false },
-    { utc: "08:00:00", frac: 0.78, isShadowWindow: false },
-    { utc: "08:30:00", frac: 0.66, isShadowWindow: false },
-    { utc: "09:00:00", frac: 0.54, isShadowWindow: false },
-  ];
-
-  const strTelRows: any[] = [];
-  // Seed 2 days of intraday curves: day 1 ago = healthy historical baseline; day 0 (today) = active anomalies + transient shadow
-  for (let dayOffset = 1; dayOffset >= 0; dayOffset--) {
-    const d = new Date(today.getTime() - dayOffset * 86400_000);
-    const ymd = d.toISOString().slice(0, 10);
-    const isToday = dayOffset === 0;
-
-    for (const slot of intradaySlots) {
-      const tsIso = `${ymd}T${slot.utc}.000Z`;
-      // Don't seed future timestamps for today beyond now + 30m
-      if (isToday && new Date(tsIso).getTime() > today.getTime() + 30 * 60_000) {
-        continue;
-      }
-
-      for (const s of createdStrings ?? []) {
-        const isWingBFault = s.inverter_id === DEMO_INVERTERS[3].id && s.string_index === 3;
-        const isGreenTechDisconnected = s.inverter_id === DEMO_INVERTERS[5].id && s.string_index === 6;
-        const isWingATransientShadow = s.inverter_id === DEMO_INVERTERS[1].id && s.string_index === 2;
-
-        // Small realistic per-string offset so sibling curves are visually distinct
-        const jitterA = ((s.string_index % 4) - 1.5) * 0.14;
-        const jitterV = ((s.string_index % 3) - 1) * 3;
-        const nominalPeakA = 12.2;
-        const healthyA = Math.max(0.5, nominalPeakA * slot.frac + jitterA);
-        const healthyV = 618 + Math.round(slot.frac * 18) + jitterV;
-
-        let curA = healthyA;
-        let curV = healthyV;
-        let ptStatus: string = "ok";
-
-        if (isToday) {
-          if (isWingBFault) {
-            // Severe sustained drop / near-open-circuit fault (-80% current)
-            curA = Number((healthyA * 0.18).toFixed(2));
-            curV = 576;
-            ptStatus = "fault";
-          } else if (isGreenTechDisconnected) {
-            // Blown DC fuse / disconnected string (0.0A vs ~10A sibling strings)
-            curA = 0.0;
-            curV = 590;
-            ptStatus = "fault";
-          } else if (isWingATransientShadow && slot.isShadowWindow) {
-            // Brief passing shadow (drops -65% to ~3.8A for 15-30 mins, then recovers cleanly!)
-            curA = Number((healthyA * 0.35).toFixed(2));
-            curV = healthyV - 10;
-            ptStatus = "underperforming";
-          }
-        }
-
-        const kw = Number(((curV * curA) / 1000).toFixed(3));
-        strTelRows.push({
-          string_id: s.id,
-          timestamp: tsIso,
-          voltage_v: Number(curV.toFixed(1)),
-          current_a: Number(curA.toFixed(2)),
-          power_kw: kw,
-          status: ptStatus,
-        });
-      }
-    }
-  }
-
-  for (let i = 0; i < strTelRows.length; i += 200) {
-    const { error: stErr } = await serviceClient.from("string_telemetry").insert(strTelRows.slice(i, i + 200));
-    if (stErr) throw new Error(`Demo string_telemetry insert failed: ${stErr.message}`);
-  }
+  // 7. Seed Fresh 60-Day Inverter Telemetry + Multi-String Telemetry (Voltage Droop, Transient Shadow, String Drop)
+  await refreshDemoTelemetryAndStrings(serviceClient);
 
   // 8. Seed Sample Alerts & Issues (for Technical Intelligence, Senior Tech Queue & Admin)
   const { data: insertedAlerts, error: alertErr } = await serviceClient
@@ -537,11 +805,22 @@ export async function ensureAndResetDemoData(serviceClient: SupabaseClient<any, 
       {
         org_id: DEMO_ORG_ID,
         site_id: DEMO_SITES[1].id,
+        inverter_id: DEMO_INVERTERS[2].id,
+        code: "STRING_VOLTAGE_DROOP",
+        severity: "high",
+        title: "String #4 Voltage Droop (462V vs 630V) — Wing B Inv B1",
+        description: "DC String #4 operating voltage dropped -26% below sibling peers while current remained normal. Indicative of shorted bypass diodes or bypassed solar modules.",
+        status: "open",
+        triggered_at: new Date(today.getTime() - 2 * 3600_000).toISOString(),
+      },
+      {
+        org_id: DEMO_ORG_ID,
+        site_id: DEMO_SITES[1].id,
         inverter_id: DEMO_INVERTERS[3].id,
         code: "STRING_PERFORMANCE_DEVIATION",
-        severity: "critical",
-        title: "String #3 Current Drop — Wing B Inv B2 (-81%)",
-        description: "DC String #3 current fell to 1.6A vs sibling average 8.8A during peak irradiance. Suspected blown DC fuse or MC4 open circuit.",
+        severity: "high",
+        title: "String #3 Partial Degradation (-55%) — Wing B Inv B2",
+        description: "DC String #3 current sustained at 4.3A vs sibling average 9.6A during peak irradiance. Suspected high-resistance MC4 connector, module hotspot, or localized soiling.",
         status: "open",
         triggered_at: new Date(today.getTime() - 3 * 3600_000).toISOString(),
       },
@@ -551,21 +830,10 @@ export async function ensureAndResetDemoData(serviceClient: SupabaseClient<any, 
         inverter_id: DEMO_INVERTERS[3].id,
         code: "INVERTER_OVER_TEMP",
         severity: "high",
-        title: "Elevated Heatsink Temperature (58.4°C) — Wing B Inv B2",
-        description: "Inverter heatsink temperature exceeded 55°C threshold; check intake fan and airflow clearance.",
+        title: "Elevated Heatsink Temperature (54.6°C) — Wing B Inv B2",
+        description: "Inverter heatsink temperature exceeded 52°C threshold; check intake fan and airflow clearance.",
         status: "acknowledged",
         triggered_at: new Date(today.getTime() - 5 * 3600_000).toISOString(),
-      },
-      {
-        org_id: DEMO_ORG_ID,
-        site_id: DEMO_SITES[2].id,
-        inverter_id: DEMO_INVERTERS[5].id,
-        code: "STRING_ANOMALY",
-        severity: "critical",
-        title: "String #6 Disconnected (0.0A) — GreenTech Inv G2",
-        description: "String #6 current dropped to 0.0A while sibling Strings #1–#5 average 8.8A. Open circuit / blown DC fuse confirmed.",
-        status: "open",
-        triggered_at: new Date(today.getTime() - 4 * 3600_000).toISOString(),
       },
     ])
     .select("id, code");
@@ -577,9 +845,9 @@ export async function ensureAndResetDemoData(serviceClient: SupabaseClient<any, 
     {
       org_id: DEMO_ORG_ID,
       site_id: DEMO_SITES[1].id,
-      alert_id: alertByCode.get("STRING_PERFORMANCE_DEVIATION") ?? null,
-      title: "Inspect Wing B Inv B2 — String #3 Sustained Current Drop",
-      description: "Technical Intelligence flagged 81% current drop on String #3. Check DC fuse, MC4 connectors, and perform IV-curve check.",
+      alert_id: alertByCode.get("STRING_VOLTAGE_DROOP") ?? null,
+      title: "Inspect Wing B Inv B1 — String #4 Voltage Droop (467V vs 630V)",
+      description: "Technical Intelligence detected a -26% DC voltage droop on String #4 while current remained normal. Inspect for bypassed solar modules or shorted bypass diodes.",
       status: "open",
       priority: "p1",
       assignee_id: userIds.senior_technician,
@@ -589,12 +857,12 @@ export async function ensureAndResetDemoData(serviceClient: SupabaseClient<any, 
     },
     {
       org_id: DEMO_ORG_ID,
-      site_id: DEMO_SITES[2].id,
-      alert_id: alertByCode.get("STRING_ANOMALY") ?? null,
-      title: "Inspect GreenTech Inv G2 — String #6 Disconnected (0A)",
-      description: "Technical Intelligence confirmed 0.0A open circuit on String #6 while sibling strings operate normally.",
+      site_id: DEMO_SITES[1].id,
+      alert_id: alertByCode.get("STRING_PERFORMANCE_DEVIATION") ?? null,
+      title: "Inspect Wing B Inv B2 — String #3 Partial Degradation (-55%)",
+      description: "Technical Intelligence flagged sustained 55% current degradation on String #3 (4.3A vs 9.6A peers). Inspect MC4 connectors, thermal hotspots, and localized soiling.",
       status: "in_progress",
-      priority: "p1",
+      priority: "p2",
       assignee_id: userIds.senior_technician,
       created_by: userIds.epc_admin,
       troubleshooting_stage: "diagnosing",

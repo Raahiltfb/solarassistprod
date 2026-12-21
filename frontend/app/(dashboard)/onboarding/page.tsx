@@ -26,10 +26,31 @@ export default async function OnboardingPage() {
     redirect("/dashboard");
   }
 
-  const [locRes, clientRes] = await Promise.all([
-    serviceClient.from("cleaning_locations").select("id, name, address").order("name"),
-    serviceClient.from("profiles").select("id, full_name, username").eq("role", "client").order("full_name"),
-  ]);
+  const isDemoOrg = profile.org_id === "d0000000-0000-4000-a000-000000000001";
+  const isSuperAdmin = profile.role === "super_admin";
+  if (!isSuperAdmin && !profile.org_id) {
+    redirect("/dashboard");
+  }
+
+  let locQ = serviceClient.from("cleaning_locations").select("id, name, address").order("name");
+  let clientQ = serviceClient
+    .from("profiles")
+    .select("id, full_name, username")
+    .eq("role", "client")
+    .order("full_name");
+
+  if (isDemoOrg) {
+    locQ = locQ.eq("org_id", "d0000000-0000-4000-a000-000000000001");
+    clientQ = clientQ.eq("org_id", "d0000000-0000-4000-a000-000000000001");
+  } else if (isSuperAdmin) {
+    locQ = locQ.neq("org_id", "d0000000-0000-4000-a000-000000000001");
+    clientQ = clientQ.or("org_id.is.null,org_id.neq.d0000000-0000-4000-a000-000000000001");
+  } else {
+    locQ = locQ.eq("org_id", profile.org_id);
+    clientQ = clientQ.eq("org_id", profile.org_id);
+  }
+
+  const [locRes, clientRes] = await Promise.all([locQ, clientQ]);
 
   return (
     <div className="space-y-6">

@@ -2,7 +2,8 @@ import { NextResponse } from "next/server";
 import { createServerClient } from "@supabase/ssr";
 import { createClient as createSbClient } from "@supabase/supabase-js";
 import { cookies } from "next/headers";
-import { DEMO_PASSWORD, DEMO_USERS } from "@/lib/demo-seed";
+import { DEMO_ORG_ID, DEMO_PASSWORD, DEMO_USERS, ensureFreshDemoTelemetry } from "@/lib/demo-seed";
+import { createServiceClient } from "@/lib/supabase/server";
 
 const PROD_URL = "https://ylnmjvgnjootrkywbcsj.supabase.co";
 const PROD_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Inlsbm1qdmduam9vdHJreXdiY3NqIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzgwNjk1ODcsImV4cCI6MjA5MzY0NTU4N30.d9VUDRLSsruy7QSXf6GigVaIijkmmSdhP8nObWatB_8";
@@ -49,16 +50,26 @@ export async function POST(req: Request) {
       data: { user },
     } = await supabaseServer.auth.getUser();
 
-    const isDemoSession =
-      Boolean(user?.user_metadata?.is_demo) ||
-      Boolean(user?.email?.toLowerCase().startsWith("demo."));
+    if (!user) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
 
-    if (!user || !isDemoSession) {
+    // Authoritative DB check: verify caller's profile belongs to DEMO_ORG_ID (never trust user_metadata!)
+    const service = createServiceClient();
+    const { data: profile } = await service
+      .from("profiles")
+      .select("org_id")
+      .eq("id", user.id)
+      .maybeSingle();
+
+    if (!profile || profile.org_id !== DEMO_ORG_ID) {
       return NextResponse.json(
         { error: "Demo role switching is only available inside a Demo session." },
         { status: 403 }
       );
     }
+
+    await ensureFreshDemoTelemetry(service).catch(() => {});
 
     // Use a fresh stateless client to obtain a clean session for the target demo user
     const targetCfg = DEMO_USERS[targetRole];
@@ -73,7 +84,7 @@ export async function POST(req: Request) {
 
     if (signErr || !signData.session) {
       return NextResponse.json(
-        { error: signErr?.message || "Failed to authenticate target demo role" },
+        { error: "Failed to authenticate target demo role" },
         { status: 500 }
       );
     }
@@ -83,28 +94,44 @@ export async function POST(req: Request) {
       refresh_token: signData.session.refresh_token,
     });
 
+    // Never return raw access_token/refresh_token in JSON body — session is delivered via cookies
     const res = NextResponse.json({
       success: true,
-      role: targetRole,
+      role: targetCfg.role,
       redirectUrl: REDIRECT_BY_ROLE[targetRole],
-      access_token: signData.session.access_token,
-      refresh_token: signData.session.refresh_token,
     });
 
+    const isProd = process.env.NODE_ENV === "production";
     for (const c of cookiesToWrite) {
+      const hardenedOptions = {
+        ...c.options,
+        sameSite: c.options?.sameSite ?? "lax",
+        secure: isProd,
+      };
       try {
-        cookieStore.set(c.name, c.value, c.options);
+        cookieStore.set(c.name, c.value, hardenedOptions);
       } catch {}
-      res.cookies.set(c.name, c.value, c.options);
+      res.cookies.set(c.name, c.value, hardenedOptions);
     }
 
-    res.cookies.set("user-role", targetCfg.role, { path: "/", maxAge: 60 * 60 * 24 * 7 });
-    res.cookies.set("demo-mode", "1", { path: "/", maxAge: 60 * 60 * 24 * 7 });
+    res.cookies.set("user-role", targetCfg.role, {
+      path: "/",
+      maxAge: 60 * 60 * 24 * 7,
+      sameSite: "lax",
+      secure: isProd,
+    });
+    res.cookies.set("demo-mode", "1", {
+      path: "/",
+      maxAge: 60 * 60 * 24 * 7,
+      sameSite: "lax",
+      secure: isProd,
+    });
 
     return res;
-  } catch (err: any) {
+  } catch (err) {
+    console.error("[demo/switch-role] Error:", err);
     return NextResponse.json(
-      { error: err?.message || "Failed to switch demo role" },
+      { error: "Failed to switch demo role" },
       { status: 500 }
     );
   }

@@ -1,6 +1,6 @@
-import { createClient } from "@/lib/supabase/server";
+import { createClient, createServiceClient } from "@/lib/supabase/server";
 import { DiagnosticsClientWrapper } from "@/components/diagnostics-client-wrapper";
-import { DEMO_ORG_ID } from "@/lib/demo-seed";
+import { DEMO_ORG_ID, ensureFreshDemoTelemetry } from "@/lib/demo-seed";
 
 export const revalidate = 0;
 
@@ -26,6 +26,9 @@ export default async function TechnicalIntelligencePage({
 
   const profile = profileRes.data;
   const isDemoUser = profile?.org_id === DEMO_ORG_ID;
+  if (isDemoUser) {
+    await ensureFreshDemoTelemetry(createServiceClient()).catch(() => {});
+  }
   let siteList = sitesRes.data ?? [];
   if (isDemoUser) {
     siteList = siteList.filter((s) => s.org_id === DEMO_ORG_ID);

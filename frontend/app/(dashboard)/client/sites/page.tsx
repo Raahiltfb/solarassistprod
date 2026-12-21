@@ -43,12 +43,18 @@ export default async function ClientSitesListPage() {
   if (profile.role === "client") {
     const orClauses: string[] = [`client_id.eq.${profile.id}`];
     if (profile.org_id) {
-      orClauses.push(`client_org_id.eq.${profile.org_id}`, `org_id.eq.${profile.org_id}`);
+      orClauses.push(`client_org_id.eq.${profile.org_id}`);
     }
     if (approverLocIds.length > 0) {
       orClauses.push(`cleaning_location_id.in.(${approverLocIds.join(",")})`);
     }
     sitesQuery = sitesQuery.or(orClauses.join(",")).limit(100);
+  } else if (profile.role === "super_admin") {
+    sitesQuery = sitesQuery.neq("org_id", "d0000000-0000-4000-a000-000000000001").limit(100);
+  } else if (profile.org_id) {
+    sitesQuery = sitesQuery.eq("org_id", profile.org_id).limit(100);
+  } else {
+    redirect("/login");
   }
   const { data: sitesRes } = await sitesQuery;
 

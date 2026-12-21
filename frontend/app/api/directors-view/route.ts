@@ -246,9 +246,10 @@ export async function GET(req: NextRequest) {
       teamsQ = teamsQ.eq("org_id", profile.org_id);
       profilesQ = profilesQ.eq("org_id", profile.org_id);
     } else {
-      sitesQ = sitesQ.neq("org_id", DEMO_ORG_ID);
-      teamsQ = teamsQ.or(`org_id.is.null,org_id.neq.${DEMO_ORG_ID}`);
-      profilesQ = profilesQ.or(`org_id.is.null,org_id.neq.${DEMO_ORG_ID}`);
+      return NextResponse.json(
+        { error: "Forbidden: organization assignment required" },
+        { status: 403 }
+      );
     }
 
     const [orgRes, sitesRes, teamsRes, profilesRes] = await Promise.all([

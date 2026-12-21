@@ -276,18 +276,32 @@ export default function ServiceRequestDetailPage({
 
   // 3. Upload Evidence Photo
   async function handleUploadEvidence(file: File) {
+    const {
+      validateImageUploadFile,
+      resolveUploadOrgPrefix,
+      buildAuthorizedMediaUrl,
+    } = await import("@/lib/photo-evidence");
+    const check = validateImageUploadFile(file);
+    if (!check.ok) {
+      toast.error(check.error);
+      return;
+    }
     setUploadingPhoto(true);
     try {
-      const path = `work-orders/${id}-completion-${crypto.randomUUID()}-${file.name}`;
+      const orgPrefix = await resolveUploadOrgPrefix(sb, workOrder?.org_id);
+      if (!orgPrefix) {
+        return toast.error("Unable to verify organization context for upload.");
+      }
+      const path = `${orgPrefix}/work-orders/${crypto.randomUUID()}.${check.ext}`;
       const { error } = await sb.storage
         .from("solar-uploads")
-        .upload(path, file, { upsert: true });
+        .upload(path, file, { upsert: false, contentType: check.contentType });
 
       if (error) return toast.error(error.message);
 
-      const { data } = sb.storage.from("solar-uploads").getPublicUrl(path);
-      setEvidencePhoto(data.publicUrl);
-      setEvidencePhotosList((prev) => [...prev, data.publicUrl]);
+      const mediaUrl = buildAuthorizedMediaUrl(path);
+      setEvidencePhoto(mediaUrl);
+      setEvidencePhotosList((prev) => [...prev, mediaUrl]);
       toast.success("Technical evidence photo uploaded successfully");
     } finally {
       setUploadingPhoto(false);

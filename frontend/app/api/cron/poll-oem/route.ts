@@ -1,51 +1,44 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { verifyCronSecret } from "@/lib/security/auth-guard";
 
 /**
  * Cron: poll every OEM integration, normalize into telemetry + alerts tables.
  * Delegates trigger to the Python FastAPI backend `/api/sync` endpoint.
  */
 export async function GET(req: NextRequest) {
-  const authHeader = req.headers.get("authorization");
-  const secret = req.nextUrl.searchParams.get("secret");
-  const cronSecret = process.env.CRON_SECRET;
-
-  const isAuthorized = 
-    !cronSecret ||
-    secret === cronSecret ||
-    authHeader === `Bearer ${cronSecret}`;
-
-  if (!isAuthorized) {
-    return NextResponse.json({ error: "unauthorized" }, { status: 401 });
+  if (!verifyCronSecret(req)) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const backendUrl = process.env.PYTHON_BACKEND_URL || "http://127.0.0.1:8000";
-  console.log(`Forwarding poll-oem cron trigger to Python backend at: ${backendUrl}/api/sync`);
+  const cronSecret = process.env.CRON_SECRET!.trim();
+  const backendUrl = process.env.PYTHON_BACKEND_URL?.trim();
+  if (!backendUrl) {
+    return NextResponse.json({ error: "Sync backend not configured" }, { status: 503 });
+  }
 
   try {
     const res = await fetch(`${backendUrl}/api/sync`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "Authorization": `Bearer ${cronSecret || ""}`
+        Authorization: `Bearer ${cronSecret}`,
       },
       body: JSON.stringify({
-        trigger_source: "vercel_cron"
+        trigger_source: "vercel_cron",
       }),
       signal: AbortSignal.timeout(60000),
     });
 
     if (!res.ok) {
-      const errText = await res.text();
-      return NextResponse.json({ 
-        error: `Python backend returned status ${res.status}: ${errText}` 
-      }, { status: 500 });
+      const errText = await res.text().catch(() => "");
+      console.error(`[cron/poll-oem] Backend sync failed (${res.status}):`, errText.slice(0, 500));
+      return NextResponse.json({ error: "Sync backend error" }, { status: 502 });
     }
 
     const data = await res.json();
     return NextResponse.json({ ok: true, backendResponse: data });
-  } catch (err: any) {
-    return NextResponse.json({ 
-      error: `Failed to communicate with Python backend: ${err.message}` 
-    }, { status: 500 });
+  } catch (err) {
+    console.error("[cron/poll-oem] Sync communication error:", err);
+    return NextResponse.json({ error: "Failed to communicate with sync backend" }, { status: 502 });
   }
 }

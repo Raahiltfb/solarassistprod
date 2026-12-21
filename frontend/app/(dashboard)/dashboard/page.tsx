@@ -47,6 +47,15 @@ export default async function DashboardPage() {
     return null;
   }
 
+  if (profile.org_id === "d0000000-0000-4000-a000-000000000001") {
+    const { ensureFreshDemoTelemetry } = await import("@/lib/demo-seed");
+    await ensureFreshDemoTelemetry(createServiceClient()).catch(() => {});
+  }
+
+  if (profile.role === "client") {
+    redirect("/client");
+  }
+
   if (profile.role === "senior_technician") {
     redirect("/senior-technician");
   }

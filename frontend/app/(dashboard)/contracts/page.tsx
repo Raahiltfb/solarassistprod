@@ -31,23 +31,39 @@ export default async function ContractsPage() {
     redirect("/dashboard");
   }
 
-  const orgId = profile.org_id || "ac763745-aed5-469d-9956-459fb00a337e";
-
   const isDemoOrg = profile.org_id === DEMO_ORG_ID;
+  const isSuperAdmin = profile.role === "super_admin";
+  if (!isSuperAdmin && !profile.org_id) {
+    redirect("/dashboard");
+  }
+
   let sitesQ = serviceClient.from("sites").select("id, name, capacity_kwp, service_tier").order("name");
-  sitesQ = isDemoOrg ? sitesQ.eq("org_id", DEMO_ORG_ID) : sitesQ.neq("org_id", DEMO_ORG_ID);
+  let contractsQ = serviceClient
+    .from("contracts")
+    .select("*, sites(id, name, capacity_kwp, location, service_tier), sla_policies(*)")
+    .order("created_at", { ascending: false });
+  let invoicesQ = serviceClient
+    .from("billing_invoices")
+    .select("*, sites(name, capacity_kwp), contracts(contract_number, contract_type, sla_tier)")
+    .order("invoice_date", { ascending: false });
+
+  if (isDemoOrg) {
+    sitesQ = sitesQ.eq("org_id", DEMO_ORG_ID);
+    contractsQ = contractsQ.eq("org_id", DEMO_ORG_ID);
+    invoicesQ = invoicesQ.eq("org_id", DEMO_ORG_ID);
+  } else if (isSuperAdmin) {
+    sitesQ = sitesQ.neq("org_id", DEMO_ORG_ID);
+    contractsQ = contractsQ.neq("org_id", DEMO_ORG_ID);
+    invoicesQ = invoicesQ.neq("org_id", DEMO_ORG_ID);
+  } else {
+    sitesQ = sitesQ.eq("org_id", profile.org_id);
+    contractsQ = contractsQ.eq("org_id", profile.org_id);
+    invoicesQ = invoicesQ.eq("org_id", profile.org_id);
+  }
 
   const [contractsRes, invoicesRes, sitesRes] = await Promise.all([
-    serviceClient
-      .from("contracts")
-      .select("*, sites(id, name, capacity_kwp, location, service_tier), sla_policies(*)")
-      .eq("org_id", orgId)
-      .order("created_at", { ascending: false }),
-    serviceClient
-      .from("billing_invoices")
-      .select("*, sites(name, capacity_kwp), contracts(contract_number, contract_type, sla_tier)")
-      .eq("org_id", orgId)
-      .order("invoice_date", { ascending: false }),
+    contractsQ,
+    invoicesQ,
     sitesQ,
   ]);
 

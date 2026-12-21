@@ -1,91 +1,64 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createClient, createServiceClient } from "@/lib/supabase/server";
-import { 
-  calculateSlaPerformance, 
-  calculatePortfolioContractStats 
+import {
+  calculateSlaPerformance,
+  calculatePortfolioContractStats,
 } from "@/lib/contracts/contracts-engine";
 import { generateDefaultSlaPolicy } from "@/lib/onboarding/onboarding-engine";
 import { Contract } from "@/lib/types";
-import { DEMO_ORG_ID } from "@/lib/demo-seed";
+import {
+  applyOrgScope,
+  canAccessOrg,
+  isValidUuid,
+  requireAuth,
+} from "@/lib/security/auth-guard";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(req: NextRequest) {
   try {
-    const sb = await createClient();
-    const {
-      data: { user },
-    } = await sb.auth.getUser();
-
-    if (!user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
-
-    const serviceClient = createServiceClient();
-    const { data: profile } = await serviceClient
-      .from("profiles")
-      .select("role, org_id")
-      .eq("id", user.id)
-      .single();
-
-    if (!profile || (profile.role !== "super_admin" && profile.role !== "epc_admin")) {
-      return NextResponse.json({ error: "Access denied: Contracts and SLAs are restricted to administrators" }, { status: 403 });
-    }
+    const auth = await requireAuth({ allowedRoles: ["super_admin", "epc_admin"] });
+    if (auth.error) return auth.error;
+    const { ctx } = auth;
 
     const { searchParams } = new URL(req.url);
     const siteId = searchParams.get("site_id");
+    if (siteId && !isValidUuid(siteId)) {
+      return NextResponse.json({ error: "Invalid site_id" }, { status: 400 });
+    }
 
-    // Contracts query
-    let query = serviceClient
+    let query = ctx.service
       .from("contracts")
       .select("*, sites!inner(id, name, capacity_kwp, location, org_id), sla_policies(*)")
       .order("created_at", { ascending: false });
 
-    if (profile.org_id === DEMO_ORG_ID) {
-      query = query.eq("sites.org_id", DEMO_ORG_ID);
-    } else if (profile.role !== "super_admin" && profile.org_id) {
-      query = query.eq("sites.org_id", profile.org_id);
-    } else {
-      query = query.neq("sites.org_id", DEMO_ORG_ID);
-    }
+    query = applyOrgScope(query, ctx, "sites.org_id");
 
     if (siteId) {
       query = query.eq("site_id", siteId);
     }
 
-    // Role-based scoping for client
-    if (profile.role === "client") {
-      const { data: clientSites } = await serviceClient
-        .from("sites")
-        .select("id")
-        .or(`client_id.eq.${user.id},client_org_id.eq.${profile.org_id || "null"}`);
-
-      const allowedIds = (clientSites ?? []).map((s) => s.id);
-      query = query.in("site_id", allowedIds.length > 0 ? allowedIds : ["00000000-0000-0000-0000-000000000000"]);
-    }
-
     const { data: contracts, error: contractsErr } = await query;
     if (contractsErr) {
-      return NextResponse.json({ error: contractsErr.message }, { status: 500 });
+      console.error("[api/contracts GET] Error:", contractsErr);
+      return NextResponse.json({ error: "Failed to load contracts" }, { status: 500 });
     }
 
-    // Fetch tickets for SLA analysis across these contracts
-    const siteIds = (contracts ?? []).map((c) => c.site_id);
+    const siteIds = (contracts ?? []).map((c: any) => c.site_id);
     let allTickets: any[] = [];
     if (siteIds.length > 0) {
-      const { data: tData } = await serviceClient
+      const { data: tData } = await ctx.service
         .from("tickets")
         .select("id, site_id, priority, status, created_at, resolved_at, sla_due_at")
         .in("site_id", siteIds);
       allTickets = tData ?? [];
     }
 
-    // Compute SLA performance report for each contract
     const contractsWithSla = (contracts ?? []).map((contract: Contract) => {
       const siteTickets = allTickets.filter((t) => t.site_id === contract.site_id);
-      const slaPolicy = Array.isArray(contract.sla_policies) && contract.sla_policies.length > 0 
-        ? contract.sla_policies[0] 
-        : null;
+      const slaPolicy =
+        Array.isArray(contract.sla_policies) && contract.sla_policies.length > 0
+          ? contract.sla_policies[0]
+          : null;
 
       const slaPerformance = calculateSlaPerformance({
         contract,
@@ -105,36 +78,19 @@ export async function GET(req: NextRequest) {
       contracts: contractsWithSla,
       portfolioStats,
     });
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message || "Internal server error" }, { status: 500 });
+  } catch (err) {
+    console.error("[api/contracts GET] Error:", err);
+    return NextResponse.json({ error: "Internal server error" }, { status: 500 });
   }
 }
 
 export async function POST(req: NextRequest) {
   try {
-    const sb = await createClient();
-    const {
-      data: { user },
-    } = await sb.auth.getUser();
+    const auth = await requireAuth({ allowedRoles: ["super_admin", "epc_admin"] });
+    if (auth.error) return auth.error;
+    const { ctx } = auth;
 
-    if (!user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
-
-    const serviceClient = createServiceClient();
-    const { data: profile } = await serviceClient
-      .from("profiles")
-      .select("role, org_id")
-      .eq("id", user.id)
-      .single();
-
-    if (!profile || (profile.role !== "super_admin" && profile.role !== "epc_admin")) {
-      return NextResponse.json({ error: "Forbidden: Admin privileges required" }, { status: 403 });
-    }
-
-    const orgId = profile.org_id || "ac763745-aed5-469d-9956-459fb00a337e";
     const body = await req.json();
-
     const {
       site_id,
       client_org_id,
@@ -154,18 +110,33 @@ export async function POST(req: NextRequest) {
       penalty_per_hour_breach_inr,
     } = body;
 
-    if (!site_id || !contract_number || !start_date || !end_date) {
+    if (!isValidUuid(site_id) || !contract_number || !start_date || !end_date) {
       return NextResponse.json({ error: "Missing required contract fields" }, { status: 400 });
     }
 
-    // 1. Create contract
-    const { data: contract, error: contractErr } = await serviceClient
+    // Verify site exists and belongs to caller's organization
+    const { data: site } = await ctx.service
+      .from("sites")
+      .select("id, org_id")
+      .eq("id", site_id)
+      .maybeSingle();
+
+    if (!site) {
+      return NextResponse.json({ error: "Site not found" }, { status: 404 });
+    }
+    if (!canAccessOrg(ctx, site.org_id)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+
+    const orgId = site.org_id;
+
+    const { data: contract, error: contractErr } = await ctx.service
       .from("contracts")
       .insert({
         org_id: orgId,
         site_id,
-        client_org_id: client_org_id || null,
-        contract_number: contract_number.trim().toUpperCase(),
+        client_org_id: isValidUuid(client_org_id) ? client_org_id : null,
+        contract_number: String(contract_number).trim().toUpperCase(),
         contract_type,
         start_date,
         end_date,
@@ -184,10 +155,10 @@ export async function POST(req: NextRequest) {
       .single();
 
     if (contractErr) {
-      return NextResponse.json({ error: contractErr.message }, { status: 422 });
+      console.error("[api/contracts POST] Insert error:", contractErr);
+      return NextResponse.json({ error: "Failed to create contract" }, { status: 422 });
     }
 
-    // 2. Provision SLA policy (defaults to internal compliance tracking with ₹0 penalty unless explicitly configured)
     const slaPolicyData = {
       ...generateDefaultSlaPolicy(contract.id, orgId, sla_tier),
       penalty_per_hour_breach_inr:
@@ -195,7 +166,7 @@ export async function POST(req: NextRequest) {
           ? Number(penalty_per_hour_breach_inr)
           : 0,
     };
-    const { data: insertedPolicy } = await serviceClient
+    const { data: insertedPolicy } = await ctx.service
       .from("sla_policies")
       .insert(slaPolicyData)
       .select("*")
@@ -207,32 +178,17 @@ export async function POST(req: NextRequest) {
     };
 
     return NextResponse.json({ success: true, contract: fullContract }, { status: 201 });
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message || "Internal server error" }, { status: 500 });
+  } catch (err) {
+    console.error("[api/contracts POST] Error:", err);
+    return NextResponse.json({ error: "Internal server error" }, { status: 500 });
   }
 }
 
 export async function PATCH(req: NextRequest) {
   try {
-    const sb = await createClient();
-    const {
-      data: { user },
-    } = await sb.auth.getUser();
-
-    if (!user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
-
-    const serviceClient = createServiceClient();
-    const { data: profile } = await serviceClient
-      .from("profiles")
-      .select("role, org_id")
-      .eq("id", user.id)
-      .single();
-
-    if (!profile || (profile.role !== "super_admin" && profile.role !== "epc_admin")) {
-      return NextResponse.json({ error: "Forbidden: Admin privileges required" }, { status: 403 });
-    }
+    const auth = await requireAuth({ allowedRoles: ["super_admin", "epc_admin"] });
+    if (auth.error) return auth.error;
+    const { ctx } = auth;
 
     const body = await req.json();
     const {
@@ -254,15 +210,42 @@ export async function PATCH(req: NextRequest) {
       terms_notes,
     } = body;
 
-    if (!id) {
-      return NextResponse.json({ error: "Contract ID is required" }, { status: 400 });
+    if (!isValidUuid(id)) {
+      return NextResponse.json({ error: "Valid contract ID is required" }, { status: 400 });
+    }
+
+    const { data: existing } = await ctx.service
+      .from("contracts")
+      .select("id, org_id")
+      .eq("id", id)
+      .maybeSingle();
+
+    if (!existing) {
+      return NextResponse.json({ error: "Contract not found" }, { status: 404 });
+    }
+    if (!canAccessOrg(ctx, existing.org_id)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+
+    if (site_id !== undefined) {
+      if (!isValidUuid(site_id)) {
+        return NextResponse.json({ error: "Invalid site_id" }, { status: 400 });
+      }
+      const { data: targetSite } = await ctx.service
+        .from("sites")
+        .select("id, org_id")
+        .eq("id", site_id)
+        .maybeSingle();
+      if (!targetSite || !canAccessOrg(ctx, targetSite.org_id)) {
+        return NextResponse.json({ error: "Forbidden: invalid site" }, { status: 403 });
+      }
     }
 
     const updatePayload: Record<string, any> = {
       updated_at: new Date().toISOString(),
     };
     if (site_id !== undefined) updatePayload.site_id = site_id;
-    if (contract_number !== undefined) updatePayload.contract_number = contract_number.trim().toUpperCase();
+    if (contract_number !== undefined) updatePayload.contract_number = String(contract_number).trim().toUpperCase();
     if (contract_type !== undefined) updatePayload.contract_type = contract_type;
     if (start_date !== undefined) updatePayload.start_date = start_date;
     if (end_date !== undefined) updatePayload.end_date = end_date;
@@ -277,61 +260,75 @@ export async function PATCH(req: NextRequest) {
     if (auto_renew !== undefined) updatePayload.auto_renew = Boolean(auto_renew);
     if (terms_notes !== undefined) updatePayload.terms_notes = terms_notes || null;
 
-    const { data: updated, error } = await serviceClient
+    const { data: updated, error } = await ctx.service
       .from("contracts")
       .update(updatePayload)
       .eq("id", id)
+      .eq("org_id", existing.org_id)
       .select("*, sites(id, name, capacity_kwp, location), sla_policies(*)")
       .single();
 
     if (error) {
-      return NextResponse.json({ error: error.message }, { status: 422 });
+      console.error("[api/contracts PATCH] Error:", error);
+      return NextResponse.json({ error: "Failed to update contract" }, { status: 422 });
     }
 
     return NextResponse.json({ success: true, contract: updated });
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message || "Internal server error" }, { status: 500 });
+  } catch (err) {
+    console.error("[api/contracts PATCH] Error:", err);
+    return NextResponse.json({ error: "Internal server error" }, { status: 500 });
   }
 }
 
 export async function DELETE(req: NextRequest) {
   try {
-    const sb = await createClient();
-    const {
-      data: { user },
-    } = await sb.auth.getUser();
-
-    if (!user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
-
-    const serviceClient = createServiceClient();
-    const { data: profile } = await serviceClient
-      .from("profiles")
-      .select("role")
-      .eq("id", user.id)
-      .single();
-
-    if (!profile || (profile.role !== "super_admin" && profile.role !== "epc_admin")) {
-      return NextResponse.json({ error: "Forbidden: Admin privileges required" }, { status: 403 });
-    }
+    const auth = await requireAuth({ allowedRoles: ["super_admin", "epc_admin"] });
+    if (auth.error) return auth.error;
+    const { ctx } = auth;
 
     const { searchParams } = new URL(req.url);
     const id = searchParams.get("id");
-    if (!id) {
-      return NextResponse.json({ error: "Contract ID is required" }, { status: 400 });
+    if (!isValidUuid(id)) {
+      return NextResponse.json({ error: "Valid contract ID is required" }, { status: 400 });
     }
 
-    await serviceClient.from("billing_invoices").delete().eq("contract_id", id);
-    await serviceClient.from("sla_policies").delete().eq("contract_id", id);
-    const { error } = await serviceClient.from("contracts").delete().eq("id", id);
+    const { data: existing } = await ctx.service
+      .from("contracts")
+      .select("id, org_id")
+      .eq("id", id)
+      .maybeSingle();
+
+    if (!existing) {
+      return NextResponse.json({ error: "Contract not found" }, { status: 404 });
+    }
+    if (!canAccessOrg(ctx, existing.org_id)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+
+    await ctx.service
+      .from("billing_invoices")
+      .delete()
+      .eq("contract_id", id)
+      .eq("org_id", existing.org_id);
+    await ctx.service
+      .from("sla_policies")
+      .delete()
+      .eq("contract_id", id)
+      .eq("org_id", existing.org_id);
+    const { error } = await ctx.service
+      .from("contracts")
+      .delete()
+      .eq("id", id)
+      .eq("org_id", existing.org_id);
 
     if (error) {
-      return NextResponse.json({ error: error.message }, { status: 422 });
+      console.error("[api/contracts DELETE] Error:", error);
+      return NextResponse.json({ error: "Failed to delete contract" }, { status: 422 });
     }
 
     return NextResponse.json({ success: true });
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message || "Internal server error" }, { status: 500 });
+  } catch (err) {
+    console.error("[api/contracts DELETE] Error:", err);
+    return NextResponse.json({ error: "Internal server error" }, { status: 500 });
   }
 }

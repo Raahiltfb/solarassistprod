@@ -1,29 +1,42 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { CompositeRoutingProvider, LocationPoint } from "@/lib/routing/provider";
+import { canAccessOrg, isValidUuid, requireAuth } from "@/lib/security/auth-guard";
 
 export const dynamic = "force-dynamic";
 
 export async function POST(req: Request) {
   try {
+    const auth = await requireAuth({
+      allowedRoles: ["super_admin", "epc_admin", "senior_technician"],
+    });
+    if (auth.error) return auth.error;
+    const { ctx } = auth;
+
     const sb = await createClient();
-
-    const {
-      data: { user },
-    } = await sb.auth.getUser();
-
-    if (!user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
-
     const body = await req.json();
-    const { technician_id, date, org_id, start_time = "08:00", force } = body;
+    const { technician_id, date, org_id: bodyOrgId, start_time = "08:00", force } = body;
 
-    if (!technician_id || !date || !org_id) {
+    if (!isValidUuid(technician_id) || !date) {
       return NextResponse.json(
-        { error: "technician_id, date, and org_id are required" },
+        { error: "Valid technician_id and date are required" },
         { status: 400 }
       );
+    }
+
+    const org_id = ctx.isSuperAdmin && isValidUuid(bodyOrgId) ? bodyOrgId : ctx.orgId;
+    if (!org_id || !canAccessOrg(ctx, org_id)) {
+      return NextResponse.json({ error: "Forbidden: invalid organization" }, { status: 403 });
+    }
+
+    // Verify target technician belongs to caller's organization
+    const { data: targetTechOrg } = await ctx.service
+      .from("profiles")
+      .select("id, org_id")
+      .eq("id", technician_id)
+      .maybeSingle();
+    if (!targetTechOrg || !canAccessOrg(ctx, targetTechOrg.org_id)) {
+      return NextResponse.json({ error: "Forbidden: invalid technician" }, { status: 403 });
     }
 
     // 1. Check existing route and enforce Published Safety Rule
@@ -57,7 +70,7 @@ export async function POST(req: Request) {
       .select("team_id")
       .eq("technician_id", technician_id);
 
-    const teamIds = (techTeams ?? []).map((t) => t.team_id).filter(Boolean);
+    const teamIds = (techTeams ?? []).map((t) => t.team_id).filter((id) => isValidUuid(id));
 
     // 3. Fetch Scheduled Work Orders for Technician OR Team & Date
     let woQuery = sb
