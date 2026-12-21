@@ -802,13 +802,14 @@ export function analyzeStringAnomalies(
         // Metric 1: Peer Current Variance (on normalized scale; no arbitrary 6.5A cap so 2P branch drops like 14A->6.6A are caught!)
         const isPeerCurrDev =
           peerMedianNormCurrent >= 2.0 &&
-          peerDropAbsNorm >= 1.2 &&
+          peerDropAbsNorm >= 1.0 &&
           currNorm < 0.75 * peerMedianNormCurrent;
 
-        // Severe Peer Current Deficit Override (catches chronically broken strings >30d whose own 30d history already drifted down)
+        // Severe Peer Current Deficit Override (catches chronically broken strings >30d whose own 30d history already drifted down,
+        // and survives brief passing-cloud intervals where peer drops to 2.5A while faulted string stays at -50%!)
         const isSeverePeerCurrDeficit =
-          peerMedianNormCurrent >= 2.5 &&
-          peerDropAbsNorm >= 1.5 &&
+          peerMedianNormCurrent >= 2.0 &&
+          peerDropAbsNorm >= 1.0 &&
           currNorm < 0.55 * peerMedianNormCurrent;
 
         // Metric 1: Peer Voltage Variance

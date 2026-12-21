@@ -1,6 +1,6 @@
 import { createClient } from "@/lib/supabase/server";
 import { DiagnosticsClientWrapper } from "@/components/diagnostics-client-wrapper";
-import { analyzeStringAnomalies } from "@/lib/string-anomaly-engine";
+import { DEMO_ORG_ID } from "@/lib/demo-seed";
 
 export const revalidate = 0;
 
@@ -12,16 +12,27 @@ export default async function TechnicalIntelligencePage({
   const { site_id, tab } = await searchParams;
   const sb = await createClient();
 
-  // 1. Fetch user org and sites in parallel
+  const {
+    data: { user },
+  } = await sb.auth.getUser();
+
+  // 1. Fetch user profile (strictly scoped to current user) and sites in parallel
   const [profileRes, sitesRes] = await Promise.all([
-    sb.from("profiles").select("org_id, role").single(),
+    user
+      ? sb.from("profiles").select("org_id, role").eq("id", user.id).maybeSingle()
+      : Promise.resolve({ data: null }),
     sb.from("sites").select("*").order("name"),
   ]);
 
   const profile = profileRes.data;
+  const isDemoUser = profile?.org_id === DEMO_ORG_ID;
   let siteList = sitesRes.data ?? [];
-  if (profile?.org_id && profile.role !== "super_admin") {
+  if (isDemoUser) {
+    siteList = siteList.filter((s) => s.org_id === DEMO_ORG_ID);
+  } else if (profile?.org_id && profile.role !== "super_admin") {
     siteList = siteList.filter((s) => s.org_id === profile.org_id);
+  } else {
+    siteList = siteList.filter((s) => s.org_id !== DEMO_ORG_ID);
   }
   // Exclude cleaning-only sites from technical telemetry and string diagnostics
   siteList = siteList.filter((s) => s.service_tier !== "cleaning_only");
@@ -64,13 +75,12 @@ export default async function TechnicalIntelligencePage({
     return chunkResults.flat();
   }
 
-  // 2. Fetch inverters, tickets, active alerts, and recent inverter telemetry in parallel
+  // 2. Fetch inverters, tickets, and active alerts in parallel (NEVER run unindexed full-table telemetry scans!)
   const stringTelemetrySinceIso = new Date(Date.now() - 36 * 3600_000).toISOString();
-  const [allInverters, allResolvedTickets, activeAlerts, telemetryRes] = await Promise.all([
+  const [allInverters, allResolvedTickets, activeAlerts] = await Promise.all([
     fetchChunkedIn<any>("inverters", "site_id", siteIds),
     fetchChunkedIn<any>("tickets", "site_id", siteIds, "*", (q) => q.eq("status", "resolved").order("created_at", { ascending: false }).limit(100)),
     fetchChunkedIn<any>("alerts", "site_id", siteIds, "*, inverters(serial_number)", (q) => q.in("status", ["open", "acknowledged"]).order("triggered_at", { ascending: false })),
-    sb.from("telemetry").select("*").order("timestamp", { ascending: false }).limit(500),
   ]);
 
   const allInverterIds = allInverters.map((i) => i.id);
@@ -85,7 +95,7 @@ export default async function TechnicalIntelligencePage({
       ? sb.rpc("get_latest_telemetry", { inverter_ids: allInverterIds })
       : Promise.resolve({ data: [] }),
   ]);
-  const allTelemetry = telemetryRes.data ?? [];
+  const allTelemetry = latestTelemetryRes.data ?? [];
 
   // Helper: fetch bounded per-string telemetry via indexed LATERAL RPC in safe chunks (<1000 rows/chunk)
   // so PostgREST's 1,000-row cap NEVER truncates fleet-wide string fault detection.
