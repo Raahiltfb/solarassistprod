@@ -24,6 +24,7 @@ import {
   type DatePreset,
 } from "@/lib/directors-view-dates";
 import type { DirectorsViewPayload } from "@/lib/directors-view-types";
+import { readClientCache, writeClientCache } from "@/lib/client-cache";
 import { OperationsSection } from "./operations-section";
 import { FleetHealthSection } from "./fleet-health-section";
 import { TeamPerformanceSection } from "./team-performance-section";
@@ -46,10 +47,20 @@ export function DirectorsDashboard() {
 
   const [data, setData] = useState<DirectorsViewPayload | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
+  const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
-  const fetchDashboard = useCallback(async () => {
-    setLoading(true);
+  const cacheKey =
+    preset === "custom"
+      ? `directors-view:custom:${compare}:${customStart}:${customEnd}`
+      : `directors-view:${preset}:${compare}`;
+
+  const fetchDashboard = useCallback(async (opts?: { silent?: boolean }) => {
+    if (opts?.silent) {
+      setIsRefreshing(true);
+    } else {
+      setLoading(true);
+    }
     setError(null);
     try {
       const qs = new URLSearchParams({ preset, compare });
@@ -66,16 +77,27 @@ export function DirectorsDashboard() {
       }
       const payload = (await res.json()) as DirectorsViewPayload;
       setData(payload);
+      writeClientCache(cacheKey, payload);
     } catch (err: any) {
-      setError(err?.message || "Failed to load Director's View analytics.");
+      if (!opts?.silent) {
+        setError(err?.message || "Failed to load Director's View analytics.");
+      }
     } finally {
       setLoading(false);
+      setIsRefreshing(false);
     }
-  }, [preset, compare, customStart, customEnd]);
+  }, [preset, compare, customStart, customEnd, cacheKey]);
 
   useEffect(() => {
-    fetchDashboard();
-  }, [fetchDashboard]);
+    const cached = readClientCache<DirectorsViewPayload>(cacheKey);
+    if (cached) {
+      setData(cached);
+      setLoading(false);
+      fetchDashboard({ silent: true });
+    } else {
+      fetchDashboard();
+    }
+  }, [fetchDashboard, cacheKey]);
 
   const refreshedLabel = (() => {
     if (!data?.meta.refreshedAt) return "—";
@@ -129,10 +151,10 @@ export function DirectorsDashboard() {
               size="sm"
               variant="outline"
               className="h-8 text-xs gap-1.5"
-              onClick={fetchDashboard}
-              disabled={loading}
+              onClick={() => fetchDashboard()}
+              disabled={loading || isRefreshing}
             >
-              <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+              <RefreshCw className={`h-3.5 w-3.5 ${loading || isRefreshing ? "animate-spin" : ""}`} />
               Refresh
             </Button>
             <Button asChild size="sm" variant="outline" className="h-8 text-xs">
@@ -305,7 +327,7 @@ export function DirectorsDashboard() {
               <AlertCircle className="h-4 w-4 shrink-0" />
               <span>{error}</span>
             </div>
-            <Button size="sm" variant="outline" onClick={fetchDashboard}>
+            <Button size="sm" variant="outline" onClick={() => fetchDashboard()}>
               Retry
             </Button>
           </CardContent>

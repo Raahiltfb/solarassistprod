@@ -1,7 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import { clearClientCache } from "@/lib/client-cache";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -17,12 +18,13 @@ export default function LoginPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
 
-  // Clean session state on landing
-  useState(() => {
+  // Clean session & cached operational data on landing
+  useEffect(() => {
+    clearClientCache();
     if (typeof document !== "undefined") {
       document.cookie = "user-role=; path=/; max-age=0; expires=Thu, 01 Jan 1970 00:00:00 GMT";
     }
-  });
+  }, []);
 
   async function handleLogin(e?: React.FormEvent) {
     if (e) e.preventDefault();
@@ -54,6 +56,7 @@ export default function LoginPage() {
         return;
       }
 
+      clearClientCache();
       localStorage.setItem("user-role", data.role);
       document.cookie = `user-role=${data.role}; path=/`;
 

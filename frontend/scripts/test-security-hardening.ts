@@ -37,6 +37,13 @@ import {
   type AuthContext,
 } from "../lib/security/auth-guard";
 import {
+  __setClientCacheStorageForTests,
+  clearClientCache,
+  readClientCache,
+  setActiveCacheUser,
+  writeClientCache,
+} from "../lib/client-cache";
+import {
   buildAuthorizedMediaUrl,
   extractOrgIdFromStoragePath,
   extractSolarUploadsPath,
@@ -584,6 +591,61 @@ test("Migration 0035 passes complete structural, transactional, whitelist, priva
   assert.equal(mig.includes("CREATE POLICY solar_uploads_staff_select"), true);
   assert.equal(mig.includes("CREATE POLICY solar_uploads_admin_update"), true);
   assert.equal(mig.includes("CREATE POLICY solar_uploads_admin_delete"), true);
+});
+
+test("Client SWR cache enforces strict per-user isolation and purges on user switch or sign-out", () => {
+  const backing = new Map<string, string>();
+  const mockStorage = {
+    get length() {
+      return backing.size;
+    },
+    key(i: number) {
+      return Array.from(backing.keys())[i] ?? null;
+    },
+    getItem(k: string) {
+      return backing.has(k) ? backing.get(k)! : null;
+    },
+    setItem(k: string, v: string) {
+      backing.set(k, v);
+    },
+    removeItem(k: string) {
+      backing.delete(k);
+    },
+  };
+
+  __setClientCacheStorageForTests(mockStorage);
+  try {
+    // Unscoped writes must be ignored
+    writeClientCache("cleaning:overview:2026-12", { secret: "nope" });
+    assert.equal(readClientCache("cleaning:overview:2026-12"), null);
+    assert.equal(backing.size, 0);
+
+    // User A caches operational payload
+    setActiveCacheUser("user-a-uuid");
+    writeClientCache("cleaning:overview:2026-12", { sites: ["Tenant A Site"] });
+    assert.deepEqual(readClientCache("cleaning:overview:2026-12"), { sites: ["Tenant A Site"] });
+
+    // Switching to User B MUST immediately purge User A's entries
+    setActiveCacheUser("user-b-uuid");
+    assert.equal(readClientCache("cleaning:overview:2026-12"), null);
+    for (const k of backing.keys()) {
+      assert.equal(k.includes("user-a-uuid"), false, `Leaked User A cache key: ${k}`);
+    }
+
+    // Clear on logout purges everything
+    writeClientCache("directors-view:last_30_days:previous_period", { org: "B" });
+    clearClientCache();
+    assert.equal(readClientCache("directors-view:last_30_days:previous_period"), null);
+    assert.equal(backing.size, 0);
+  } finally {
+    __setClientCacheStorageForTests(null);
+  }
+
+  // Verify Shell, DemoBar, and Login wire clearClientCache()
+  for (const rel of ["components/shell.tsx", "components/demo-bar.tsx", "app/login/page.tsx"]) {
+    const src = fs.readFileSync(path.join(FRONTEND_ROOT, rel), "utf8");
+    assert.equal(src.includes("clearClientCache("), true, `${rel} must call clearClientCache()`);
+  }
 });
 
 console.log(`\n========================================`);

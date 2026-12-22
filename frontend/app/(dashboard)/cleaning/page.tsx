@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
+import { readClientCache, writeClientCache } from "@/lib/client-cache";
 import Link from "next/link";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -134,40 +135,59 @@ export default function CleaningPage() {
     }
   }
 
-  async function load() {
+  function applyOverviewPayload(data: any) {
+    const fetchedTeams = (data.teams as TeamWithMembers[]) ?? [];
+    setUserRole(data.role ?? null);
+    setLogs((data.logs as any) ?? []);
+    setSites((data.sites as Site[]) ?? []);
+    setLocations((data.locations as CleaningLocation[]) ?? []);
+    setTechnicians((data.technicians as Profile[]) ?? []);
+    setAllTeams(fetchedTeams);
+    setTeams(fetchedTeams.filter((t: any) => t.is_active));
+    setRules((data.rules as SiteCleaningRule[]) ?? []);
+    setCanonicalVisits(data.canonicalVisits ?? []);
+    setLogVisits((data.logVisits as VisitTeamRef[]) ?? []);
+  }
+
+  async function load(options?: { silent?: boolean }) {
     const now = new Date();
     const cyclePeriod = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+    const cacheKey = `cleaning:overview:${cyclePeriod}`;
 
     try {
       const res = await fetch(`/api/cleaning/overview?cycle_period=${encodeURIComponent(cyclePeriod)}`, {
         cache: "no-store",
       });
       if (!res.ok) {
-        const errJson = await res.json().catch(() => ({}));
-        toast.error(errJson.error || "Failed to load cleaning overview");
+        if (!options?.silent) {
+          const errJson = await res.json().catch(() => ({}));
+          toast.error(errJson.error || "Failed to load cleaning overview");
+        }
         return;
       }
       const data = await res.json();
-      const fetchedTeams = (data.teams as TeamWithMembers[]) ?? [];
-      setUserRole(data.role ?? null);
-      setLogs((data.logs as any) ?? []);
-      setSites((data.sites as Site[]) ?? []);
-      setLocations((data.locations as CleaningLocation[]) ?? []);
-      setTechnicians((data.technicians as Profile[]) ?? []);
-      setAllTeams(fetchedTeams);
-      setTeams(fetchedTeams.filter((t: any) => t.is_active));
-      setRules((data.rules as SiteCleaningRule[]) ?? []);
-      setCanonicalVisits(data.canonicalVisits ?? []);
-      setLogVisits((data.logVisits as VisitTeamRef[]) ?? []);
+      applyOverviewPayload(data);
+      writeClientCache(cacheKey, data);
     } catch {
-      toast.error("Network error loading cleaning overview");
+      if (!options?.silent) {
+        toast.error("Network error loading cleaning overview");
+      }
     } finally {
       setLoading(false);
     }
   }
 
   useEffect(() => {
-    load();
+    const now = new Date();
+    const cyclePeriod = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+    const cached = readClientCache<any>(`cleaning:overview:${cyclePeriod}`);
+    if (cached) {
+      applyOverviewPayload(cached);
+      setLoading(false);
+      load({ silent: true });
+    } else {
+      load();
+    }
   }, []);
 
   // Calculate Suggested Date for a site strictly based on rule
@@ -621,7 +641,9 @@ export default function CleaningPage() {
                   {canonicalVisits.length === 0 && (
                     <TableRow>
                       <TableCell colSpan={11} className="text-center py-10 text-muted-foreground">
-                        No active cycle visits found. Open Monthly Planner to generate schedule.
+                        {loading
+                          ? "Loading scheduled visits..."
+                          : "No active cycle visits found. Open Monthly Planner to generate schedule."}
                       </TableCell>
                     </TableRow>
                   )}

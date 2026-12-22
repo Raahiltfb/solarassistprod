@@ -4,6 +4,7 @@ import { useSearchParams } from "next/navigation";
 import { useEffect, useState, Suspense } from "react";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/client";
+import { readClientCache, writeClientCache } from "@/lib/client-cache";
 import { SubNav } from "@/components/sub-nav";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -129,16 +130,40 @@ function ServiceRequestsContent() {
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
-    initData();
+    const cached = readClientCache<{
+      currentProfile: Profile | null;
+      workOrders: any[];
+      sites: Site[];
+      technicians: Profile[];
+      tickets: Ticket[];
+      myTeamIds: string[];
+      lastLogEntries: Array<[string, { performed_at: string; remarks: string | null }]>;
+    }>("service-requests:v1");
+    if (cached) {
+      if (cached.currentProfile) setCurrentProfile(cached.currentProfile);
+      setWorkOrders(cached.workOrders ?? []);
+      setSites(cached.sites ?? []);
+      setTechnicians(cached.technicians ?? []);
+      setTickets(cached.tickets ?? []);
+      setMyTeamIds(cached.myTeamIds ?? []);
+      setLastLogBySite(new Map(cached.lastLogEntries ?? []));
+      setLoading(false);
+      initData({ silent: true });
+    } else {
+      initData();
+    }
   }, []);
 
-  async function initData() {
-    setLoading(true);
+  async function initData(opts?: { silent?: boolean }) {
+    if (!opts?.silent) setLoading(true);
     const {
       data: { user },
     } = await sb.auth.getUser();
 
-    if (!user) return;
+    if (!user) {
+      setLoading(false);
+      return;
+    }
 
     const { data: prof } = await sb
       .from("profiles")
@@ -252,6 +277,7 @@ function ServiceRequestsContent() {
       const techSiteIds = Array.from(
         new Set(filteredWoData.filter((w) => w.type === "cleaning" && w.site_id).map((w) => w.site_id))
       );
+      let logEntries: Array<[string, { performed_at: string; remarks: string | null }]> = [];
       if (techSiteIds.length > 0) {
         const { data: recentLogs } = await sb
           .from("cleaning_logs")
@@ -266,7 +292,27 @@ function ServiceRequestsContent() {
           }
         }
         setLastLogBySite(logMap);
+        logEntries = Array.from(logMap.entries());
       }
+      writeClientCache("service-requests:v1", {
+        currentProfile: prof,
+        workOrders: filteredWoData,
+        sites: (siteData as Site[]) ?? [],
+        technicians: (techData as Profile[]) ?? [],
+        tickets: (ticketData as Ticket[]) ?? [],
+        myTeamIds: teamIds,
+        lastLogEntries: logEntries,
+      });
+    } else {
+      writeClientCache("service-requests:v1", {
+        currentProfile: prof,
+        workOrders: filteredWoData,
+        sites: (siteData as Site[]) ?? [],
+        technicians: (techData as Profile[]) ?? [],
+        tickets: (ticketData as Ticket[]) ?? [],
+        myTeamIds: teamIds,
+        lastLogEntries: [],
+      });
     }
 
     setWorkOrders(filteredWoData);

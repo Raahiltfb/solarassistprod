@@ -7,6 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { createClient } from "@/lib/supabase/client";
+import { clearClientCache } from "@/lib/client-cache";
 import type { Role } from "@/lib/types";
 
 const DEMO_ROLES: Array<{
@@ -99,6 +100,7 @@ export function DemoBar({
           refresh_token: data.refresh_token,
         });
       }
+      clearClientCache();
       document.cookie = `user-role=${data.role || targetRole}; path=/; max-age=${60 * 60 * 24 * 7}`;
       document.cookie = `demo-mode=1; path=/; max-age=${60 * 60 * 24 * 7}`;
       window.location.assign(data.redirectUrl || "/dashboard");
@@ -126,6 +128,7 @@ export function DemoBar({
       if (!res.ok || !data.success) {
         throw new Error(data.error || `Failed to reset demo data (HTTP ${res.status})`);
       }
+      clearClientCache();
       toast.success("Demo data reset to clean starting state.");
       window.location.reload();
     } catch (err: any) {

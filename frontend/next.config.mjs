@@ -23,6 +23,10 @@ const nextConfig = {
     ignoreBuildErrors: false,
   },
   experimental: {
+    staleTimes: {
+      dynamic: 60,
+      static: 300,
+    },
     serverActions: {
       allowedOrigins: [
         "app.solarassist.co.in",

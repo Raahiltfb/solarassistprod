@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { createClient } from "@/lib/supabase/client";
+import { readClientCache, writeClientCache } from "@/lib/client-cache";
 import { SubNav } from "@/components/sub-nav";
 import {
   Site,
@@ -74,8 +75,8 @@ export default function CleaningPlannerPage() {
   const month = currentDate.getMonth() + 1;
   const monthName = currentDate.toLocaleString("en-IN", { month: "long" });
 
-  async function loadData() {
-    setLoading(true);
+  async function loadData(opts?: { silent?: boolean }) {
+    if (!opts?.silent) setLoading(true);
     try {
       const cyclePeriod = `${year}-${String(month).padStart(2, "0")}`;
 
@@ -90,17 +91,23 @@ export default function CleaningPlannerPage() {
 
       const loadedVisits = (cv as CleaningVisit[]) ?? [];
       const loadedTeams = (t as TechnicianTeam[]) ?? [];
-      setSites((s as Site[]) ?? []);
-      setLocations((locs as any[]) ?? []);
-      setRules((r as SiteCleaningRule[]) ?? []);
+      const nextSites = (s as Site[]) ?? [];
+      const nextLocations = (locs as any[]) ?? [];
+      const nextRules = (r as SiteCleaningRule[]) ?? [];
+      const nextExecWos = wo?.filter((w) => w.type === "cleaning") ?? [];
+      const nextServiceReqs = wo?.filter((w) => w.type !== "cleaning" && w.team_id) ?? [];
+      setSites(nextSites);
+      setLocations(nextLocations);
+      setRules(nextRules);
       setTeams(loadedTeams);
-      setExecutionWos(wo?.filter(w => w.type === "cleaning") ?? []);
-      setServiceRequests(wo?.filter(w => w.type !== "cleaning" && w.team_id) ?? []);
+      setExecutionWos(nextExecWos);
+      setServiceRequests(nextServiceReqs);
       setCleaningVisits(loadedVisits);
 
       const plannedCount = loadedVisits.filter((v) => v.status === "planned" || v.status === "approved" || v.status === "published").length;
       const unscheduledCount = loadedVisits.filter((v) => v.status === "unscheduled").length;
-      setPlanResultSummary(`${monthName} planned: ${plannedCount} cleaning visits · ${loadedTeams.length} teams · ${unscheduledCount} unscheduled`);
+      const summary = `${monthName} planned: ${plannedCount} cleaning visits · ${loadedTeams.length} teams · ${unscheduledCount} unscheduled`;
+      setPlanResultSummary(summary);
 
       // Fetch or create plan for this month
       const { data: p } = await sb
@@ -110,8 +117,11 @@ export default function CleaningPlannerPage() {
         .eq("month", month)
         .maybeSingle();
 
+      let nextPlan: CleaningPlan | null = null;
+      let nextAssignments: CleaningPlanAssignment[] = [];
       if (p) {
-        setPlan(p as CleaningPlan);
+        nextPlan = p as CleaningPlan;
+        setPlan(nextPlan);
         const { data: a } = await sb
           .from("cleaning_plan_assignments")
           .select("*, sites(*), technician_teams(*)")
@@ -119,11 +129,25 @@ export default function CleaningPlannerPage() {
           .order("scheduled_date", { ascending: true })
           .order("sequence_order", { ascending: true });
 
-        setAssignments((a as CleaningPlanAssignment[]) ?? []);
+        nextAssignments = (a as CleaningPlanAssignment[]) ?? [];
+        setAssignments(nextAssignments);
       } else {
         setPlan(null);
         setAssignments([]);
       }
+
+      writeClientCache(`cleaning:planner:${cyclePeriod}`, {
+        sites: nextSites,
+        locations: nextLocations,
+        rules: nextRules,
+        teams: loadedTeams,
+        executionWos: nextExecWos,
+        serviceRequests: nextServiceReqs,
+        cleaningVisits: loadedVisits,
+        plan: nextPlan,
+        assignments: nextAssignments,
+        planResultSummary: summary,
+      });
     } catch (err) {
       console.error("Error loading planner data:", err);
     }
@@ -131,8 +155,25 @@ export default function CleaningPlannerPage() {
   }
 
   useEffect(() => {
-    loadData();
-    setPlanResultSummary(null);
+    const cyclePeriod = `${year}-${String(month).padStart(2, "0")}`;
+    const cached = readClientCache<any>(`cleaning:planner:${cyclePeriod}`);
+    if (cached) {
+      setSites(cached.sites ?? []);
+      setLocations(cached.locations ?? []);
+      setRules(cached.rules ?? []);
+      setTeams(cached.teams ?? []);
+      setExecutionWos(cached.executionWos ?? []);
+      setServiceRequests(cached.serviceRequests ?? []);
+      setCleaningVisits(cached.cleaningVisits ?? []);
+      setPlan(cached.plan ?? null);
+      setAssignments(cached.assignments ?? []);
+      setPlanResultSummary(cached.planResultSummary ?? null);
+      setLoading(false);
+      loadData({ silent: true });
+    } else {
+      setPlanResultSummary(null);
+      loadData();
+    }
   }, [year, month]);
 
   // Compute Month Performance KPIs (Plan vs Actual)

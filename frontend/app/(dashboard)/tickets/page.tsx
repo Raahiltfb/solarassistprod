@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/client";
+import { readClientCache, writeClientCache } from "@/lib/client-cache";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -35,11 +36,34 @@ export default function TicketsPage() {
       sb.from("sites").select("id,name,org_id,location,capacity_kwp,status,latitude,longitude,commissioned_on,cleaning_cycle_days,last_cleaned_on,client_id,timezone,created_at"),
       sb.from("profiles").select("id, full_name").in("role", ["senior_technician", "technician", "epc_admin", "super_admin"]),
     ]);
-    setTickets(t ?? []);
-    setSites((s as Site[]) ?? []);
-    setStaffMap(new Map((profs ?? []).map((p: any) => [p.id, p.full_name || "Staff"])));
+    const nextTickets = t ?? [];
+    const nextSites = (s as Site[]) ?? [];
+    const staffEntries: Array<[string, string]> = (profs ?? []).map((p: any) => [
+      p.id,
+      p.full_name || "Staff",
+    ]);
+    setTickets(nextTickets);
+    setSites(nextSites);
+    setStaffMap(new Map(staffEntries));
+    writeClientCache(`tickets:${status}`, {
+      tickets: nextTickets,
+      sites: nextSites,
+      staffEntries,
+    });
   }
-  useEffect(() => { load(); }, [status]);
+  useEffect(() => {
+    const cached = readClientCache<{
+      tickets: any[];
+      sites: Site[];
+      staffEntries: Array<[string, string]>;
+    }>(`tickets:${status}`);
+    if (cached) {
+      setTickets(cached.tickets ?? []);
+      setSites(cached.sites ?? []);
+      setStaffMap(new Map(cached.staffEntries ?? []));
+    }
+    load();
+  }, [status]);
 
   async function create() {
     if (!form.title || !form.site_id) return toast.error("Title and site are required");

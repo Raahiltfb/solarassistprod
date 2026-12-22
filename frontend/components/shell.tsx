@@ -1,7 +1,13 @@
 "use client";
+import { useEffect, useRef } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
+import {
+  clearClientCache,
+  prefetchClientCache,
+  setActiveCacheUser,
+} from "@/lib/client-cache";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
@@ -209,8 +215,45 @@ const NAV = [
 export function Shell({ profile, children }: { profile: Profile; children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
+  const boundCacheUidRef = useRef<string | null>(null);
+
+  // Bind client SWR cache synchronously on the client BEFORE child page effects run
+  // so cached views hydrate instantly on mount and user switches purge stale data immediately.
+  if (typeof window !== "undefined" && boundCacheUidRef.current !== profile.id) {
+    setActiveCacheUser(profile.id);
+    boundCacheUidRef.current = profile.id;
+  }
+
+  useEffect(() => {
+    setActiveCacheUser(profile.id);
+    // Warm high-traffic operational endpoints silently in the background so switching tabs is instant.
+    const timer = window.setTimeout(() => {
+      const now = new Date();
+      const cyclePeriod = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+      if (
+        profile.role === "super_admin" ||
+        profile.role === "epc_admin" ||
+        profile.role === "senior_technician"
+      ) {
+        prefetchClientCache(
+          `cleaning:overview:${cyclePeriod}`,
+          `/api/cleaning/overview?cycle_period=${encodeURIComponent(cyclePeriod)}`,
+          45_000
+        );
+      }
+      if (profile.role === "super_admin") {
+        prefetchClientCache(
+          "directors-view:last_30_days:previous_period",
+          "/api/directors-view?preset=last_30_days&compare=previous_period",
+          60_000
+        );
+      }
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [profile.id, profile.role]);
 
   async function signOut() {
+    clearClientCache();
     document.cookie = "user-role=; path=/; max-age=0; expires=Thu, 01 Jan 1970 00:00:00 GMT";
     document.cookie = "demo-mode=; path=/; max-age=0; expires=Thu, 01 Jan 1970 00:00:00 GMT";
     try {

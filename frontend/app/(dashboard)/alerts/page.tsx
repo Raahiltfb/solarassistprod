@@ -2,6 +2,7 @@
 import { useState, useEffect } from "react";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/client";
+import { readClientCache, writeClientCache } from "@/lib/client-cache";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -26,9 +27,17 @@ export default function AlertsPage() {
     if (severity !== "all") query = query.eq("severity", severity);
     if (status !== "all") query = query.eq("status", status);
     const { data } = await query;
-    setAlerts(data ?? []);
+    const nextAlerts = data ?? [];
+    setAlerts(nextAlerts);
+    writeClientCache(`alerts:${severity}:${status}`, nextAlerts);
   }
-  useEffect(() => { load(); }, [severity, status]);
+  useEffect(() => {
+    const cached = readClientCache<any[]>(`alerts:${severity}:${status}`);
+    if (cached) {
+      setAlerts(cached);
+    }
+    load();
+  }, [severity, status]);
 
   async function acknowledge(id: string) {
     const { error } = await sb.from("alerts").update({ status: "acknowledged", acknowledged_at: new Date().toISOString() }).eq("id", id);

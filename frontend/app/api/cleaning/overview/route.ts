@@ -22,8 +22,9 @@ export async function GET(req: NextRequest) {
     const rawCycle = req.nextUrl.searchParams.get("cycle_period") || defaultCycle;
     const cyclePeriod = /^\d{4}-\d{2}$/.test(rawCycle) ? rawCycle : defaultCycle;
 
-    // 1. Fetch authorized sites first (strictly tenant + Demo Org scoped)
-    const [sitesRes, locRes, techRes, teamsRes, cvRes, lvRes] = await Promise.all([
+    // Single parallel wave: all 8 queries run simultaneously (eliminating a serial DB roundtrip)
+    // while strictly enforcing org + Demo Org isolation via applyOrgScope() + siteId verification.
+    const [sitesRes, locRes, techRes, teamsRes, cvRes, lvRes, logsRes, rulesRes] = await Promise.all([
       applyOrgScope(service.from("sites").select("*").order("name"), ctx),
       applyOrgScope(service.from("cleaning_locations").select("*").order("name"), ctx),
       applyOrgScope(
@@ -55,29 +56,30 @@ export async function GET(req: NextRequest) {
           .limit(500),
         ctx
       ),
-    ]);
-
-    const sites = sitesRes.data ?? [];
-    const siteIds = sites.map((s: any) => s.id);
-
-    // 2. Fetch cleaning_logs (recent 250) and site_cleaning_rules strictly for authorized siteIds
-    let logs: any[] = [];
-    let rules: any[] = [];
-    if (siteIds.length > 0) {
-      const [logsRes, rulesRes] = await Promise.all([
+      applyOrgScope(
         service
           .from("cleaning_logs")
           .select(
-            "*, sites(name, cleaning_cycle_days, last_cleaned_on), profiles!cleaning_logs_performed_by_fkey(id, full_name, username)"
+            "*, sites!inner(org_id, name, cleaning_cycle_days, last_cleaned_on), profiles!cleaning_logs_performed_by_fkey(id, full_name, username)"
           )
-          .in("site_id", siteIds)
           .order("performed_at", { ascending: false })
           .limit(250),
-        service.from("site_cleaning_rules").select("*").in("site_id", siteIds),
-      ]);
-      logs = logsRes.data ?? [];
-      rules = rulesRes.data ?? [];
-    }
+        ctx,
+        "sites.org_id"
+      ),
+      applyOrgScope(
+        service.from("site_cleaning_rules").select("*, sites!inner(org_id)"),
+        ctx,
+        "sites.org_id"
+      ),
+    ]);
+
+    const sites = sitesRes.data ?? [];
+    const authorizedSiteIds = new Set(sites.map((s: any) => s.id));
+    const logs = (logsRes.data ?? []).filter((l: any) => authorizedSiteIds.has(l.site_id));
+    const rules = (rulesRes.data ?? [])
+      .filter((r: any) => authorizedSiteIds.has(r.site_id))
+      .map(({ sites: _sites, ...rest }: any) => rest);
 
     return NextResponse.json(
       {
