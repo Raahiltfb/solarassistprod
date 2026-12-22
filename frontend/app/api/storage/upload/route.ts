@@ -22,7 +22,22 @@ function detectRasterImageFromBytes(
 ): { ext: string; contentType: string } | null {
   if (bytes.length < 12) return null;
 
-  // JPEG: FF D8 FF
+  // Reject any HTML / SVG / XML / script prefix immediately
+  const asciiHead = Buffer.from(bytes.subarray(0, Math.min(64, bytes.length)))
+    .toString("utf8")
+    .trimStart()
+    .toLowerCase();
+  if (
+    asciiHead.startsWith("<svg") ||
+    asciiHead.startsWith("<?xml") ||
+    asciiHead.startsWith("<!doctype") ||
+    asciiHead.startsWith("<html") ||
+    asciiHead.startsWith("<script")
+  ) {
+    return null;
+  }
+
+  // JPEG: FF D8 FF (standard SOI + marker)
   if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
     return { ext: "jpg", contentType: "image/jpeg" };
   }
@@ -55,7 +70,7 @@ function detectRasterImageFromBytes(
     return { ext: "webp", contentType: "image/webp" };
   }
 
-  // HEIC / HEIF (ISO Base Media File Format): bytes 4..7 == 'ftyp', brand starts with heic/heix/mif1/msf1/hevc
+  // HEIC / HEIF (ISO Base Media File Format): bytes 4..7 == 'ftyp'
   if (
     bytes[4] === 0x66 &&
     bytes[5] === 0x74 &&
@@ -63,7 +78,23 @@ function detectRasterImageFromBytes(
     bytes[7] === 0x70
   ) {
     const brand = String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]).toLowerCase();
-    if (["heic", "heix", "hevc", "hevx", "mif1", "msf1", "heif"].includes(brand)) {
+    if (
+      [
+        "heic",
+        "heix",
+        "hevc",
+        "hevx",
+        "heim",
+        "heis",
+        "hevm",
+        "hevs",
+        "mif1",
+        "msf1",
+        "msf2",
+        "heif",
+        "miaf",
+      ].includes(brand)
+    ) {
       return {
         ext: brand === "heif" ? "heif" : "heic",
         contentType: brand === "heif" ? "image/heif" : "image/heic",
@@ -88,7 +119,7 @@ export async function POST(req: NextRequest) {
     }
 
     const fileEntry = formData.get("file");
-    if (!(fileEntry instanceof File)) {
+    if (!fileEntry || typeof fileEntry === "string" || typeof (fileEntry as Blob).arrayBuffer !== "function") {
       return NextResponse.json({ error: "Photo file is required." }, { status: 400 });
     }
 

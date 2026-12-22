@@ -241,42 +241,113 @@ export function countPhotoUrls(val?: string | string[] | null): number {
 const ALLOWED_IMAGE_MIME_TO_EXT: Record<string, string> = {
   "image/jpeg": "jpg",
   "image/jpg": "jpg",
+  "image/pjpeg": "jpg",
+  "image/jfif": "jpg",
+  "image/x-jpeg": "jpg",
   "image/png": "png",
+  "image/x-png": "png",
   "image/webp": "webp",
   "image/heic": "heic",
   "image/heif": "heif",
+  "image/avif": "jpg",
 };
 
 const ALLOWED_IMAGE_EXT_TO_MIME: Record<string, string> = {
   jpg: "image/jpeg",
   jpeg: "image/jpeg",
+  jpe: "image/jpeg",
+  jfif: "image/jpeg",
   png: "image/png",
   webp: "image/webp",
   heic: "image/heic",
   heif: "image/heif",
+  avif: "image/avif",
 };
+
+const BLOCKED_DANGEROUS_EXTS = new Set([
+  "svg",
+  "svgz",
+  "html",
+  "htm",
+  "xhtml",
+  "xml",
+  "js",
+  "mjs",
+  "cjs",
+  "ts",
+  "php",
+  "sh",
+  "exe",
+  "bat",
+  "cmd",
+]);
+
+const GENERIC_BINARY_MIMES = new Set([
+  "",
+  "application/octet-stream",
+  "binary/octet-stream",
+]);
 
 const MAX_IMAGE_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB ceiling after compression
 const MAX_RAW_INPUT_BYTES = 50 * 1024 * 1024; // 50 MB raw camera input ceiling before compression
 const COMPRESS_MAX_EDGE_PX = 1920;
 const COMPRESS_JPEG_QUALITY = 0.82;
 
+function getFileExtension(name: string): string {
+  const clean = (name || "").toLowerCase().trim();
+  const dotIdx = clean.lastIndexOf(".");
+  if (dotIdx > 0 && dotIdx < clean.length - 1) {
+    return clean.slice(dotIdx + 1);
+  }
+  return "";
+}
+
 function resolveAllowedImageMeta(file: File): { ext: string; contentType: string } | null {
-  const mime = (file.type || "").toLowerCase().trim();
-  if (mime) {
-    const ext = ALLOWED_IMAGE_MIME_TO_EXT[mime];
-    return ext ? { ext, contentType: mime === "image/jpg" ? "image/jpeg" : mime } : null;
+  const rawMime = (file.type || "").toLowerCase().trim().split(";")[0].trim();
+  const rawExt = getFileExtension(file.name || "");
+
+  // Always block SVG/HTML/script extensions even if MIME is spoofed or blank
+  if (rawExt && BLOCKED_DANGEROUS_EXTS.has(rawExt)) {
+    return null;
   }
-  // Some mobile browsers omit file.type on gallery/camera selections; infer strictly from safe extensions
-  const name = (file.name || "").toLowerCase().trim();
-  const dotIdx = name.lastIndexOf(".");
-  if (dotIdx > 0 && dotIdx < name.length - 1) {
-    const rawExt = name.slice(dotIdx + 1);
-    const inferredMime = ALLOWED_IMAGE_EXT_TO_MIME[rawExt];
-    if (inferredMime) {
-      return { ext: rawExt === "jpeg" ? "jpg" : rawExt, contentType: inferredMime };
+
+  // Explicitly block dangerous MIME types
+  if (
+    rawMime === "image/svg+xml" ||
+    rawMime.startsWith("text/") ||
+    rawMime.includes("script") ||
+    rawMime.includes("html")
+  ) {
+    return null;
+  }
+
+  if (rawMime && !GENERIC_BINARY_MIMES.has(rawMime)) {
+    const ext = ALLOWED_IMAGE_MIME_TO_EXT[rawMime];
+    if (ext) {
+      const normalizedContentType =
+        ext === "jpg"
+          ? "image/jpeg"
+          : ext === "png"
+          ? "image/png"
+          : rawMime;
+      return { ext, contentType: normalizedContentType };
     }
+    return null;
   }
+
+  // Mobile browsers / WhatsApp / Files often report blank MIME or application/octet-stream for .jpg/.heic
+  if (rawExt && ALLOWED_IMAGE_EXT_TO_MIME[rawExt]) {
+    const inferredMime = ALLOWED_IMAGE_EXT_TO_MIME[rawExt];
+    const ext =
+      rawExt === "jpeg" || rawExt === "jpe" || rawExt === "jfif" || rawExt === "avif"
+        ? "jpg"
+        : rawExt;
+    return {
+      ext,
+      contentType: ext === "jpg" ? "image/jpeg" : inferredMime,
+    };
+  }
+
   return null;
 }
 
@@ -305,10 +376,10 @@ export function validateImageUploadFile(
 }
 
 /**
- * Client-side automatic photo compression & resizing before upload.
- * Converts high-resolution smartphone camera photos (e.g. 12–25 MB 48MP shots)
- * into crisp <=1920px JPEG files (~200–450 KB) so uploads are fast on mobile
- * networks, never hit the 10 MB storage cap, and keep PDF reports lightweight.
+ * Client-side automatic photo compression & normalization before upload.
+ * Always re-encodes browser-decodable photos (JPEG, PNG, WebP, AVIF, iOS HEIC,
+ * WhatsApp .jpg files that are actually WebP/HEIC inside) via <canvas> into
+ * crisp <=1920px standard JPEG files (~200–450 KB) with guaranteed FF D8 FF header.
  */
 export async function compressImageForUpload(
   file: File
@@ -328,12 +399,8 @@ export async function compressImageForUpload(
     };
   }
 
-  // Skip canvas compression on SSR or already-small non-HEIC JPEG/WebP (< 900 KB)
-  if (
-    typeof window === "undefined" ||
-    typeof document === "undefined" ||
-    (file.size <= 900 * 1024 && (meta.contentType === "image/jpeg" || meta.contentType === "image/webp"))
-  ) {
+  // On SSR / non-browser environments, skip canvas re-encoding
+  if (typeof window === "undefined" || typeof document === "undefined") {
     const check = validateImageUploadFile(file);
     return check.ok ? { ok: true, file, ext: check.ext, contentType: check.contentType } : check;
   }
@@ -351,7 +418,6 @@ export async function compressImageForUpload(
             });
           })
           .catch(() => {
-            // Fallback to HTMLImageElement if createImageBitmap fails on this codec
             const url = URL.createObjectURL(file);
             const img = new Image();
             img.onload = () => {
@@ -409,14 +475,12 @@ export async function compressImageForUpload(
       );
       if (!blob || blob.size <= 0) throw new Error("encode_failed");
 
-      // Only use the compressed JPEG if it is smaller than the original or the original exceeded the limit
-      if (blob.size < file.size || file.size > MAX_IMAGE_UPLOAD_BYTES || meta.ext === "heic" || meta.ext === "heif") {
-        const compressedFile = new File([blob], "photo.jpg", { type: "image/jpeg" });
-        const check = validateImageUploadFile(compressedFile);
-        return check.ok
-          ? { ok: true, file: compressedFile, ext: check.ext, contentType: check.contentType }
-          : check;
-      }
+      // Always return clean normalized JPEG (fixes mislabelled WhatsApp/HEIC/AVIF .jpg files too)
+      const compressedFile = new File([blob], "photo.jpg", { type: "image/jpeg" });
+      const check = validateImageUploadFile(compressedFile);
+      return check.ok
+        ? { ok: true, file: compressedFile, ext: check.ext, contentType: check.contentType }
+        : check;
     } finally {
       bitmapOrImg.cleanup();
     }

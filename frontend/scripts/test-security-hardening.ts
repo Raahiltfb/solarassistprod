@@ -299,11 +299,25 @@ test("NEGATIVE: validateImageUploadFile blocks SVG, HTML, JS, empty, and >10MB f
   assert.equal(validateImageUploadFile(makeFakeFile("image/jpeg", 11 * 1024 * 1024)).ok, false);
 });
 
-test("POSITIVE: validateImageUploadFile accepts valid JPEG/PNG/WebP/HEIC under 10MB and strips filename", () => {
-  const makeFakeFile = (type: string, size: number) => ({ type, size, name: "../../evil.php" } as unknown as File);
-  const res = validateImageUploadFile(makeFakeFile("image/jpeg", 2048));
-  assert.equal(res.ok, true);
-  if (res.ok) assert.equal(res.ext, "jpg");
+test("POSITIVE: validateImageUploadFile accepts .jpg/.jpeg/.png/.webp/.heic (including mobile blank/octet-stream/pjpeg MIME)", () => {
+  const makeFakeFile = (type: string, size: number, name = "photo.jpg") =>
+    ({ type, size, name } as unknown as File);
+  const cases = [
+    makeFakeFile("image/jpeg", 2048, "IMG_001.JPG"),
+    makeFakeFile("image/jpg", 2048, "photo.jpg"),
+    makeFakeFile("image/pjpeg", 2048, "photo.jpg"),
+    makeFakeFile("image/jfif", 2048, "whatsapp.jfif"),
+    makeFakeFile("application/octet-stream", 2048, "IMG_1234.jpg"),
+    makeFakeFile("", 2048, "camera.jpeg"),
+    makeFakeFile("image/png", 2048, "shot.png"),
+    makeFakeFile("image/webp", 2048, "shot.webp"),
+  ];
+  for (const f of cases) {
+    const res = validateImageUploadFile(f);
+    assert.equal(res.ok, true, `Expected valid photo acceptance for ${f.name} (${f.type})`);
+  }
+  // Dangerous extension must still be rejected even with spoofed image/jpeg MIME
+  assert.equal(validateImageUploadFile(makeFakeFile("image/jpeg", 2048, "../../evil.php")).ok, false);
 });
 
 console.log("\n=== 7. Cron Auth & Rate Limiting Tests ===");
