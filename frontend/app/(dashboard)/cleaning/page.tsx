@@ -456,8 +456,8 @@ export default function CleaningPage() {
               {loading
                 ? "Loading policies..."
                 : sites.length - rules.filter(r => r.is_configured).length > 0
-                ? "Sites requiring rule configuration"
-                : "100% Policy Configured"}
+                  ? "Sites requiring rule configuration"
+                  : "100% Policy Configured"}
             </span>
           </CardContent>
         </Card>
@@ -773,22 +773,20 @@ export default function CleaningPage() {
                         <button
                           type="button"
                           onClick={() => setOverdueOnlyFilter(false)}
-                          className={`px-2.5 py-1 rounded-md font-medium transition-colors ${
-                            !overdueOnlyFilter
+                          className={`px-2.5 py-1 rounded-md font-medium transition-colors ${!overdueOnlyFilter
                               ? "bg-background text-foreground shadow-sm"
                               : "text-muted-foreground hover:text-foreground"
-                          }`}
+                            }`}
                         >
                           All ({groupedRows.length})
                         </button>
                         <button
                           type="button"
                           onClick={() => setOverdueOnlyFilter(true)}
-                          className={`px-2.5 py-1 rounded-md font-medium transition-colors ${
-                            overdueOnlyFilter
+                          className={`px-2.5 py-1 rounded-md font-medium transition-colors ${overdueOnlyFilter
                               ? "bg-background text-destructive shadow-sm"
                               : "text-muted-foreground hover:text-foreground"
-                          }`}
+                            }`}
                         >
                           Overdue ({overdueRows.length})
                         </button>
@@ -938,7 +936,7 @@ export default function CleaningPage() {
                 <div>
                   <CardTitle className="text-lg font-bold">Fleet Site Cleaning Schedules</CardTitle>
                   <CardDescription className="text-sm mt-1">
-                    Manage cleaning schedule dates for all 35 operational sites. Distinguish between Manual, Suggested, and Approved schedules.
+                    Manage cleaning schedule dates for all operational sites. Distinguish between Manual, Suggested, and Approved schedules.
                   </CardDescription>
                 </div>
               </div>
