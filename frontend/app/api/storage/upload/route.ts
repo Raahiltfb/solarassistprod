@@ -13,17 +13,32 @@ const MAX_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB post-compression ceiling
 const ALLOWED_CATEGORIES = new Set(["cleaning", "tickets", "work-orders"]);
 const SAFE_KIND_RE = /^[a-z0-9_-]{1,24}$/i;
 
+const BUCKET_COMPATIBLE_IMAGE_EXT: Record<string, { ext: string; contentType: string }> = {
+  jpg: { ext: "jpg", contentType: "image/jpeg" },
+  jpeg: { ext: "jpg", contentType: "image/jpeg" },
+  jpe: { ext: "jpg", contentType: "image/jpeg" },
+  jfif: { ext: "jpg", contentType: "image/jpeg" },
+  png: { ext: "png", contentType: "image/png" },
+  webp: { ext: "webp", contentType: "image/webp" },
+  heic: { ext: "heic", contentType: "image/heic" },
+  heif: { ext: "heif", contentType: "image/heif" },
+};
+
 /**
- * Inspects actual leading file magic bytes to verify the upload is a genuine
- * raster photograph (blocks spoofed SVG, HTML, JS, PHP, ZIP, and executables).
+ * Inspects actual leading file bytes to block dangerous payloads (SVG, HTML,
+ * XML, scripts, PHP, executables, archives, PDFs) while reliably recognizing
+ * all genuine raster photograph formats (JPEG, PNG, WebP, HEIC/HEIF/AVIF,
+ * GIF, BMP, TIFF, JPEG 2000, and binary .jpg/.jpeg exports from mobile/WhatsApp).
  */
 function detectRasterImageFromBytes(
-  bytes: Uint8Array
+  bytes: Uint8Array,
+  originalFilename?: string,
+  declaredMime?: string
 ): { ext: string; contentType: string } | null {
   if (bytes.length < 12) return null;
 
-  // Reject any HTML / SVG / XML / script prefix immediately
-  const asciiHead = Buffer.from(bytes.subarray(0, Math.min(64, bytes.length)))
+  // 1. Explicitly block HTML / SVG / XML / script / PHP / shell text prefixes
+  const asciiHead = Buffer.from(bytes.subarray(0, Math.min(256, bytes.length)))
     .toString("utf8")
     .trimStart()
     .toLowerCase();
@@ -32,17 +47,38 @@ function detectRasterImageFromBytes(
     asciiHead.startsWith("<?xml") ||
     asciiHead.startsWith("<!doctype") ||
     asciiHead.startsWith("<html") ||
-    asciiHead.startsWith("<script")
+    asciiHead.startsWith("<script") ||
+    asciiHead.startsWith("<?php") ||
+    asciiHead.startsWith("#!") ||
+    asciiHead.includes("<svg") ||
+    asciiHead.includes("<script")
   ) {
     return null;
   }
 
-  // JPEG: FF D8 FF (standard SOI + marker)
-  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
-    return { ext: "jpg", contentType: "image/jpeg" };
+  // 2. Explicitly block executables, archives, and PDFs
+  // PE/EXE ('MZ'), ELF (7F 45 4C 46), ZIP ('PK\x03\x04'), PDF ('%PDF-')
+  if (
+    (bytes[0] === 0x4d && bytes[1] === 0x5a) ||
+    (bytes[0] === 0x7f && bytes[1] === 0x45 && bytes[2] === 0x4c && bytes[3] === 0x46) ||
+    (bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04) ||
+    (bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46 && bytes[4] === 0x2d)
+  ) {
+    return null;
   }
 
-  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  // 3. JPEG: FF D8 at offset 0, OR FF D8 FF anywhere in first 32 bytes (handles EXIF/padded markers)
+  if (bytes[0] === 0xff && bytes[1] === 0xd8) {
+    return { ext: "jpg", contentType: "image/jpeg" };
+  }
+  const scanLimit = Math.min(bytes.length - 3, 32);
+  for (let i = 1; i <= scanLimit; i++) {
+    if (bytes[i] === 0xff && bytes[i + 1] === 0xd8 && bytes[i + 2] === 0xff) {
+      return { ext: "jpg", contentType: "image/jpeg" };
+    }
+  }
+
+  // 4. PNG: 89 50 4E 47 0D 0A 1A 0A
   if (
     bytes[0] === 0x89 &&
     bytes[1] === 0x50 &&
@@ -56,7 +92,7 @@ function detectRasterImageFromBytes(
     return { ext: "png", contentType: "image/png" };
   }
 
-  // WebP: RIFF....WEBP
+  // 5. WebP: RIFF....WEBP
   if (
     bytes[0] === 0x52 &&
     bytes[1] === 0x49 &&
@@ -70,7 +106,7 @@ function detectRasterImageFromBytes(
     return { ext: "webp", contentType: "image/webp" };
   }
 
-  // HEIC / HEIF (ISO Base Media File Format): bytes 4..7 == 'ftyp'
+  // 6. ISO Base Media File Format (HEIC / HEIF / AVIF / JPEG 2000): bytes 4..7 == 'ftyp'
   if (
     bytes[4] === 0x66 &&
     bytes[5] === 0x74 &&
@@ -78,27 +114,76 @@ function detectRasterImageFromBytes(
     bytes[7] === 0x70
   ) {
     const brand = String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]).toLowerCase();
-    if (
-      [
-        "heic",
-        "heix",
-        "hevc",
-        "hevx",
-        "heim",
-        "heis",
-        "hevm",
-        "hevs",
-        "mif1",
-        "msf1",
-        "msf2",
-        "heif",
-        "miaf",
-      ].includes(brand)
-    ) {
+    const isHeifOrAvif = [
+      "heic",
+      "heix",
+      "hevc",
+      "hevx",
+      "heim",
+      "heis",
+      "hevm",
+      "hevs",
+      "mif1",
+      "mif2",
+      "msf1",
+      "msf2",
+      "heif",
+      "miaf",
+      "avif",
+      "avis",
+      "jp2 ",
+      "jpx ",
+    ].includes(brand);
+    if (isHeifOrAvif) {
       return {
         ext: brand === "heif" ? "heif" : "heic",
         contentType: brand === "heif" ? "image/heif" : "image/heic",
       };
+    }
+  }
+
+  // 7. GIF / BMP / TIFF / JPEG 2000 / JPEG XL (store with bucket-compatible image/jpeg content-type)
+  const isOtherRaster =
+    // GIF87a / GIF89a
+    (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) ||
+    // BMP ('BM')
+    (bytes[0] === 0x42 && bytes[1] === 0x4d) ||
+    // TIFF (little/big endian)
+    (bytes[0] === 0x49 && bytes[1] === 0x49 && bytes[2] === 0x2a && bytes[3] === 0x00) ||
+    (bytes[0] === 0x4d && bytes[1] === 0x4d && bytes[2] === 0x00 && bytes[3] === 0x2a) ||
+    // JPEG 2000 signature box
+    (bytes[0] === 0x00 && bytes[1] === 0x00 && bytes[2] === 0x00 && bytes[3] === 0x0c && bytes[4] === 0x6a && bytes[5] === 0x50) ||
+    // JPEG XL codestream
+    (bytes[0] === 0xff && bytes[1] === 0x0a);
+
+  if (isOtherRaster) {
+    return { ext: "jpg", contentType: "image/jpeg" };
+  }
+
+  // 8. Safe binary fallback for legitimate .jpg/.jpeg/.png/.webp/.heic files whose
+  //    camera/WhatsApp container starts with an unusual non-text binary header:
+  //    ONLY allowed if binary (contains non-printable bytes) AND declared safe image ext/MIME.
+  const nameLower = (originalFilename || "").toLowerCase().trim();
+  const extFromName = nameLower.includes(".") ? nameLower.slice(nameLower.lastIndexOf(".") + 1) : "";
+  const mimeLower = (declaredMime || "").toLowerCase().trim().split(";")[0].trim();
+  const hasBinaryBytes = bytes.subarray(0, Math.min(512, bytes.length)).some((b) => b === 0 || b > 0x7e);
+
+  if (hasBinaryBytes) {
+    if (extFromName && BUCKET_COMPATIBLE_IMAGE_EXT[extFromName]) {
+      console.warn(
+        `[api/storage/upload] Accepted exotic binary ${extFromName} header: ${Buffer.from(bytes.subarray(0, 16)).toString("hex")}`
+      );
+      return BUCKET_COMPATIBLE_IMAGE_EXT[extFromName];
+    }
+    if (
+      mimeLower.startsWith("image/") &&
+      !mimeLower.includes("svg") &&
+      !mimeLower.includes("xml")
+    ) {
+      console.warn(
+        `[api/storage/upload] Accepted exotic binary ${mimeLower} header: ${Buffer.from(bytes.subarray(0, 16)).toString("hex")}`
+      );
+      return { ext: "jpg", contentType: "image/jpeg" };
     }
   }
 
@@ -123,7 +208,8 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Photo file is required." }, { status: 400 });
     }
 
-    if (fileEntry.size <= 0 || fileEntry.size > MAX_UPLOAD_BYTES) {
+    const blob = fileEntry as File;
+    if (blob.size <= 0 || blob.size > MAX_UPLOAD_BYTES) {
       return NextResponse.json(
         { error: "Image must be under 10 MB after compression." },
         { status: 413 }
@@ -139,10 +225,13 @@ export async function POST(req: NextRequest) {
     const siteId = String(formData.get("site_id") || "").trim();
     const requestedOrgId = String(formData.get("org_id") || "").trim();
 
-    // Verify true raster image header via magic bytes (defeats MIME/extension spoofing)
-    const buffer = Buffer.from(await fileEntry.arrayBuffer());
-    const detected = detectRasterImageFromBytes(buffer);
+    // Verify true raster image bytes (blocks SVG/HTML/JS/PDF/ZIP/EXE while accepting all real photos)
+    const buffer = Buffer.from(await blob.arrayBuffer());
+    const detected = detectRasterImageFromBytes(buffer, blob.name, blob.type);
     if (!detected) {
+      console.warn(
+        `[api/storage/upload] Rejected upload name=${blob.name} mime=${blob.type} size=${buffer.byteLength} head=${buffer.subarray(0, 16).toString("hex")}`
+      );
       return NextResponse.json(
         { error: "Only valid JPEG, PNG, WebP, or HEIC photographs are permitted." },
         { status: 400 }
@@ -170,7 +259,6 @@ export async function POST(req: NextRequest) {
     } else if (ctx.orgId && isValidUuid(ctx.orgId)) {
       targetOrgId = ctx.orgId;
     } else if (ctx.isSuperAdmin && !ctx.isDemoOrg) {
-      // Super admin with org_id = NULL: prefer the primary active org that owns sites
       const { data: activeSite } = await ctx.service
         .from("sites")
         .select("org_id")

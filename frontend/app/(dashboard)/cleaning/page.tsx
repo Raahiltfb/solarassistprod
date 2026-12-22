@@ -43,6 +43,7 @@ export default function CleaningPage() {
   const [logVisits, setLogVisits] = useState<VisitTeamRef[]>([]);
   const [userRole, setUserRole] = useState<string | null>(null);
   const [canonicalVisits, setCanonicalVisits] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
   const [openLogDialog, setOpenLogDialog] = useState(false);
   const [openScheduleDialog, setOpenScheduleDialog] = useState(false);
   const [openWorkOrderDialog, setOpenWorkOrderDialog] = useState(false);
@@ -137,30 +138,32 @@ export default function CleaningPage() {
     const now = new Date();
     const cyclePeriod = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
 
-    const { data: { user } } = await sb.auth.getUser();
-    const [profRes, lRes, sRes, locRes, tRes, teamsRes, rRes, cvRes, lvRes] = await Promise.all([
-      user ? sb.from("profiles").select("role").eq("id", user.id).maybeSingle() : Promise.resolve({ data: null }),
-      sb.from("cleaning_logs").select("*, sites(name, cleaning_cycle_days, last_cleaned_on), profiles!cleaning_logs_performed_by_fkey(id, full_name, username)").order("performed_at", { ascending: false }),
-      sb.from("sites").select("*").order("name"),
-      sb.from("cleaning_locations").select("*").order("name"),
-      sb.from("profiles").select("*").eq("role", "technician").order("full_name"),
-      sb.from("technician_teams").select("*, technician_team_members(technician_id, profiles(id, full_name))").order("name"),
-      sb.from("site_cleaning_rules").select("*"),
-      sb.from("cleaning_visits").select("*, sites(name, last_cleaned_on, cleaning_cycle_days), cleaning_locations(id, name), technician_teams(name)").eq("cycle_period", cyclePeriod).order("target_due_date", { ascending: true }),
-      sb.from("cleaning_visits").select("id, execution_log_id, assigned_team_id, technician_teams(id, name, color_code)").not("execution_log_id", "is", null),
-    ]);
-
-    const fetchedTeams = (teamsRes.data as TeamWithMembers[]) ?? [];
-    setUserRole(profRes.data?.role ?? null);
-    setLogs((lRes.data as any) ?? []);
-    setSites((sRes.data as Site[]) ?? []);
-    setLocations((locRes.data as CleaningLocation[]) ?? []);
-    setTechnicians((tRes.data as Profile[]) ?? []);
-    setAllTeams(fetchedTeams);
-    setTeams(fetchedTeams.filter((t: any) => t.is_active));
-    setRules((rRes.data as SiteCleaningRule[]) ?? []);
-    setCanonicalVisits(cvRes.data ?? []);
-    setLogVisits((lvRes.data as VisitTeamRef[]) ?? []);
+    try {
+      const res = await fetch(`/api/cleaning/overview?cycle_period=${encodeURIComponent(cyclePeriod)}`, {
+        cache: "no-store",
+      });
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({}));
+        toast.error(errJson.error || "Failed to load cleaning overview");
+        return;
+      }
+      const data = await res.json();
+      const fetchedTeams = (data.teams as TeamWithMembers[]) ?? [];
+      setUserRole(data.role ?? null);
+      setLogs((data.logs as any) ?? []);
+      setSites((data.sites as Site[]) ?? []);
+      setLocations((data.locations as CleaningLocation[]) ?? []);
+      setTechnicians((data.technicians as Profile[]) ?? []);
+      setAllTeams(fetchedTeams);
+      setTeams(fetchedTeams.filter((t: any) => t.is_active));
+      setRules((data.rules as SiteCleaningRule[]) ?? []);
+      setCanonicalVisits(data.canonicalVisits ?? []);
+      setLogVisits((data.logVisits as VisitTeamRef[]) ?? []);
+    } catch {
+      toast.error("Network error loading cleaning overview");
+    } finally {
+      setLoading(false);
+    }
   }
 
   useEffect(() => {
@@ -378,7 +381,11 @@ export default function CleaningPage() {
         <Card className="border shadow-sm">
           <CardContent className="p-4 space-y-1">
             <span className="text-[11px] font-bold uppercase text-muted-foreground">Fleet Assets</span>
-            <div className="text-2xl font-bold font-mono text-foreground">{sites.length} Sites</div>
+            {loading ? (
+              <div className="h-8 w-24 rounded bg-muted animate-pulse" />
+            ) : (
+              <div className="text-2xl font-bold font-mono text-foreground">{sites.length} Sites</div>
+            )}
             <span className="text-xs text-muted-foreground">Operating solar plants</span>
           </CardContent>
         </Card>
@@ -386,11 +393,15 @@ export default function CleaningPage() {
         <Card className="border shadow-sm bg-emerald-50/40 dark:bg-emerald-950/20 border-emerald-200/50">
           <CardContent className="p-4 space-y-1">
             <span className="text-[11px] font-bold uppercase text-emerald-700 dark:text-emerald-400">Current Month Planned</span>
-            <div className="text-2xl font-bold font-mono text-emerald-800 dark:text-emerald-300">
-              {canonicalVisits.length} Visits
-            </div>
+            {loading ? (
+              <div className="h-8 w-24 rounded bg-emerald-500/15 animate-pulse" />
+            ) : (
+              <div className="text-2xl font-bold font-mono text-emerald-800 dark:text-emerald-300">
+                {canonicalVisits.length} Visits
+              </div>
+            )}
             <span className="text-xs text-emerald-600/80 dark:text-emerald-400/80">
-              {canonicalVisits.filter((v: any) => v.status === "completed").length} completed
+              {loading ? "Loading schedule..." : `${canonicalVisits.filter((v: any) => v.status === "completed").length} completed`}
             </span>
           </CardContent>
         </Card>
@@ -398,19 +409,35 @@ export default function CleaningPage() {
         <Card className="border shadow-sm bg-blue-50/40 dark:bg-blue-950/20 border-blue-200/50">
           <CardContent className="p-4 space-y-1">
             <span className="text-[11px] font-bold uppercase text-blue-700 dark:text-blue-400">Field Crews</span>
-            <div className="text-2xl font-bold font-mono text-blue-800 dark:text-blue-300">5 Teams</div>
-            <span className="text-xs text-blue-600/80 dark:text-blue-400/80">10 Paired Technicians</span>
+            {loading ? (
+              <div className="h-8 w-24 rounded bg-blue-500/15 animate-pulse" />
+            ) : (
+              <div className="text-2xl font-bold font-mono text-blue-800 dark:text-blue-300">
+                {teams.length} {teams.length === 1 ? "Team" : "Teams"}
+              </div>
+            )}
+            <span className="text-xs text-blue-600/80 dark:text-blue-400/80">
+              {loading ? "Loading crews..." : `${technicians.length} Field Technicians`}
+            </span>
           </CardContent>
         </Card>
 
-        <Card className={`border shadow-sm ${rules.filter(r => !r.is_configured).length > 0 ? "bg-amber-50/50 border-amber-300 dark:bg-amber-950/20" : ""}`}>
+        <Card className={`border shadow-sm ${!loading && rules.filter(r => !r.is_configured).length > 0 ? "bg-amber-50/50 border-amber-300 dark:bg-amber-950/20" : ""}`}>
           <CardContent className="p-4 space-y-1">
             <span className="text-[11px] font-bold uppercase text-amber-700 dark:text-amber-400">Policy Coverage</span>
-            <div className="text-2xl font-bold font-mono text-amber-800 dark:text-amber-300">
-              {rules.filter(r => r.is_configured).length} / {sites.length}
-            </div>
+            {loading ? (
+              <div className="h-8 w-24 rounded bg-amber-500/15 animate-pulse" />
+            ) : (
+              <div className="text-2xl font-bold font-mono text-amber-800 dark:text-amber-300">
+                {rules.filter(r => r.is_configured).length} / {sites.length}
+              </div>
+            )}
             <span className="text-xs text-amber-600/80 dark:text-amber-400/80">
-              {sites.length - rules.filter(r => r.is_configured).length > 0 ? "Sites requiring rule configuration" : "100% Policy Configured"}
+              {loading
+                ? "Loading policies..."
+                : sites.length - rules.filter(r => r.is_configured).length > 0
+                ? "Sites requiring rule configuration"
+                : "100% Policy Configured"}
             </span>
           </CardContent>
         </Card>

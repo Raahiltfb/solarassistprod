@@ -100,6 +100,7 @@ export function CleaningPhotoUploader({
           kind,
           siteId,
           orgId,
+          skipCompress: true,
         });
 
         if (result.ok) {

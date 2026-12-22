@@ -42,19 +42,30 @@ export default async function SitesPage({
     ? await sb.from("profiles").select("role, org_id").eq("id", user.id).maybeSingle()
     : { data: null };
 
-  if (profileRes.data?.org_id === DEMO_ORG_ID) {
-    await ensureFreshDemoTelemetry(createServiceClient()).catch(() => {});
+  const profile = profileRes.data;
+  const isDemoOrg = profile?.org_id === DEMO_ORG_ID;
+  const isSuperAdmin = profile?.role === "super_admin";
+  const svc = createServiceClient();
+
+  if (isDemoOrg) {
+    await ensureFreshDemoTelemetry(svc).catch(() => {});
   }
 
-  const [sitesRes, invertersRes, alertsRes, rulesRes, locsRes] = await Promise.all([
-    sb.from("sites").select("*").order("name"),
-    sb.from("inverters").select("id, status, site_id, capacity_kw, last_seen_at"),
-    sb.from("alerts").select("id, site_id").eq("status", "open"),
-    sb.from("site_cleaning_rules").select("*"),
-    sb.from("cleaning_locations").select("id, name"),
+  const scopeOrg = <T,>(q: T, col = "org_id"): T => {
+    const qb = q as any;
+    if (isDemoOrg) return qb.eq(col, DEMO_ORG_ID) as T;
+    if (isSuperAdmin) return qb.neq(col, DEMO_ORG_ID) as T;
+    if (profile?.org_id) return qb.eq(col, profile.org_id) as T;
+    return qb.eq(col, "00000000-0000-0000-0000-000000000000") as T;
+  };
+
+  const [sitesRes, alertsRes, locsRes] = await Promise.all([
+    scopeOrg(svc.from("sites").select("*").order("name")),
+    scopeOrg(svc.from("alerts").select("id, site_id").eq("status", "open")),
+    scopeOrg(svc.from("cleaning_locations").select("id, name")),
   ]);
 
-  const isSeniorTech = profileRes.data?.role === "senior_technician";
+  const isSeniorTech = profile?.role === "senior_technician";
   const resolvedDefaultTab =
     tab === "table"
       ? "table"
@@ -63,6 +74,14 @@ export default async function SitesPage({
       : "table";
 
   const sites = sitesRes.data ?? [];
+  const siteIds = sites.map((s) => s.id);
+  const [invertersRes, rulesRes] = siteIds.length > 0
+    ? await Promise.all([
+        svc.from("inverters").select("id, status, site_id, capacity_kw, last_seen_at").in("site_id", siteIds),
+        svc.from("site_cleaning_rules").select("*").in("site_id", siteIds),
+      ])
+    : [{ data: [] }, { data: [] }];
+
   const inverters = invertersRes.data ?? [];
   const alerts = alertsRes.data ?? [];
   const rules = rulesRes.data ?? [];
@@ -73,7 +92,7 @@ export default async function SitesPage({
   // Group latest telemetry by inverter_id
   const latestTelemetryMap = new Map<string, any>();
   if (inverterIds.length > 0) {
-    const { data: latestTels } = await sb.rpc("get_latest_telemetry", { inverter_ids: inverterIds });
+    const { data: latestTels } = await svc.rpc("get_latest_telemetry", { inverter_ids: inverterIds });
     for (const t of latestTels ?? []) {
       latestTelemetryMap.set(t.inverter_id, t);
     }

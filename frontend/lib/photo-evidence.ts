@@ -505,15 +505,22 @@ export async function uploadEvidencePhotoViaApi(
     kind?: string;
     siteId?: string | null;
     orgId?: string | null;
+    skipCompress?: boolean;
   }
 ): Promise<{ ok: true; url: string; path: string } | { ok: false; error: string; isNetworkError: boolean }> {
-  const prepared = await compressImageForUpload(file);
-  if (!prepared.ok) {
-    return { ok: false, error: prepared.error, isNetworkError: false };
+  const uploadFile = opts.skipCompress
+    ? file
+    : await (async () => {
+        const prepared = await compressImageForUpload(file);
+        return prepared.ok ? prepared.file : prepared;
+      })();
+
+  if (!(uploadFile instanceof File)) {
+    return { ok: false, error: uploadFile.error, isNetworkError: false };
   }
 
   const fd = new FormData();
-  fd.append("file", prepared.file);
+  fd.append("file", uploadFile);
   fd.append("category", opts.category);
   if (opts.kind) fd.append("kind", opts.kind);
   if (opts.siteId) fd.append("site_id", opts.siteId);

@@ -223,56 +223,104 @@ export default async function DashboardPage() {
   // =========================================================
   // SOLARASSIST OPERATIONS COMMAND CENTER (Admin / EPC / Coordinator)
   // =========================================================
+  const DEMO_ORG_UUID = "d0000000-0000-4000-a000-000000000001";
+  const isDemoOrg = profile.org_id === DEMO_ORG_UUID;
+  const isSuperAdmin = profile.role === "super_admin";
+  const svc = createServiceClient();
+  const scopeOrg = <T,>(q: T, col = "org_id"): T => {
+    const qb = q as any;
+    if (isDemoOrg) return qb.eq(col, DEMO_ORG_UUID) as T;
+    if (isSuperAdmin) return qb.neq(col, DEMO_ORG_UUID) as T;
+    if (profile.org_id) return qb.eq(col, profile.org_id) as T;
+    return qb.eq(col, "00000000-0000-0000-0000-000000000000") as T;
+  };
+
   const todayStr = new Date().toISOString().split("T")[0];
   const currentDate = new Date();
   const currentCyclePeriod = `${currentDate.getFullYear()}-${String(currentDate.getMonth() + 1).padStart(2, "0")}`;
 
+  // 1. Fetch authorized sites & org-scoped operational tables in parallel
   const [
     sitesRes,
-    invertersRes,
     ticketsRes,
     workOrdersRes,
     dailyRoutesRes,
     techniciansRes,
     alertsRes,
-    cleaningLogsRes,
     syncRunsRes,
     canonicalVisitsRes,
   ] = await Promise.all([
-    sb
-      .from("sites")
-      .select(
-        "id, org_id, name, location, latitude, longitude, capacity_kwp, commissioned_on, cleaning_cycle_days, last_cleaned_on, next_cleaning_date, cleaning_schedule_type, cleaning_schedule_notes, client_id, client_org_id, grid_tariff_inr_per_kwh, status, timezone, service_tier, created_at"
-      )
-      .order("name"),
-    sb
-      .from("inverters")
-      .select("id, site_id, oem, oem_device_id, model, serial_number, capacity_kw, string_count, status, last_seen_at, installed_on"),
-    sb
-      .from("tickets")
-      .select("*, sites(name), alerts:alerts!tickets_alert_id_fkey(id, code, title)")
-      .in("status", ["open", "investigating", "scheduled", "in_progress", "reopened"])
-      .order("priority", { ascending: true }) // p1, p2, p3, p4
-      .order("created_at", { ascending: false })
-      .limit(100),
-    sb
-      .from("work_orders")
-      .select("*, sites(name, last_cleaned_on), profiles!work_orders_technician_id_fkey(full_name)")
-      .in("status", ["draft", "scheduled", "en_route", "in_progress"])
-      .order("created_at", { ascending: false })
-      .limit(100),
-    sb
-      .from("daily_routes")
-      .select("*, profiles!daily_routes_technician_id_fkey(full_name, base_address), route_stops(*, work_orders(*, sites(name)))")
-      .eq("date", todayStr),
-    sb.from("profiles").select("*").eq("role", "technician").order("full_name"),
-    sb.from("alerts").select("*, sites(name)").in("status", ["open", "acknowledged"]).order("triggered_at", { ascending: false }).limit(200),
-    sb.from("cleaning_logs").select("*, sites(name)").order("performed_at", { ascending: false }).limit(10),
-    sb.from("sync_runs").select("*").neq("trigger_source", "distributed_lock").order("started_at", { ascending: false }).limit(10),
-    sb.from("cleaning_visits").select("*, sites(name)").eq("cycle_period", currentCyclePeriod),
+    scopeOrg(
+      svc
+        .from("sites")
+        .select(
+          "id, org_id, name, location, latitude, longitude, capacity_kwp, commissioned_on, cleaning_cycle_days, last_cleaned_on, next_cleaning_date, cleaning_schedule_type, cleaning_schedule_notes, client_id, client_org_id, grid_tariff_inr_per_kwh, status, timezone, service_tier, created_at"
+        )
+        .order("name")
+    ),
+    scopeOrg(
+      svc
+        .from("tickets")
+        .select("*, sites(name), alerts:alerts!tickets_alert_id_fkey(id, code, title)")
+        .in("status", ["open", "investigating", "scheduled", "in_progress", "reopened"])
+        .order("priority", { ascending: true })
+        .order("created_at", { ascending: false })
+        .limit(100)
+    ),
+    scopeOrg(
+      svc
+        .from("work_orders")
+        .select("*, sites(name, last_cleaned_on), profiles!work_orders_technician_id_fkey(full_name)")
+        .in("status", ["draft", "scheduled", "en_route", "in_progress"])
+        .order("created_at", { ascending: false })
+        .limit(100)
+    ),
+    scopeOrg(
+      svc
+        .from("daily_routes")
+        .select("*, profiles!daily_routes_technician_id_fkey(full_name, base_address), route_stops(*, work_orders(*, sites(name)))")
+        .eq("date", todayStr)
+    ),
+    scopeOrg(svc.from("profiles").select("*").eq("role", "technician").order("full_name")),
+    scopeOrg(
+      svc
+        .from("alerts")
+        .select("*, sites(name)")
+        .in("status", ["open", "acknowledged"])
+        .order("triggered_at", { ascending: false })
+        .limit(200)
+    ),
+    svc
+      .from("sync_runs")
+      .select("*")
+      .neq("trigger_source", "distributed_lock")
+      .order("started_at", { ascending: false })
+      .limit(10),
+    scopeOrg(
+      svc
+        .from("cleaning_visits")
+        .select("*, sites(name)")
+        .eq("cycle_period", currentCyclePeriod)
+    ),
   ]);
 
   const sites = sitesRes.data ?? [];
+  const authorizedSiteIds = sites.map((s) => s.id);
+  const [invertersRes, cleaningLogsRes] = authorizedSiteIds.length > 0
+    ? await Promise.all([
+        svc
+          .from("inverters")
+          .select("id, site_id, oem, oem_device_id, model, serial_number, capacity_kw, string_count, status, last_seen_at, installed_on")
+          .in("site_id", authorizedSiteIds),
+        svc
+          .from("cleaning_logs")
+          .select("*, sites(name)")
+          .in("site_id", authorizedSiteIds)
+          .order("performed_at", { ascending: false })
+          .limit(10),
+      ])
+    : [{ data: [] }, { data: [] }];
+
   const inverters = invertersRes.data ?? [];
   const tickets = ticketsRes.data ?? [];
   const workOrders = workOrdersRes.data ?? [];
@@ -308,7 +356,7 @@ export default async function DashboardPage() {
     }
     const results = await Promise.all(
       chunks.map(async (c) => {
-        const { data } = await sb
+        const { data } = await svc
           .from("strings")
           .select("id, inverter_id, string_index, capacity_kw, status, historical_baseline_current_a, historical_baseline_voltage_v, historical_p90_current_a")
           .in("inverter_id", c);
@@ -318,22 +366,38 @@ export default async function DashboardPage() {
     return results.flat();
   }
 
-  const [latestTelsRes, allStrings, fleetStringTelemetryRes] = await Promise.all([
+  const [latestTelsRes, allStrings] = await Promise.all([
     inverterIds.length > 0
-      ? sb.rpc("get_latest_telemetry", { inverter_ids: inverterIds })
+      ? svc.rpc("get_latest_telemetry", { inverter_ids: inverterIds })
       : Promise.resolve({ data: [] }),
     fetchStringsChunked(monitoredInverterIds),
-    monitoredInverterIds.length > 0
-      ? sb
-          .from("string_telemetry")
-          .select("string_id, timestamp, voltage_v, current_a, power_kw, status")
-          .order("timestamp", { ascending: false })
-          .limit(3000)
-      : Promise.resolve({ data: [] }),
   ]);
 
+  // Fetch bounded recent string telemetry via indexed LATERAL RPC (fast & scoped strictly to authorized strings)
+  const allStringIds = allStrings.map((s) => s.id);
+  const fleetStringTelemetry: any[] = [];
+  if (allStringIds.length > 0) {
+    const sinceIso = new Date(Date.now() - 36 * 3600_000).toISOString();
+    const PER_STRING = 12;
+    const MAX_PER_CHUNK = 75;
+    const strChunks: string[][] = [];
+    for (let i = 0; i < allStringIds.length; i += MAX_PER_CHUNK) {
+      strChunks.push(allStringIds.slice(i, i + MAX_PER_CHUNK));
+    }
+    const rpcWaves = await Promise.all(
+      strChunks.map(async (ids) => {
+        const { data } = await svc.rpc("get_recent_string_telemetry", {
+          p_string_ids: ids,
+          p_per_string: PER_STRING,
+          p_since: sinceIso,
+        });
+        return (data ?? []) as any[];
+      })
+    );
+    for (const rows of rpcWaves) fleetStringTelemetry.push(...rows);
+  }
+
   const latestTelemetry: any[] = latestTelsRes.data ?? [];
-  const fleetStringTelemetry: any[] = fleetStringTelemetryRes.data ?? [];
 
   // Telemetry lookup maps
   const latestTelemetryMap = new Map<string, any>();

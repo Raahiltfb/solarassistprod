@@ -465,10 +465,11 @@ test("Python backend server.py uses fail-closed hmac.compare_digest and non-wild
   assert.equal(src.includes("_verify_cron_bearer"), true);
 });
 
-test("All 25 hardened Next.js API routes (including /api/storage/media & /api/storage/upload) enforce requireAuth()", () => {
+test("All 26 hardened Next.js API routes (including /api/storage/* & /api/cleaning/overview) enforce requireAuth()", () => {
   const protectedRoutes = [
     "app/api/storage/media/route.ts",
     "app/api/storage/upload/route.ts",
+    "app/api/cleaning/overview/route.ts",
     "app/api/tickets/[id]/route.ts",
     "app/api/work-orders/[id]/route.ts",
     "app/api/service-requests/[id]/route.ts",

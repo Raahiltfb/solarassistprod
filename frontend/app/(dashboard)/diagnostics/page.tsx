@@ -16,29 +16,32 @@ export default async function TechnicalIntelligencePage({
     data: { user },
   } = await sb.auth.getUser();
 
-  // 1. Fetch user profile (strictly scoped to current user) and sites in parallel
-  const [profileRes, sitesRes] = await Promise.all([
-    user
-      ? sb.from("profiles").select("org_id, role").eq("id", user.id).maybeSingle()
-      : Promise.resolve({ data: null }),
-    sb.from("sites").select("*").order("name"),
-  ]);
+  // 1. Fetch authoritative user profile first, then load strictly tenant-scoped sites via fast service client
+  const profileRes = user
+    ? await sb.from("profiles").select("org_id, role").eq("id", user.id).maybeSingle()
+    : { data: null };
 
   const profile = profileRes.data;
   const isDemoUser = profile?.org_id === DEMO_ORG_ID;
+  const isSuperAdmin = profile?.role === "super_admin";
+  const svc = createServiceClient();
+
   if (isDemoUser) {
-    await ensureFreshDemoTelemetry(createServiceClient()).catch(() => {});
+    await ensureFreshDemoTelemetry(svc).catch(() => {});
   }
-  let siteList = sitesRes.data ?? [];
+
+  let sitesQ = svc.from("sites").select("*").order("name");
   if (isDemoUser) {
-    siteList = siteList.filter((s) => s.org_id === DEMO_ORG_ID);
-  } else if (profile?.org_id && profile.role !== "super_admin") {
-    siteList = siteList.filter((s) => s.org_id === profile.org_id);
+    sitesQ = sitesQ.eq("org_id", DEMO_ORG_ID);
+  } else if (isSuperAdmin) {
+    sitesQ = sitesQ.neq("org_id", DEMO_ORG_ID);
+  } else if (profile?.org_id) {
+    sitesQ = sitesQ.eq("org_id", profile.org_id);
   } else {
-    siteList = siteList.filter((s) => s.org_id !== DEMO_ORG_ID);
+    sitesQ = sitesQ.eq("org_id", "00000000-0000-0000-0000-000000000000");
   }
-  // Exclude cleaning-only sites from technical telemetry and string diagnostics
-  siteList = siteList.filter((s) => s.service_tier !== "cleaning_only");
+  const sitesRes = await sitesQ;
+  let siteList = (sitesRes.data ?? []).filter((s) => s.service_tier !== "cleaning_only");
 
   const selectedSite = siteList.find((s) => s.id === site_id) || siteList[0] || null;
 
@@ -54,11 +57,11 @@ export default async function TechnicalIntelligencePage({
   const siteIds = siteList.map((s) => s.id);
   const CHUNK_SIZE = 50;
 
-  // Safe chunked query helper for large site lists
+  // Safe chunked query helper for large site lists (strictly scoped to authorized IDs)
   async function fetchChunkedIn<T>(table: string, column: string, ids: string[], select = "*", applyFilter?: (q: any) => any): Promise<T[]> {
     if (ids.length === 0) return [];
     if (ids.length <= CHUNK_SIZE) {
-      let q = sb.from(table).select(select).in(column, ids);
+      let q = svc.from(table).select(select).in(column, ids);
       if (applyFilter) q = applyFilter(q);
       const { data } = await q;
       return (data ?? []) as T[];
@@ -69,7 +72,7 @@ export default async function TechnicalIntelligencePage({
     }
     const chunkResults = await Promise.all(
       chunks.map(async (c) => {
-        let q = sb.from(table).select(select).in(column, c);
+        let q = svc.from(table).select(select).in(column, c);
         if (applyFilter) q = applyFilter(q);
         const { data } = await q;
         return (data ?? []) as T[];
@@ -95,7 +98,7 @@ export default async function TechnicalIntelligencePage({
       "id, inverter_id, string_index, capacity_kw, status, historical_baseline_current_a, historical_baseline_voltage_v, historical_p90_current_a"
     ),
     allInverterIds.length > 0
-      ? sb.rpc("get_latest_telemetry", { inverter_ids: allInverterIds })
+      ? svc.rpc("get_latest_telemetry", { inverter_ids: allInverterIds })
       : Promise.resolve({ data: [] }),
   ]);
   const allTelemetry = latestTelemetryRes.data ?? [];
@@ -119,7 +122,7 @@ export default async function TechnicalIntelligencePage({
       const wave = chunks.slice(i, i + 4);
       const waveResults = await Promise.all(
         wave.map(async (ids) => {
-          const { data } = await sb.rpc("get_recent_string_telemetry", {
+          const { data } = await svc.rpc("get_recent_string_telemetry", {
             p_string_ids: ids,
             p_per_string: perString,
             p_since: sinceIso,
