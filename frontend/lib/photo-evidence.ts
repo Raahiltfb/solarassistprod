@@ -247,7 +247,38 @@ const ALLOWED_IMAGE_MIME_TO_EXT: Record<string, string> = {
   "image/heif": "heif",
 };
 
-const MAX_IMAGE_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB
+const ALLOWED_IMAGE_EXT_TO_MIME: Record<string, string> = {
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  png: "image/png",
+  webp: "image/webp",
+  heic: "image/heic",
+  heif: "image/heif",
+};
+
+const MAX_IMAGE_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB ceiling after compression
+const MAX_RAW_INPUT_BYTES = 50 * 1024 * 1024; // 50 MB raw camera input ceiling before compression
+const COMPRESS_MAX_EDGE_PX = 1920;
+const COMPRESS_JPEG_QUALITY = 0.82;
+
+function resolveAllowedImageMeta(file: File): { ext: string; contentType: string } | null {
+  const mime = (file.type || "").toLowerCase().trim();
+  if (mime) {
+    const ext = ALLOWED_IMAGE_MIME_TO_EXT[mime];
+    return ext ? { ext, contentType: mime === "image/jpg" ? "image/jpeg" : mime } : null;
+  }
+  // Some mobile browsers omit file.type on gallery/camera selections; infer strictly from safe extensions
+  const name = (file.name || "").toLowerCase().trim();
+  const dotIdx = name.lastIndexOf(".");
+  if (dotIdx > 0 && dotIdx < name.length - 1) {
+    const rawExt = name.slice(dotIdx + 1);
+    const inferredMime = ALLOWED_IMAGE_EXT_TO_MIME[rawExt];
+    if (inferredMime) {
+      return { ext: rawExt === "jpeg" ? "jpg" : rawExt, contentType: inferredMime };
+    }
+  }
+  return null;
+}
 
 /**
  * Validates an uploaded image file client-side before sending to Supabase Storage.
@@ -263,15 +294,188 @@ export function validateImageUploadFile(
   if (file.size <= 0 || file.size > MAX_IMAGE_UPLOAD_BYTES) {
     return { ok: false, error: "Image must be under 10 MB." };
   }
-  const mime = (file.type || "").toLowerCase().trim();
-  const ext = ALLOWED_IMAGE_MIME_TO_EXT[mime];
-  if (!ext) {
+  const meta = resolveAllowedImageMeta(file);
+  if (!meta) {
     return {
       ok: false,
       error: "Only JPEG, PNG, WebP, or HEIC photographs are permitted.",
     };
   }
-  return { ok: true, ext, contentType: mime };
+  return { ok: true, ext: meta.ext, contentType: meta.contentType };
+}
+
+/**
+ * Client-side automatic photo compression & resizing before upload.
+ * Converts high-resolution smartphone camera photos (e.g. 12–25 MB 48MP shots)
+ * into crisp <=1920px JPEG files (~200–450 KB) so uploads are fast on mobile
+ * networks, never hit the 10 MB storage cap, and keep PDF reports lightweight.
+ */
+export async function compressImageForUpload(
+  file: File
+): Promise<{ ok: true; file: File; ext: string; contentType: string } | { ok: false; error: string }> {
+  if (!file || typeof file.size !== "number" || file.size <= 0) {
+    return { ok: false, error: "Invalid photo file." };
+  }
+  if (file.size > MAX_RAW_INPUT_BYTES) {
+    return { ok: false, error: "Image file is too large (max 50 MB raw input)." };
+  }
+
+  const meta = resolveAllowedImageMeta(file);
+  if (!meta) {
+    return {
+      ok: false,
+      error: "Only JPEG, PNG, WebP, or HEIC photographs are permitted.",
+    };
+  }
+
+  // Skip canvas compression on SSR or already-small non-HEIC JPEG/WebP (< 900 KB)
+  if (
+    typeof window === "undefined" ||
+    typeof document === "undefined" ||
+    (file.size <= 900 * 1024 && (meta.contentType === "image/jpeg" || meta.contentType === "image/webp"))
+  ) {
+    const check = validateImageUploadFile(file);
+    return check.ok ? { ok: true, file, ext: check.ext, contentType: check.contentType } : check;
+  }
+
+  try {
+    const bitmapOrImg = await new Promise<{ width: number; height: number; draw: (ctx: CanvasRenderingContext2D, w: number, h: number) => void; cleanup: () => void }>((resolve, reject) => {
+      if (typeof createImageBitmap === "function") {
+        createImageBitmap(file)
+          .then((bmp) => {
+            resolve({
+              width: bmp.width,
+              height: bmp.height,
+              draw: (ctx, w, h) => ctx.drawImage(bmp, 0, 0, w, h),
+              cleanup: () => bmp.close?.(),
+            });
+          })
+          .catch(() => {
+            // Fallback to HTMLImageElement if createImageBitmap fails on this codec
+            const url = URL.createObjectURL(file);
+            const img = new Image();
+            img.onload = () => {
+              resolve({
+                width: img.naturalWidth || img.width,
+                height: img.naturalHeight || img.height,
+                draw: (ctx, w, h) => ctx.drawImage(img, 0, 0, w, h),
+                cleanup: () => URL.revokeObjectURL(url),
+              });
+            };
+            img.onerror = () => {
+              URL.revokeObjectURL(url);
+              reject(new Error("decode_failed"));
+            };
+            img.src = url;
+          });
+        return;
+      }
+
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        resolve({
+          width: img.naturalWidth || img.width,
+          height: img.naturalHeight || img.height,
+          draw: (ctx, w, h) => ctx.drawImage(img, 0, 0, w, h),
+          cleanup: () => URL.revokeObjectURL(url),
+        });
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(url);
+        reject(new Error("decode_failed"));
+      };
+      img.src = url;
+    });
+
+    try {
+      const { width, height } = bitmapOrImg;
+      const longest = Math.max(width, height);
+      const scale = longest > COMPRESS_MAX_EDGE_PX ? COMPRESS_MAX_EDGE_PX / longest : 1;
+      const targetW = Math.max(1, Math.round(width * scale));
+      const targetH = Math.max(1, Math.round(height * scale));
+
+      const canvas = document.createElement("canvas");
+      canvas.width = targetW;
+      canvas.height = targetH;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) throw new Error("canvas_unavailable");
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, targetW, targetH);
+      bitmapOrImg.draw(ctx, targetW, targetH);
+
+      const blob = await new Promise<Blob | null>((res) =>
+        canvas.toBlob((b) => res(b), "image/jpeg", COMPRESS_JPEG_QUALITY)
+      );
+      if (!blob || blob.size <= 0) throw new Error("encode_failed");
+
+      // Only use the compressed JPEG if it is smaller than the original or the original exceeded the limit
+      if (blob.size < file.size || file.size > MAX_IMAGE_UPLOAD_BYTES || meta.ext === "heic" || meta.ext === "heif") {
+        const compressedFile = new File([blob], "photo.jpg", { type: "image/jpeg" });
+        const check = validateImageUploadFile(compressedFile);
+        return check.ok
+          ? { ok: true, file: compressedFile, ext: check.ext, contentType: check.contentType }
+          : check;
+      }
+    } finally {
+      bitmapOrImg.cleanup();
+    }
+  } catch {
+    // Codec not browser-decodable (e.g. HEIC on desktop Chrome): fall back to raw file if <= 10 MB
+  }
+
+  const fallbackCheck = validateImageUploadFile(file);
+  return fallbackCheck.ok
+    ? { ok: true, file, ext: fallbackCheck.ext, contentType: fallbackCheck.contentType }
+    : fallbackCheck;
+}
+
+/**
+ * Uploads an image via the authenticated server-side `/api/storage/upload` endpoint,
+ * enforcing magic-byte validation, tenant org isolation, and private bucket paths.
+ */
+export async function uploadEvidencePhotoViaApi(
+  file: File,
+  opts: {
+    category: "cleaning" | "tickets" | "work-orders";
+    kind?: string;
+    siteId?: string | null;
+    orgId?: string | null;
+  }
+): Promise<{ ok: true; url: string; path: string } | { ok: false; error: string; isNetworkError: boolean }> {
+  const prepared = await compressImageForUpload(file);
+  if (!prepared.ok) {
+    return { ok: false, error: prepared.error, isNetworkError: false };
+  }
+
+  const fd = new FormData();
+  fd.append("file", prepared.file);
+  fd.append("category", opts.category);
+  if (opts.kind) fd.append("kind", opts.kind);
+  if (opts.siteId) fd.append("site_id", opts.siteId);
+  if (opts.orgId) fd.append("org_id", opts.orgId);
+
+  try {
+    const res = await fetch("/api/storage/upload", {
+      method: "POST",
+      body: fd,
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || !json?.url) {
+      return {
+        ok: false,
+        error: json?.error || `Upload failed (HTTP ${res.status})`,
+        isNetworkError: false,
+      };
+    }
+    return { ok: true, url: String(json.url), path: String(json.path) };
+  } catch {
+    return {
+      ok: false,
+      error: "Network error while uploading photo.",
+      isNetworkError: true,
+    };
+  }
 }
 
 const DEMO_ORG_UUID = "d0000000-0000-4000-a000-000000000001";

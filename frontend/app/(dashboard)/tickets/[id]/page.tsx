@@ -188,39 +188,25 @@ export default function TicketDetailsPage({
   }
 
   async function uploadPhoto(file: File, kind: "before" | "after") {
-    const {
-      validateImageUploadFile,
-      resolveUploadOrgPrefix,
-      buildAuthorizedMediaUrl,
-    } = await import("@/lib/photo-evidence");
-    const check = validateImageUploadFile(file);
-    if (!check.ok) {
-      toast.error(check.error);
-      return;
-    }
+    const { uploadEvidencePhotoViaApi } = await import("@/lib/photo-evidence");
     setUploadingKind(kind);
     try {
-      const orgPrefix = await resolveUploadOrgPrefix(supabase, ticket?.org_id);
-      if (!orgPrefix) {
-        toast.error("Unable to verify organization context for upload.");
+      const result = await uploadEvidencePhotoViaApi(file, {
+        category: "tickets",
+        kind,
+        siteId: ticket?.site_id || null,
+        orgId: ticket?.org_id || null,
+      });
+
+      if (!result.ok) {
+        toast.error(result.error);
         return;
       }
-      const path = `${orgPrefix}/tickets/${crypto.randomUUID()}-${kind}.${check.ext}`;
-      const { error } = await supabase.storage
-        .from("solar-uploads")
-        .upload(path, file, { upsert: false, contentType: check.contentType });
-
-      if (error) {
-        toast.error(error.message);
-        return;
-      }
-
-      const mediaUrl = buildAuthorizedMediaUrl(path);
 
       if (kind === "before") {
-        setBeforePhoto(mediaUrl);
+        setBeforePhoto(result.url);
       } else {
-        setAfterPhoto(mediaUrl);
+        setAfterPhoto(result.url);
       }
 
       toast.success(`${kind === "before" ? "Before Work" : "After Work"} photo uploaded`);

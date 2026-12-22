@@ -490,6 +490,8 @@ export function TechnicalVisitLogDialog({
               photos={beforePhotos}
               onChange={setBeforePhotos}
               kind="before"
+              category="work-orders"
+              siteId={siteId || null}
               sb={sb}
               optionalHint="Optional · multiple photos allowed"
               allowOfflineFallback={false}
@@ -499,6 +501,8 @@ export function TechnicalVisitLogDialog({
               photos={afterPhotos}
               onChange={setAfterPhotos}
               kind="after"
+              category="work-orders"
+              siteId={siteId || null}
               sb={sb}
               optionalHint="Optional · multiple photos allowed"
               allowOfflineFallback={false}

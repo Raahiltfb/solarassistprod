@@ -451,9 +451,10 @@ test("Python backend server.py uses fail-closed hmac.compare_digest and non-wild
   assert.equal(src.includes("_verify_cron_bearer"), true);
 });
 
-test("All 24 hardened Next.js API routes (including /api/storage/media) enforce requireAuth()", () => {
+test("All 25 hardened Next.js API routes (including /api/storage/media & /api/storage/upload) enforce requireAuth()", () => {
   const protectedRoutes = [
     "app/api/storage/media/route.ts",
+    "app/api/storage/upload/route.ts",
     "app/api/tickets/[id]/route.ts",
     "app/api/work-orders/[id]/route.ts",
     "app/api/service-requests/[id]/route.ts",
@@ -484,7 +485,7 @@ test("All 24 hardened Next.js API routes (including /api/storage/media) enforce 
   }
 });
 
-test("All 4 frontend storage uploaders use org-prefixed paths and buildAuthorizedMediaUrl()", () => {
+test("All 4 frontend storage uploaders use compressed server-verified uploadEvidencePhotoViaApi()", () => {
   const uploaders = [
     "app/(dashboard)/tickets/[id]/page.tsx",
     "app/(dashboard)/service-requests/[id]/page.tsx",
@@ -493,10 +494,14 @@ test("All 4 frontend storage uploaders use org-prefixed paths and buildAuthorize
   ];
   for (const rel of uploaders) {
     const src = fs.readFileSync(path.join(FRONTEND_ROOT, rel), "utf8");
-    assert.equal(src.includes("resolveUploadOrgPrefix"), true, `Uploader missing org prefix helper: ${rel}`);
-    assert.equal(src.includes("buildAuthorizedMediaUrl"), true, `Uploader missing signed media URL builder: ${rel}`);
+    assert.equal(src.includes("uploadEvidencePhotoViaApi"), true, `Uploader missing server upload API helper: ${rel}`);
     assert.equal(src.includes("upsert: true"), false, `Uploader still uses upsert: true: ${rel}`);
   }
+  const uploadApi = fs.readFileSync(path.join(FRONTEND_ROOT, "app/api/storage/upload/route.ts"), "utf8");
+  assert.equal(uploadApi.includes("detectRasterImageFromBytes"), true);
+  assert.equal(uploadApi.includes("canAccessOrg("), true);
+  assert.equal(uploadApi.includes("buildAuthorizedMediaUrl("), true);
+  assert.equal(uploadApi.includes("upsert: false"), true);
 });
 
 test("Authorized media route enforces private short-lived signed URLs & ownership checks", () => {

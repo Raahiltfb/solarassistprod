@@ -190,7 +190,7 @@ export function CleaningLogDialog({
       sb.from("technician_team_members").select("team_id, technician_id, profiles(id, full_name, username)"),
       sb
         .from("cleaning_visits")
-        .select("site_id, cleaning_location_id, assigned_team_id, team_id, scheduled_date")
+        .select("site_id, cleaning_location_id, assigned_team_id, scheduled_date")
         .in("status", ["published", "planned", "approved"]),
     ]);
 
@@ -386,6 +386,17 @@ export function CleaningLogDialog({
     ? activeTeam.members.filter((m) => m.id !== currentUser?.id).map((m) => m.name)
     : [];
 
+  const selectedPrimarySite = useMemo(() => {
+    if (!form.site_id) return null;
+    if (form.site_id.startsWith("group:")) {
+      return selectedGroupOption?.memberSites?.[0] ?? null;
+    }
+    return sites.find((s) => s.id === form.site_id) ?? null;
+  }, [form.site_id, selectedGroupOption, sites]);
+
+  const selectedUploadSiteId = selectedPrimarySite?.id ?? null;
+  const selectedUploadOrgId = selectedPrimarySite?.org_id ?? selectedGroupOption?.location?.org_id ?? null;
+
   const isNotDone = form.attemptStatus === "attempted_not_completed";
 
   const isFormValid = isNotDone
@@ -500,6 +511,46 @@ export function CleaningLogDialog({
     }
 
     try {
+      // If any photos were saved locally as data:image/... while briefly offline,
+      // upload them via /api/storage/upload first so we never hit Vercel's 4.5 MB JSON body limit.
+      const uploadAnyPendingDataUrls = async (
+        list: string[],
+        kind: "safety" | "before" | "after" | "damage"
+      ): Promise<string[]> => {
+        const resolved: string[] = [];
+        const { uploadEvidencePhotoViaApi } = await import("@/lib/photo-evidence");
+        for (const item of list) {
+          if (!item.startsWith("data:image/")) {
+            resolved.push(item);
+            continue;
+          }
+          const resp = await fetch(item);
+          const blob = await resp.blob();
+          const tmpFile = new File([blob], `${kind}.jpg`, { type: blob.type || "image/jpeg" });
+          const up = await uploadEvidencePhotoViaApi(tmpFile, {
+            category: "cleaning",
+            kind,
+            siteId: targetSiteIds[0] || null,
+            orgId: targetSites[0]?.org_id || null,
+          });
+          if (!up.ok) {
+            throw new Error(`Could not upload ${kind} photo: ${up.error}`);
+          }
+          resolved.push(up.url);
+        }
+        return resolved;
+      };
+
+      const uploadedSafety = isNotDone ? [] : await uploadAnyPendingDataUrls(form.safety, "safety");
+      const uploadedBefore = isNotDone
+        ? await uploadAnyPendingDataUrls(form.attemptEvidence, "before")
+        : await uploadAnyPendingDataUrls(form.before, "before");
+      const uploadedAfter = isNotDone ? [] : await uploadAnyPendingDataUrls(form.after, "after");
+      const uploadedDamage =
+        !isNotDone && form.damageObserved
+          ? await uploadAnyPendingDataUrls(form.damagePhoto, "damage")
+          : [];
+
       const res = await fetch("/api/cleaning/log", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -513,14 +564,12 @@ export function CleaningLogDialog({
           dayNumber: effectiveDayNum,
           totalDays: isMultiDay ? groupTotalDays : null,
           isCycleComplete: effectiveCycleComplete,
-          safetyPhotoUrl: isNotDone ? null : serializePhotoUrls(form.safety),
-          beforePhotoUrl: isNotDone
-            ? serializePhotoUrls(form.attemptEvidence)
-            : serializePhotoUrls(form.before),
-          afterPhotoUrl: isNotDone ? null : serializePhotoUrls(form.after),
+          safetyPhotoUrl: isNotDone ? null : serializePhotoUrls(uploadedSafety),
+          beforePhotoUrl: serializePhotoUrls(uploadedBefore),
+          afterPhotoUrl: isNotDone ? null : serializePhotoUrls(uploadedAfter),
           damageObserved: isNotDone ? false : form.damageObserved,
           damageType: !isNotDone && form.damageObserved ? form.damageType : null,
-          damagePhotoUrl: !isNotDone && form.damageObserved ? serializePhotoUrls(form.damagePhoto) : null,
+          damagePhotoUrl: !isNotDone && form.damageObserved ? serializePhotoUrls(uploadedDamage) : null,
           latitude: gpsLocation?.latitude || null,
           longitude: gpsLocation?.longitude || null,
           gpsAccuracy: gpsLocation?.accuracy || null,
@@ -531,7 +580,12 @@ export function CleaningLogDialog({
 
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        toast.error(data.error || "Failed to log cleaning execution");
+        const msg =
+          data.error ||
+          (res.status === 413
+            ? "Upload payload too large — please re-select photos so they compress automatically."
+            : `Failed to log cleaning execution (HTTP ${res.status})`);
+        toast.error(msg);
         return;
       }
 
@@ -1051,6 +1105,9 @@ export function CleaningLogDialog({
                     label="Evidence Photos (Site / Reason Proof)"
                     required
                     kind="before"
+                    category="cleaning"
+                    siteId={selectedUploadSiteId}
+                    orgId={selectedUploadOrgId}
                     photos={form.attemptEvidence}
                     onChange={(next) => setForm((f) => ({ ...f, attemptEvidence: next }))}
                     sb={sb}
@@ -1063,6 +1120,9 @@ export function CleaningLogDialog({
                     label="Safety Gear Photos"
                     required
                     kind="safety"
+                    category="cleaning"
+                    siteId={selectedUploadSiteId}
+                    orgId={selectedUploadOrgId}
                     photos={form.safety}
                     onChange={(next) => setForm((f) => ({ ...f, safety: next }))}
                     sb={sb}
@@ -1073,6 +1133,9 @@ export function CleaningLogDialog({
                     label="Before Cleaning Photos"
                     required
                     kind="before"
+                    category="cleaning"
+                    siteId={selectedUploadSiteId}
+                    orgId={selectedUploadOrgId}
                     photos={form.before}
                     onChange={(next) => setForm((f) => ({ ...f, before: next }))}
                     sb={sb}
@@ -1083,6 +1146,9 @@ export function CleaningLogDialog({
                     label="After Cleaning Photos"
                     required
                     kind="after"
+                    category="cleaning"
+                    siteId={selectedUploadSiteId}
+                    orgId={selectedUploadOrgId}
                     photos={form.after}
                     onChange={(next) => setForm((f) => ({ ...f, after: next }))}
                     sb={sb}
@@ -1136,6 +1202,9 @@ export function CleaningLogDialog({
                   <CleaningPhotoUploader
                     label="Damage Photos"
                     kind="damage"
+                    category="cleaning"
+                    siteId={selectedUploadSiteId}
+                    orgId={selectedUploadOrgId}
                     photos={form.damagePhoto}
                     onChange={(next) => setForm((f) => ({ ...f, damagePhoto: next }))}
                     sb={sb}

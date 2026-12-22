@@ -13,6 +13,9 @@ interface CleaningPhotoUploaderProps {
   onChange: (next: string[]) => void;
   kind: "safety" | "before" | "after" | "damage";
   sb: SupabaseClient;
+  category?: "cleaning" | "tickets" | "work-orders";
+  siteId?: string | null;
+  orgId?: string | null;
   requiredHint?: string;
   optionalHint?: string;
   allowOfflineFallback?: boolean;
@@ -34,6 +37,9 @@ export function CleaningPhotoUploader({
   onChange,
   kind,
   sb,
+  category = "cleaning",
+  siteId = null,
+  orgId = null,
   requiredHint,
   optionalHint,
   allowOfflineFallback = true,
@@ -67,19 +73,20 @@ export function CleaningPhotoUploader({
 
       for (const file of files) {
         const {
-          validateImageUploadFile,
-          resolveUploadOrgPrefix,
-          buildAuthorizedMediaUrl,
+          compressImageForUpload,
+          uploadEvidencePhotoViaApi,
         } = await import("@/lib/photo-evidence");
-        const check = validateImageUploadFile(file);
-        if (!check.ok) {
-          toast.error(`${file.name}: ${check.error}`);
+
+        // Always compress & resize high-resolution camera photos first (~200–450 KB JPEG)
+        const prepared = await compressImageForUpload(file);
+        if (!prepared.ok) {
+          toast.error(`${file.name}: ${prepared.error}`);
           continue;
         }
 
         if (!navigator.onLine) {
           if (allowOfflineFallback) {
-            const dataUrl = await readFileAsDataUrl(file);
+            const dataUrl = await readFileAsDataUrl(prepared.file);
             uploadedUrls.push(dataUrl);
             localFallbackCount++;
           } else {
@@ -88,37 +95,22 @@ export function CleaningPhotoUploader({
           continue;
         }
 
-        try {
-          const orgPrefix = await resolveUploadOrgPrefix(sb);
-          if (!orgPrefix) {
-            toast.error("Unable to verify organization context for upload.");
-            continue;
-          }
-          const path = `${orgPrefix}/cleaning/${crypto.randomUUID()}-${kind}.${check.ext}`;
-          const { error } = await sb.storage
-            .from("solar-uploads")
-            .upload(path, file, { upsert: false, contentType: check.contentType });
+        const result = await uploadEvidencePhotoViaApi(prepared.file, {
+          category,
+          kind,
+          siteId,
+          orgId,
+        });
 
-          if (error) {
-            if (allowOfflineFallback) {
-              const dataUrl = await readFileAsDataUrl(file);
-              uploadedUrls.push(dataUrl);
-              localFallbackCount++;
-            } else {
-              toast.error(`Failed to upload ${file.name}: ${error.message}`);
-            }
-            continue;
-          }
-
-          uploadedUrls.push(buildAuthorizedMediaUrl(path));
-        } catch {
-          if (allowOfflineFallback) {
-            const dataUrl = await readFileAsDataUrl(file);
-            uploadedUrls.push(dataUrl);
-            localFallbackCount++;
-          } else {
-            toast.error(`Failed to upload ${file.name}`);
-          }
+        if (result.ok) {
+          uploadedUrls.push(result.url);
+        } else if (result.isNetworkError && allowOfflineFallback) {
+          // Only fall back to compressed offline storage when truly disconnected/network-unreachable
+          const dataUrl = await readFileAsDataUrl(prepared.file);
+          uploadedUrls.push(dataUrl);
+          localFallbackCount++;
+        } else {
+          toast.error(`${file.name}: ${result.error}`);
         }
       }
 

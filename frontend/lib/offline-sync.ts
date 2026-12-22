@@ -205,16 +205,15 @@ export async function processOfflineQueue(sb: SupabaseClient): Promise<{
               resolved.push(item);
             } else if (/^data:image\/(jpeg|jpg|png|webp|gif|heic|heif);base64,/i.test(item)) {
               const blob = dataURLtoBlob(item);
-              if (blob.size > 10 * 1024 * 1024) continue;
-              const { resolveUploadOrgPrefix, buildAuthorizedMediaUrl } = await import("@/lib/photo-evidence");
-              const orgPrefix = await resolveUploadOrgPrefix(sb);
-              if (!orgPrefix) throw new Error("Missing organization context for photo upload");
-              const path = `${orgPrefix}/cleaning/offline-${crypto.randomUUID()}-${kind}.jpg`;
-              const { error: upErr } = await sb.storage
-                .from("solar-uploads")
-                .upload(path, blob, { upsert: false, contentType: "image/jpeg" });
-              if (upErr) throw upErr;
-              resolved.push(buildAuthorizedMediaUrl(path));
+              const { uploadEvidencePhotoViaApi } = await import("@/lib/photo-evidence");
+              const tmpFile = new File([blob], `offline-${kind}.jpg`, { type: blob.type || "image/jpeg" });
+              const up = await uploadEvidencePhotoViaApi(tmpFile, {
+                category: "cleaning",
+                kind,
+                siteId: p.site_id || (Array.isArray(p.target_site_ids) ? p.target_site_ids[0] : null),
+              });
+              if (!up.ok) throw new Error(up.error);
+              resolved.push(up.url);
             }
           }
           return serializePhotoUrls(resolved);
