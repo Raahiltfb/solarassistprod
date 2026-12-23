@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
+import { readClientCache, writeClientCache } from "@/lib/client-cache";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -60,8 +61,8 @@ export default function CleaningTeamsPage() {
   const [selectedTechIds, setSelectedTechIds] = useState<string[]>([]);
   const [savingMembers, setSavingMembers] = useState(false);
 
-  async function loadData() {
-    setLoading(true);
+  async function loadData(opts?: { silent?: boolean }) {
+    if (!opts?.silent) setLoading(true);
     const [{ data: t }, { data: p }, { data: cv }, { data: wo }] = await Promise.all([
       sb.from("technician_teams").select("*, technician_team_members(*, profiles(*))").order("name"),
       sb.from("profiles").select("*").eq("role", "technician").order("full_name"),
@@ -69,15 +70,35 @@ export default function CleaningTeamsPage() {
       sb.from("work_orders").select("*").eq("type", "cleaning"),
     ]);
 
-    setTeams((t as ExtendedTeam[]) ?? []);
-    setTechnicians((p as Profile[]) ?? []);
-    setCleaningVisits((cv as CleaningVisit[]) ?? []);
-    setCleaningWorkOrders((wo as WorkOrder[]) ?? []);
+    const nextTeams = (t as ExtendedTeam[]) ?? [];
+    const nextTechs = (p as Profile[]) ?? [];
+    const nextVisits = (cv as CleaningVisit[]) ?? [];
+    const nextWos = (wo as WorkOrder[]) ?? [];
+    setTeams(nextTeams);
+    setTechnicians(nextTechs);
+    setCleaningVisits(nextVisits);
+    setCleaningWorkOrders(nextWos);
+    writeClientCache("cleaning:teams:v1", {
+      teams: nextTeams,
+      technicians: nextTechs,
+      cleaningVisits: nextVisits,
+      cleaningWorkOrders: nextWos,
+    });
     setLoading(false);
   }
 
   useEffect(() => {
-    loadData();
+    const cached = readClientCache<any>("cleaning:teams:v1");
+    if (cached) {
+      setTeams(cached.teams ?? []);
+      setTechnicians(cached.technicians ?? []);
+      setCleaningVisits(cached.cleaningVisits ?? []);
+      setCleaningWorkOrders(cached.cleaningWorkOrders ?? []);
+      setLoading(false);
+      loadData({ silent: true });
+    } else {
+      loadData();
+    }
   }, []);
 
   // Handle Add Technician

@@ -5,7 +5,6 @@ import { usePathname, useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import {
   clearClientCache,
-  prefetchClientCache,
   setActiveCacheUser,
 } from "@/lib/client-cache";
 import { cn } from "@/lib/utils";
@@ -226,31 +225,7 @@ export function Shell({ profile, children }: { profile: Profile; children: React
 
   useEffect(() => {
     setActiveCacheUser(profile.id);
-    // Warm high-traffic operational endpoints silently in the background so switching tabs is instant.
-    const timer = window.setTimeout(() => {
-      const now = new Date();
-      const cyclePeriod = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
-      if (
-        profile.role === "super_admin" ||
-        profile.role === "epc_admin" ||
-        profile.role === "senior_technician"
-      ) {
-        prefetchClientCache(
-          `cleaning:overview:${cyclePeriod}`,
-          `/api/cleaning/overview?cycle_period=${encodeURIComponent(cyclePeriod)}`,
-          45_000
-        );
-      }
-      if (profile.role === "super_admin") {
-        prefetchClientCache(
-          "directors-view:last_30_days:previous_period",
-          "/api/directors-view?preset=last_30_days&compare=previous_period",
-          60_000
-        );
-      }
-    }, 150);
-    return () => window.clearTimeout(timer);
-  }, [profile.id, profile.role]);
+  }, [profile.id]);
 
   async function signOut() {
     clearClientCache();

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -31,7 +31,11 @@ import { TeamPerformanceSection } from "./team-performance-section";
 
 type ActiveTab = "all" | "operations" | "fleet_health" | "team_performance";
 
-export function DirectorsDashboard() {
+export function DirectorsDashboard({
+  initialData = null,
+}: {
+  initialData?: DirectorsViewPayload | null;
+}) {
   const [preset, setPreset] = useState<DatePreset>("last_30_days");
   const [compare, setCompare] = useState<ComparisonMode>("previous_period");
   const [customStart, setCustomStart] = useState<string>(() => {
@@ -45,10 +49,11 @@ export function DirectorsDashboard() {
   const [activeTab, setActiveTab] = useState<ActiveTab>("all");
   const [showDataGaps, setShowDataGaps] = useState(false);
 
-  const [data, setData] = useState<DirectorsViewPayload | null>(null);
-  const [loading, setLoading] = useState<boolean>(true);
+  const [data, setData] = useState<DirectorsViewPayload | null>(initialData);
+  const [loading, setLoading] = useState<boolean>(!initialData);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+  const consumedInitialRef = useRef<boolean>(Boolean(initialData));
 
   const cacheKey =
     preset === "custom"
@@ -89,6 +94,18 @@ export function DirectorsDashboard() {
   }, [preset, compare, customStart, customEnd, cacheKey]);
 
   useEffect(() => {
+    // Skip redundant initial fetch when the Server Component already hydrated this exact default view.
+    if (
+      consumedInitialRef.current &&
+      initialData &&
+      preset === "last_30_days" &&
+      compare === "previous_period"
+    ) {
+      consumedInitialRef.current = false;
+      writeClientCache(cacheKey, initialData);
+      return;
+    }
+
     const cached = readClientCache<DirectorsViewPayload>(cacheKey);
     if (cached) {
       setData(cached);
@@ -97,7 +114,7 @@ export function DirectorsDashboard() {
     } else {
       fetchDashboard();
     }
-  }, [fetchDashboard, cacheKey]);
+  }, [fetchDashboard, cacheKey, initialData, preset, compare]);
 
   const refreshedLabel = (() => {
     if (!data?.meta.refreshedAt) return "—";

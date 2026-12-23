@@ -1,6 +1,6 @@
 import { redirect } from "next/navigation";
 import { Suspense } from "react";
-import { createClient } from "@/lib/supabase/server";
+import { getServerSessionContext } from "@/lib/security/server-auth";
 
 import { Shell } from "@/components/shell";
 import { NavigationProgressBar } from "@/components/navigation-progress-bar";
@@ -10,23 +10,9 @@ export default async function DashboardLayout({
 }: {
   children: React.ReactNode;
 }) {
-  const sb = await createClient();
+  const session = await getServerSessionContext();
 
-  const {
-    data: { user },
-  } = await sb.auth.getUser();
-
-  if (!user) {
-    redirect("/login");
-  }
-
-  const { data: profile } = await sb
-    .from("profiles")
-    .select("*")
-    .eq("id", user.id)
-    .single();
-
-  if (!profile) {
+  if (!session) {
     redirect("/login");
   }
 
@@ -35,7 +21,7 @@ export default async function DashboardLayout({
       <Suspense fallback={null}>
         <NavigationProgressBar />
       </Suspense>
-      <Shell profile={profile}>
+      <Shell profile={session.profile}>
         {children}
       </Shell>
     </>

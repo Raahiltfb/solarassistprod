@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
+import { readClientCache, writeClientCache } from "@/lib/client-cache";
 import Link from "next/link";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -86,8 +87,8 @@ export default function CleaningVisitsPage() {
   const [statusFilter, setStatusFilter] = useState("all");
   const [teamFilter, setTeamFilter] = useState("all");
 
-  async function loadData() {
-    setLoading(true);
+  async function loadData(opts?: { silent?: boolean }) {
+    if (!opts?.silent) setLoading(true);
     const { data: { user } } = await sb.auth.getUser();
     const [profRes, { data: vData }, { data: lData }, { data: tData }, { data: lvData }] = await Promise.all([
       user ? sb.from("profiles").select("role").eq("id", user.id).maybeSingle() : Promise.resolve({ data: null }),
@@ -106,17 +107,41 @@ export default function CleaningVisitsPage() {
     ]);
 
     const fetchedTeams = (tData as any[]) ?? [];
-    setUserRole(profRes.data?.role ?? null);
-    setVisits(vData ?? []);
-    setLogs(lData ?? []);
+    const nextRole = profRes.data?.role ?? null;
+    const nextVisits = vData ?? [];
+    const nextLogs = lData ?? [];
+    const nextLogVisits = (lvData as VisitTeamRef[]) ?? [];
+    setUserRole(nextRole);
+    setVisits(nextVisits);
+    setLogs(nextLogs);
     setAllTeams(fetchedTeams as TeamWithMembers[]);
     setTeams(fetchedTeams.filter((t) => t.is_active) as TechnicianTeam[]);
-    setLogVisits((lvData as VisitTeamRef[]) ?? []);
+    setLogVisits(nextLogVisits);
+    writeClientCache(`cleaning:visits:${cyclePeriod}`, {
+      userRole: nextRole,
+      visits: nextVisits,
+      logs: nextLogs,
+      allTeams: fetchedTeams,
+      logVisits: nextLogVisits,
+    });
     setLoading(false);
   }
 
   useEffect(() => {
-    loadData();
+    const cached = readClientCache<any>(`cleaning:visits:${cyclePeriod}`);
+    if (cached) {
+      const cachedTeams = cached.allTeams ?? [];
+      setUserRole(cached.userRole ?? null);
+      setVisits(cached.visits ?? []);
+      setLogs(cached.logs ?? []);
+      setAllTeams(cachedTeams as TeamWithMembers[]);
+      setTeams(cachedTeams.filter((t: any) => t.is_active) as TechnicianTeam[]);
+      setLogVisits(cached.logVisits ?? []);
+      setLoading(false);
+      loadData({ silent: true });
+    } else {
+      loadData();
+    }
   }, [cyclePeriod]);
 
   function openEditDialog(cv: any) {

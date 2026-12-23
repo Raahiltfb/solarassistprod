@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/client";
+import { readClientCache, writeClientCache } from "@/lib/client-cache";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -34,20 +35,34 @@ export default function CleaningPoliciesPage() {
   const [singleOpen, setSingleOpen] = useState(false);
   const [activeSite, setActiveSite] = useState<Site | null>(null);
 
-  async function loadData() {
-    setLoading(true);
+  async function loadData(opts?: { silent?: boolean }) {
+    if (!opts?.silent) setLoading(true);
     const [{ data: sData }, { data: rData }] = await Promise.all([
       sb.from("sites").select("*").order("name"),
       sb.from("site_cleaning_rules").select("*"),
     ]);
 
-    setSites((sData as Site[]) ?? []);
-    setRules((rData as SiteCleaningRule[]) ?? []);
+    const nextSites = (sData as Site[]) ?? [];
+    const nextRules = (rData as SiteCleaningRule[]) ?? [];
+    setSites(nextSites);
+    setRules(nextRules);
+    writeClientCache("cleaning:policies:v1", {
+      sites: nextSites,
+      rules: nextRules,
+    });
     setLoading(false);
   }
 
   useEffect(() => {
-    loadData();
+    const cached = readClientCache<any>("cleaning:policies:v1");
+    if (cached) {
+      setSites(cached.sites ?? []);
+      setRules(cached.rules ?? []);
+      setLoading(false);
+      loadData({ silent: true });
+    } else {
+      loadData();
+    }
   }, []);
 
   const ruleMap = new Map<string, SiteCleaningRule>();

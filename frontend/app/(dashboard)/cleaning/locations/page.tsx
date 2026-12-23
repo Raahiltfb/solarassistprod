@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useMemo } from "react";
 import { createClient } from "@/lib/supabase/client";
+import { readClientCache, writeClientCache } from "@/lib/client-cache";
 import Link from "next/link";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -164,8 +165,8 @@ export default function CleaningLocationsPage() {
     remarks: "",
   });
 
-  async function loadData() {
-    setLoading(true);
+  async function loadData(opts?: { silent?: boolean }) {
+    if (!opts?.silent) setLoading(true);
     try {
       const [locRes, sitesRes, teamsRes, visitsRes, clientsRes] = await Promise.all([
         sb.from("cleaning_locations").select("*, sites(*)").order("name"),
@@ -179,21 +180,44 @@ export default function CleaningLocationsPage() {
         sb.from("profiles").select("id, username, full_name").eq("role", "client").order("username"),
       ]);
 
-      setLocations(locRes.data ?? []);
-      setAllSites((sitesRes.data as Site[]) ?? []);
-      setTeams((teamsRes.data as TechnicianTeam[]) ?? []);
-      setCoordinatedVisits(visitsRes.data ?? []);
-      setClientProfiles(clientsRes.data ?? []);
+      const nextLocations = locRes.data ?? [];
+      const nextSites = (sitesRes.data as Site[]) ?? [];
+      const nextTeams = (teamsRes.data as TechnicianTeam[]) ?? [];
+      const nextVisits = visitsRes.data ?? [];
+      const nextClients = clientsRes.data ?? [];
+      setLocations(nextLocations);
+      setAllSites(nextSites);
+      setTeams(nextTeams);
+      setCoordinatedVisits(nextVisits);
+      setClientProfiles(nextClients);
+      writeClientCache("cleaning:locations:v1", {
+        locations: nextLocations,
+        allSites: nextSites,
+        teams: nextTeams,
+        coordinatedVisits: nextVisits,
+        clientProfiles: nextClients,
+      });
     } catch (e: any) {
       console.error("Failed to load cleaning locations:", e);
-      toast.error("Failed to load cleaning locations");
+      if (!opts?.silent) toast.error("Failed to load cleaning locations");
     } finally {
       setLoading(false);
     }
   }
 
   useEffect(() => {
-    loadData();
+    const cached = readClientCache<any>("cleaning:locations:v1");
+    if (cached) {
+      setLocations(cached.locations ?? []);
+      setAllSites(cached.allSites ?? []);
+      setTeams(cached.teams ?? []);
+      setCoordinatedVisits(cached.coordinatedVisits ?? []);
+      setClientProfiles(cached.clientProfiles ?? []);
+      setLoading(false);
+      loadData({ silent: true });
+    } else {
+      loadData();
+    }
   }, []);
 
   // Compute aggregated stats

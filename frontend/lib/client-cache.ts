@@ -12,7 +12,7 @@
 
 const PREFIX = "sa_cache:v1:";
 const ACTIVE_UID_KEY = "sa_cache:active_uid";
-const MAX_LOCALSTORAGE_ENTRY_CHARS = 512 * 1024;
+const MAX_LOCALSTORAGE_ENTRY_CHARS = 2 * 1024 * 1024;
 const DEFAULT_MAX_AGE_MS = 30 * 60 * 1000; // 30 minutes
 
 interface CacheEntry<T = unknown> {
