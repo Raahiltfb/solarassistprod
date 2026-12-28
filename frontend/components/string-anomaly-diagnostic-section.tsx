@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useMemo } from "react";
+import { useRouter } from "next/navigation";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -35,13 +36,18 @@ export function StringAnomalyDiagnosticSection({
   onNavigateToTab?: (tab: string, context?: MultiStringNavigationContext) => void;
 }) {
   const sb = createClient();
+  const router = useRouter();
+  const [calibratedStringIds, setCalibratedStringIds] = useState<Set<string>>(new Set());
+  const [calibratingId, setCalibratingId] = useState<string | null>(null);
 
   const anomalies: StringAnomaly[] = useMemo(() => {
-    if (initialAnomalies && initialAnomalies.length > 0) {
-      return initialAnomalies;
-    }
-    return analyzeStringAnomalies(telemetry, strings, inverters, sites);
-  }, [initialAnomalies, telemetry, strings, inverters, sites]);
+    const base =
+      initialAnomalies && initialAnomalies.length > 0
+        ? initialAnomalies
+        : analyzeStringAnomalies(telemetry, strings, inverters, sites);
+    if (calibratedStringIds.size === 0) return base;
+    return base.filter((a) => !calibratedStringIds.has(a.string_id));
+  }, [initialAnomalies, telemetry, strings, inverters, sites, calibratedStringIds]);
 
   const [typeFilter, setTypeFilter] = useState<string>("all");
   const [dispatchingId, setDispatchingId] = useState<string | null>(null);
@@ -73,6 +79,65 @@ export function StringAnomalyDiagnosticSection({
     global_low_production: "Global Low Production",
     inverter_offline: "Inverter Offline",
   };
+
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+  function canCalibrateString(anom: StringAnomaly): boolean {
+    return (
+      anom.type !== "inverter_offline" &&
+      anom.string_index > 0 &&
+      UUID_RE.test(anom.string_id)
+    );
+  }
+
+  async function handleMarkNormalDesign(anom: StringAnomaly) {
+    if (!canCalibrateString(anom)) return;
+    setCalibratingId(anom.id);
+    try {
+      const currRef = anom.historical_current_a > 0 ? anom.historical_current_a : anom.actual_current_a;
+      const peerCurrRef = anom.benchmark_current_a > 0 ? anom.benchmark_current_a : 0;
+      const expectedCurrentRatio =
+        peerCurrRef > 0 && currRef > 0 ? Math.round((currRef / peerCurrRef) * 1000) / 1000 : null;
+
+      const voltRef = anom.historical_voltage_v > 0 ? anom.historical_voltage_v : anom.actual_voltage_v;
+      const peerVoltRef = anom.benchmark_voltage_v > 0 ? anom.benchmark_voltage_v : 0;
+      const expectedVoltageRatio =
+        peerVoltRef > 0 && voltRef > 0 ? Math.round((voltRef / peerVoltRef) * 1000) / 1000 : null;
+
+      const res = await fetch("/api/diagnostics/string-override", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          string_id: anom.string_id,
+          expected_current_ratio: expectedCurrentRatio,
+          expected_voltage_ratio: expectedVoltageRatio,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || "Failed to calibrate string configuration");
+      }
+
+      setCalibratedStringIds((prev) => {
+        const next = new Set(prev);
+        next.add(anom.string_id);
+        return next;
+      });
+      if (selectedAnomalyForChart?.string_id === anom.string_id) {
+        setSelectedAnomalyForChart(null);
+      }
+      toast.success(
+        `String #${anom.string_index} marked as normal design (ratios locked: ${
+          expectedCurrentRatio ? `${expectedCurrentRatio}x I` : "auto I"
+        } / ${expectedVoltageRatio ? `${expectedVoltageRatio}x V` : "auto V"}).`
+      );
+      router.refresh();
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to save normal string configuration");
+    } finally {
+      setCalibratingId(null);
+    }
+  }
 
   async function handleDispatchTicket(anomaly: StringAnomaly) {
     setDispatchingId(anomaly.id);
@@ -451,7 +516,7 @@ export function StringAnomalyDiagnosticSection({
             <div className="text-2xl font-bold font-mono text-amber-600 dark:text-amber-400">
               {anomalies.filter((a) => a.type === "voltage_droop" || a.voltage_deviation_pct < -10).length}
             </div>
-            <div className="text-xs text-muted-foreground">DC voltage &gt; 12% below peer median</div>
+            <div className="text-xs text-muted-foreground">DC voltage &gt; 12% below 30d self-baseline</div>
           </CardContent>
         </Card>
 
@@ -574,6 +639,11 @@ export function StringAnomalyDiagnosticSection({
                           2P Parallel
                         </Badge>
                       )}
+                      {anom.is_single_1p_among_2p && (
+                        <Badge variant="outline" className="text-[9px] px-1.5 py-0 border-teal-400/50 text-teal-700 dark:text-teal-300 bg-teal-500/10">
+                          1P Single String (vs 2P Peers)
+                        </Badge>
+                      )}
                     </div>
                     <div className="text-xs font-semibold text-foreground mt-1">
                       {anom.type === "inverter_offline"
@@ -672,6 +742,23 @@ export function StringAnomalyDiagnosticSection({
                       <span>{dispatchingId === anom.id ? "Creating..." : "Create Ticket"}</span>
                     </Button>
                   )}
+                  {canCalibrateString(anom) && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={calibratingId === anom.id}
+                      onClick={() => handleMarkNormalDesign(anom)}
+                      className="h-8 text-[11px] gap-1 w-full border-emerald-500/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10"
+                      title="Lock this string's current & voltage ratios as a normal physical wiring configuration"
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                      <span>
+                        {calibratingId === anom.id
+                          ? "Calibrating..."
+                          : "Mark as Normal String Configuration"}
+                      </span>
+                    </Button>
+                  )}
                 </div>
               </div>
             ))}
@@ -729,6 +816,11 @@ export function StringAnomalyDiagnosticSection({
                     {anom.is_parallel_2p && (
                       <Badge variant="outline" className="text-[9px] mt-0.5 px-1.5 py-0 border-indigo-400/50 text-indigo-700 dark:text-indigo-300 bg-indigo-500/10 font-sans">
                         2P Parallel Input
+                      </Badge>
+                    )}
+                    {anom.is_single_1p_among_2p && (
+                      <Badge variant="outline" className="text-[9px] mt-0.5 px-1.5 py-0 border-teal-400/50 text-teal-700 dark:text-teal-300 bg-teal-500/10 font-sans">
+                        1P Single String (vs 2P Peers)
                       </Badge>
                     )}
                   </TableCell>
@@ -796,22 +888,41 @@ export function StringAnomalyDiagnosticSection({
                     </Button>
                   </TableCell>
                   <TableCell>
-                    {isNonDispatchAnomaly(anom.type) || anom.requires_technician === false ? (
-                      <Badge variant="outline" className="text-[10px] font-medium text-muted-foreground bg-muted/40">
-                        No Dispatch Needed
-                      </Badge>
-                    ) : (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={dispatchingId === anom.id}
-                        onClick={() => handleDispatchTicket(anom)}
-                        className="h-7 text-xs gap-1 text-primary hover:text-primary-foreground hover:bg-primary"
-                      >
-                        <Wrench className="h-3 w-3" />
-                        <span>{dispatchingId === anom.id ? "Creating..." : "Create Ticket"}</span>
-                      </Button>
-                    )}
+                    <div className="flex flex-col items-start gap-1.5">
+                      {isNonDispatchAnomaly(anom.type) || anom.requires_technician === false ? (
+                        <Badge variant="outline" className="text-[10px] font-medium text-muted-foreground bg-muted/40">
+                          No Dispatch Needed
+                        </Badge>
+                      ) : (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={dispatchingId === anom.id}
+                          onClick={() => handleDispatchTicket(anom)}
+                          className="h-7 text-xs gap-1 text-primary hover:text-primary-foreground hover:bg-primary"
+                        >
+                          <Wrench className="h-3 w-3" />
+                          <span>{dispatchingId === anom.id ? "Creating..." : "Create Ticket"}</span>
+                        </Button>
+                      )}
+                      {canCalibrateString(anom) && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={calibratingId === anom.id}
+                          onClick={() => handleMarkNormalDesign(anom)}
+                          className="h-6 px-2 text-[10px] gap-1 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10"
+                          title="Permanently calibrate this string's physical ratio as normal design"
+                        >
+                          <CheckCircle2 className="h-3 w-3 shrink-0" />
+                          <span>
+                            {calibratingId === anom.id
+                              ? "Saving..."
+                              : "Mark as Normal Design"}
+                          </span>
+                        </Button>
+                      )}
+                    </div>
                   </TableCell>
                 </TableRow>
               ))}
@@ -840,7 +951,12 @@ export function StringAnomalyDiagnosticSection({
                   </span>
                   {selectedAnomalyForChart.is_parallel_2p && (
                     <Badge variant="outline" className="text-[10px] border-indigo-400/50 text-indigo-700 dark:text-indigo-300 bg-indigo-500/10">
-                      2P Parallel
+                      2P Parallel Input
+                    </Badge>
+                  )}
+                  {selectedAnomalyForChart.is_single_1p_among_2p && (
+                    <Badge variant="outline" className="text-[10px] border-teal-400/50 text-teal-700 dark:text-teal-300 bg-teal-500/10">
+                      1P Single String (vs 2P Peers)
                     </Badge>
                   )}
                   <Badge
@@ -1144,26 +1260,45 @@ export function StringAnomalyDiagnosticSection({
                   <div className="font-semibold text-primary">O&amp;M Engineer Diagnosis:</div>
                   <div className="text-foreground leading-snug break-words">{selectedAnomalyForChart.recommended_action}</div>
                 </div>
-                {onNavigateToTab && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => {
-                      const isVoltage = selectedAnomalyForChart.type === "voltage_droop";
-                      const targetMetric: "voltage_v" | "current_a" = isVoltage ? "voltage_v" : "current_a";
-                      onNavigateToTab("multi-string", {
-                        inverterId: selectedAnomalyForChart.inverter_id,
-                        metric: targetMetric,
-                        stringIndex: selectedAnomalyForChart.string_index,
-                      });
-                      setSelectedAnomalyForChart(null);
-                    }}
-                    className="w-full sm:w-auto shrink-0 h-8 text-xs gap-1 border-primary/30 text-primary hover:bg-primary hover:text-primary-foreground"
-                  >
-                    <span>Inspect in Multi-String Analytics</span>
-                    <ArrowRight className="h-3 w-3" />
-                  </Button>
-                )}
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
+                  {canCalibrateString(selectedAnomalyForChart) && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={calibratingId === selectedAnomalyForChart.id}
+                      onClick={() => handleMarkNormalDesign(selectedAnomalyForChart)}
+                      className="w-full sm:w-auto shrink-0 h-8 text-xs gap-1.5 border-emerald-500/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10"
+                      title="Lock this string's current and voltage ratios as a normal physical wiring configuration"
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                      <span>
+                        {calibratingId === selectedAnomalyForChart.id
+                          ? "Calibrating..."
+                          : "Mark as Normal String Configuration"}
+                      </span>
+                    </Button>
+                  )}
+                  {onNavigateToTab && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        const isVoltage = selectedAnomalyForChart.type === "voltage_droop";
+                        const targetMetric: "voltage_v" | "current_a" = isVoltage ? "voltage_v" : "current_a";
+                        onNavigateToTab("multi-string", {
+                          inverterId: selectedAnomalyForChart.inverter_id,
+                          metric: targetMetric,
+                          stringIndex: selectedAnomalyForChart.string_index,
+                        });
+                        setSelectedAnomalyForChart(null);
+                      }}
+                      className="w-full sm:w-auto shrink-0 h-8 text-xs gap-1 border-primary/30 text-primary hover:bg-primary hover:text-primary-foreground"
+                    >
+                      <span>Inspect in Multi-String Analytics</span>
+                      <ArrowRight className="h-3 w-3" />
+                    </Button>
+                  )}
+                </div>
               </div>
             </div>
           )}

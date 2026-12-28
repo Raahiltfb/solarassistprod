@@ -38,8 +38,12 @@ export interface StringAnomaly {
   action_recommendation: DiagnosticAction;
   requires_technician?: boolean;
 
-  // Parallel-string normalization metadata
+  // Parallel-string & physical design normalization metadata
   is_parallel_2p?: boolean;
+  is_single_1p_among_2p?: boolean;
+  topology_label?: string | null;
+  asymmetric_string_design?: boolean;
+  design_baseline_override?: boolean;
   string_multiplier?: number;
   ac_overvoltage_v?: number | null;
 
@@ -108,6 +112,10 @@ export interface StringMeta {
   historical_baseline_current_a?: number | null;
   historical_baseline_voltage_v?: number | null;
   historical_p90_current_a?: number | null;
+  // Technician-calibrated normal asymmetric string design override (Migration 0037)
+  design_baseline_override?: boolean | null;
+  expected_current_ratio?: number | null;
+  expected_voltage_ratio?: number | null;
 }
 
 export interface InverterTelemetryContext {
@@ -142,6 +150,17 @@ export const CURTAILMENT_VOC_RATIO = 0.85; // V_dc >= 0.85 * V_mpp while I <= 0.
 export const SAWTOOTH_MIN_CYCLES_24H = 2; // >= 2 drops <= 0.5A recovering to >= 3.0A in last 24h
 export const RECURRING_SHADOW_MIN_DAYS_7D = 3; // >= 3 of last 7 days within +/-30 min IST window
 export const RECURRING_SHADOW_WINDOW_MINS = 30;
+// Upgrade 1–3 physics & design-asymmetry thresholds
+export const VOLTAGE_DROOP_MIN_HIST_V = 180;
+export const VOLTAGE_DROOP_MIN_DROP_V = 35;
+export const VOLTAGE_DROOP_SELF_RATIO = 0.88;
+export const VOLTAGE_DROOP_SAFE_BAND_PCT = 0.08;
+export const VOLTAGE_DROOP_PEER_TEMP_MARGIN = 0.10;
+export const SINGLE_1P_MIN_SIBLING_P90_A = 10.0;
+export const SINGLE_1P_VOLTAGE_MATCH_TOL = 0.12;
+export const CHRONIC_ASYMMETRY_BAND_TOL = 0.10;
+export const CHRONIC_ASYMMETRY_MIN_STABILITY = 0.80;
+export const CHRONIC_ASYMMETRY_SELF_DROP_RATIO = 0.80; // >= 20% below own 30d baseline
 
 export function calculateMedian(numbers: number[]): number {
   if (numbers.length === 0) return 0;
@@ -401,11 +420,24 @@ export function analyzeStringAnomalies(
     });
   });
 
-  // 3. Upgrade 2: Empirical Parallel-String Normalization per Inverter (P90_current / median(sibling P90_current))
+  // 3. Upgrade 2: Empirical Parallel-String Normalization per Inverter
+  //    - 2P Parallel Input: ratio in [1.75, 2.25] & P90 >= 12A -> normFactor = 0.5
+  //    - 1P Single String (vs 2P Peers): ratio in [0.45, 0.55] & siblingMedianP90 >= 10.0A
+  //      & 30d historicalVoltage within +/-12% of peerHistoricalMedianVoltage -> normFactor = 2.0 (works on cloudy days!)
   const stringMultiplierMap = new Map<
     string,
-    { multiplier: number; normFactor: number; isParallel2P: boolean; p90: number; siblingMedianP90: number }
+    {
+      multiplier: number;
+      normFactor: number;
+      isParallel2P: boolean;
+      isSingle1PAmong2P: boolean;
+      topologyLabel: string | null;
+      p90: number;
+      siblingMedianP90: number;
+    }
   >();
+  const inverterPeerHistVoltageMap = new Map<string, number>();
+  const inverterPeerHistNormCurrentMap = new Map<string, number>();
   const stringsByInverter = new Map<string, StringMeta[]>();
   for (const s of strings) {
     const arr = stringsByInverter.get(s.inverter_id) || [];
@@ -413,15 +445,33 @@ export function analyzeStringAnomalies(
     stringsByInverter.set(s.inverter_id, arr);
   }
 
-  stringsByInverter.forEach((invStrings) => {
+  stringsByInverter.forEach((invStrings, invId) => {
     const activeP90s = invStrings
       .map((s) => stringHistoricalMap.get(s.id)?.p90Current || 0)
       .filter((p) => p >= 1.5);
     const siblingMedianP90 = activeP90s.length >= 2 ? calculateMedian(activeP90s) : 0;
 
+    const activeHistVoltages = invStrings
+      .map((s) => stringHistoricalMap.get(s.id)?.historicalVoltage || 0)
+      .filter((v) => v >= 100);
+    const peerHistoricalMedianVoltage =
+      activeHistVoltages.length >= 2
+        ? calculateMedian(activeHistVoltages)
+        : activeHistVoltages[0] || 0;
+    inverterPeerHistVoltageMap.set(invId, peerHistoricalMedianVoltage);
+
     for (const s of invStrings) {
-      const p90 = stringHistoricalMap.get(s.id)?.p90Current || 0;
+      const histObj = stringHistoricalMap.get(s.id);
+      const p90 = histObj?.p90Current || 0;
+      const histV = histObj?.historicalVoltage || 0;
       const ratio = siblingMedianP90 > 0 && p90 > 0 ? p90 / siblingMedianP90 : 1.0;
+
+      // Voltage correlation check: proves same series panel count per branch (1P vs 2P), not a degraded/shorted string
+      const voltageMatchesPeers =
+        histV >= 100 &&
+        peerHistoricalMedianVoltage >= 100 &&
+        Math.abs(histV - peerHistoricalMedianVoltage) / peerHistoricalMedianVoltage <=
+          SINGLE_1P_VOLTAGE_MATCH_TOL;
 
       if (ratio >= 1.75 && ratio <= 2.25 && p90 >= 12.0) {
         // 2x parallel-combined MPPT input among 1P siblings -> divide by 2.0 to normalize
@@ -429,16 +479,25 @@ export function analyzeStringAnomalies(
           multiplier: 2.0,
           normFactor: 0.5,
           isParallel2P: true,
+          isSingle1PAmong2P: false,
+          topologyLabel: "2P Parallel Input",
           p90,
           siblingMedianP90,
         });
-      } else if (ratio >= 0.45 && ratio <= 0.55 && siblingMedianP90 >= 14.0 && p90 >= 6.5) {
-        // Single 1P string among predominantly 2P parallel inputs (>=14A siblings, >=6.5A self P90)
-        // Guard prevents doubling a chronically degraded string (e.g. 3.9A vs 7.6A) into looking healthy!
+      } else if (
+        ratio >= 0.45 &&
+        ratio <= 0.55 &&
+        siblingMedianP90 >= SINGLE_1P_MIN_SIBLING_P90_A &&
+        voltageMatchesPeers
+      ) {
+        // Cloudy-day resilient 1P single string among majority 2P parallel inputs:
+        // Verified via relative ratio [0.45, 0.55], sibling P90 >= 10A, and +/-12% voltage match
         stringMultiplierMap.set(s.id, {
           multiplier: 0.5,
           normFactor: 2.0,
           isParallel2P: false,
+          isSingle1PAmong2P: true,
+          topologyLabel: "1P Single String (vs 2P Peers)",
           p90,
           siblingMedianP90,
         });
@@ -447,11 +506,28 @@ export function analyzeStringAnomalies(
           multiplier: 1.0,
           normFactor: 1.0,
           isParallel2P: false,
+          isSingle1PAmong2P: false,
+          topologyLabel: null,
           p90,
           siblingMedianP90,
         });
       }
     }
+
+    // Compute normalized historical peer median current per inverter (used by Chronic Design Asymmetry guardrail)
+    const activeHistNormCurrents = invStrings
+      .map((s) => {
+        const hc = stringHistoricalMap.get(s.id)?.historicalCurrent || 0;
+        const nf = stringMultiplierMap.get(s.id)?.normFactor ?? 1.0;
+        return hc >= 1.5 ? hc * nf : 0;
+      })
+      .filter((c) => c >= 1.5);
+    inverterPeerHistNormCurrentMap.set(
+      invId,
+      activeHistNormCurrents.length >= 2
+        ? calculateMedian(activeHistNormCurrents)
+        : activeHistNormCurrents[0] || 0
+    );
   });
 
   // 4. Group telemetry by inverter_id -> timestamp -> readings
@@ -570,6 +646,134 @@ export function analyzeStringAnomalies(
 
     const timestamps = Array.from(timeMap.keys()).sort();
     if (timestamps.length === 0) return;
+
+    const peerHistoricalMedianVoltage = inverterPeerHistVoltageMap.get(invId) || 0;
+    const peerHistoricalMedianNormCurrent = inverterPeerHistNormCurrentMap.get(invId) || 0;
+
+    // ── Upgrade 3: Chronic Design Asymmetry Pre-Pass ──
+    // Identify strings whose current ratio (I / peerMedianI) or voltage ratio (V / peerMedianV)
+    // has remained stably within +/-10% across >= 80% of active daylight samples (over 7+ days,
+    // or matching its persisted 30-day active baseline ratio when inspecting a shorter 36-72h slice).
+    const currRatioSamplesByStr = new Map<string, Array<{ ratio: number; istDate: string }>>();
+    const voltRatioSamplesByStr = new Map<string, Array<{ ratio: number; istDate: string }>>();
+
+    for (const ts of timestamps) {
+      const readings = timeMap.get(ts)!;
+      if (readings.length < 2) continue;
+      const istInfo = getIstParts(ts);
+      const istDate = istInfo?.istDate || ts.slice(0, 10);
+      const activeR = readings.filter((r) => (r.point.voltage_v || 0) > 50);
+      const normCurrs = activeR
+        .map((r) => {
+          const rawC = Number(r.point.current_a || 0);
+          const nf = stringMultiplierMap.get(r.string_id)?.normFactor ?? 1.0;
+          return rawC > 0.2 ? rawC * nf : 0;
+        })
+        .filter((c) => c > 0.2);
+      const activeVolts = activeR
+        .map((r) => Number(r.point.voltage_v || 0))
+        .filter((v) => v > 50);
+      const pmCurr = normCurrs.length >= 2 ? calculateMedian(normCurrs) : 0;
+      const pmVolt = activeVolts.length >= 2 ? calculateMedian(activeVolts) : 0;
+
+      for (const r of readings) {
+        const rawC = Number(r.point.current_a || 0);
+        const v = Number(r.point.voltage_v || 0);
+        const nf = stringMultiplierMap.get(r.string_id)?.normFactor ?? 1.0;
+        if (pmCurr >= 2.0 && rawC > 0.2 && v > 50) {
+          const list = currRatioSamplesByStr.get(r.string_id) || [];
+          list.push({ ratio: (rawC * nf) / pmCurr, istDate });
+          currRatioSamplesByStr.set(r.string_id, list);
+        }
+        if (pmVolt >= 180 && v > 50) {
+          const list = voltRatioSamplesByStr.get(r.string_id) || [];
+          list.push({ ratio: v / pmVolt, istDate });
+          voltRatioSamplesByStr.set(r.string_id, list);
+        }
+      }
+    }
+
+    const chronicAsymmetryMap = new Map<
+      string,
+      {
+        isChronicCurrentAsymmetry: boolean;
+        isChronicVoltageAsymmetry: boolean;
+        isAsymmetricDesign: boolean;
+        medianCurrentRatio: number;
+        medianVoltageRatio: number;
+      }
+    >();
+
+    for (const s of stringsByInverter.get(invId) || []) {
+      const histObj = stringHistoricalMap.get(s.id);
+      const multInfo = stringMultiplierMap.get(s.id);
+      const nf = multInfo?.normFactor ?? 1.0;
+      const hasManualOverride = Boolean(s.design_baseline_override);
+
+      const cSamples = currRatioSamplesByStr.get(s.id) || [];
+      let isChronicCurrentAsymmetry = hasManualOverride;
+      let medianCurrentRatio = Number(s.expected_current_ratio || 1.0);
+
+      if (!isChronicCurrentAsymmetry && cSamples.length >= 6) {
+        const medR = calculateMedian(cSamples.map((x) => x.ratio));
+        medianCurrentRatio = medR;
+        if (medR >= 0.15 && medR <= 0.90) {
+          const inBandCount = cSamples.filter(
+            (x) => Math.abs(x.ratio - medR) <= CHRONIC_ASYMMETRY_BAND_TOL * medR
+          ).length;
+          const stability = inBandCount / cSamples.length;
+          const distinctDays = new Set(cSamples.map((x) => x.istDate)).size;
+          const histCurrNorm = (histObj?.historicalCurrent || 0) * nf;
+          const histRatio =
+            peerHistoricalMedianNormCurrent > 0 && histCurrNorm > 0
+              ? histCurrNorm / peerHistoricalMedianNormCurrent
+              : 0;
+          const matches30dBaseline =
+            histRatio > 0 &&
+            Math.abs(histRatio - medR) <= CHRONIC_ASYMMETRY_BAND_TOL * Math.max(medR, histRatio);
+
+          if (stability >= CHRONIC_ASYMMETRY_MIN_STABILITY && (distinctDays >= 7 || matches30dBaseline)) {
+            isChronicCurrentAsymmetry = true;
+          }
+        }
+      }
+
+      const vSamples = voltRatioSamplesByStr.get(s.id) || [];
+      let isChronicVoltageAsymmetry = hasManualOverride;
+      let medianVoltageRatio = Number(s.expected_voltage_ratio || 1.0);
+
+      if (!isChronicVoltageAsymmetry && vSamples.length >= 6) {
+        const medV = calculateMedian(vSamples.map((x) => x.ratio));
+        medianVoltageRatio = medV;
+        if (medV >= 0.25 && medV <= 0.92) {
+          const inBandCount = vSamples.filter(
+            (x) => Math.abs(x.ratio - medV) <= CHRONIC_ASYMMETRY_BAND_TOL * medV
+          ).length;
+          const stability = inBandCount / vSamples.length;
+          const distinctDays = new Set(vSamples.map((x) => x.istDate)).size;
+          const histVolt = histObj?.historicalVoltage || 0;
+          const histVRatio =
+            peerHistoricalMedianVoltage > 0 && histVolt > 0
+              ? histVolt / peerHistoricalMedianVoltage
+              : 0;
+          const matches30dVBaseline =
+            histVRatio > 0 &&
+            Math.abs(histVRatio - medV) <= CHRONIC_ASYMMETRY_BAND_TOL * Math.max(medV, histVRatio);
+
+          if (stability >= CHRONIC_ASYMMETRY_MIN_STABILITY && (distinctDays >= 7 || matches30dVBaseline)) {
+            isChronicVoltageAsymmetry = true;
+          }
+        }
+      }
+
+      chronicAsymmetryMap.set(s.id, {
+        isChronicCurrentAsymmetry,
+        isChronicVoltageAsymmetry,
+        isAsymmetricDesign: isChronicCurrentAsymmetry || isChronicVoltageAsymmetry,
+        medianCurrentRatio,
+        medianVoltageRatio,
+      });
+    }
 
     type StreakState = {
       firstTs: string;
@@ -700,16 +904,18 @@ export function analyzeStringAnomalies(
 
       if (peerMedianNormCurrent < 2.0) continue;
 
-      // Global Low Production check (normalized currents all within +/-12%)
+      // Global Low Production check (normalized currents all within +/-12%; voltage checked against self-baseline, not peer asymmetry)
       const hasIndividualAnomaly = readings.some((r) => {
         const rawC = Number(r.point.current_a || 0);
         const normC = rawC * (stringMultiplierMap.get(r.string_id)?.normFactor ?? 1.0);
         const v = Number(r.point.voltage_v || 0);
+        const histV = stringHistoricalMap.get(r.string_id)?.historicalVoltage || 0;
+        const asym = chronicAsymmetryMap.get(r.string_id);
         return (
           (rawC <= 0.2 && peerMedianNormCurrent >= 1.0) ||
           (v < 50 && peerMedianNormCurrent >= 1.0) ||
-          normC < 0.8 * peerMedianNormCurrent ||
-          (peerMedianVoltage >= 180 && v > 0 && v < 0.88 * peerMedianVoltage)
+          (!asym?.isChronicCurrentAsymmetry && normC < 0.8 * peerMedianNormCurrent) ||
+          (histV >= VOLTAGE_DROOP_MIN_HIST_V && v > 0 && v < VOLTAGE_DROOP_SELF_RATIO * histV)
         );
       });
 
@@ -775,55 +981,79 @@ export function analyzeStringAnomalies(
           multiplier: 1.0,
           normFactor: 1.0,
           isParallel2P: false,
+          isSingle1PAmong2P: false,
+          topologyLabel: null,
           p90: 0,
           siblingMedianP90: 0,
         };
+        const asymInfo = chronicAsymmetryMap.get(r.string_id) || {
+          isChronicCurrentAsymmetry: Boolean(strObj.design_baseline_override),
+          isChronicVoltageAsymmetry: Boolean(strObj.design_baseline_override),
+          isAsymmetricDesign: Boolean(strObj.design_baseline_override),
+          medianCurrentRatio: Number(strObj.expected_current_ratio || 1.0),
+          medianVoltageRatio: Number(strObj.expected_voltage_ratio || 1.0),
+        };
+        const hasDesignOverride = Boolean(strObj.design_baseline_override);
+        const overrideCurrRatio =
+          hasDesignOverride && Number(strObj.expected_current_ratio || 0) > 0
+            ? Number(strObj.expected_current_ratio)
+            : null;
+        const overrideVoltRatio =
+          hasDesignOverride && Number(strObj.expected_voltage_ratio || 0) > 0
+            ? Number(strObj.expected_voltage_ratio)
+            : null;
+
         const currNorm = currRaw * multInfo.normFactor;
         const histCurrNorm = histCurrentRaw * multInfo.normFactor;
-        // Raw-scale peer expectation for this string's topology (e.g. 2x peer median for a 2P parallel input)
-        const peerCurrentForStringRaw = peerMedianNormCurrent / multInfo.normFactor;
+        // Raw-scale peer expectation for this string's topology (accounting for 2P/1P or calibrated design ratio)
+        const basePeerCurrentRaw = peerMedianNormCurrent / multInfo.normFactor;
+        const peerCurrentForStringRaw =
+          overrideCurrRatio !== null
+            ? peerMedianNormCurrent * overrideCurrRatio
+            : basePeerCurrentRaw;
 
         const siblingStrings = stringsByInverter.get(strObj.inverter_id) || [];
-        const hasFewStrings = siblingStrings.length <= 2;
         const siblingCapacities = siblingStrings.map((s) => Number(s.capacity_kw || 0)).filter((c) => c > 0);
         const avgSiblingCap = siblingCapacities.length > 0 ? calculateMedian(siblingCapacities) : 0;
         const capRatio =
           avgSiblingCap > 0 && Number(strObj.capacity_kw || 0) > 0
             ? Number(strObj.capacity_kw) / avgSiblingCap
             : 1.0;
-        // Combine explicit capacity ratio (if manually configured) with empirical parallel multiplier
-        const effectiveExpectedNorm = capRatio !== 1.0 ? capRatio * peerMedianNormCurrent : peerMedianNormCurrent;
+        // Combine explicit calibrated ratio or capacity ratio with empirical parallel multiplier
+        const effectiveExpectedNorm =
+          overrideCurrRatio !== null
+            ? peerMedianNormCurrent * overrideCurrRatio * multInfo.normFactor
+            : capRatio !== 1.0
+            ? capRatio * peerMedianNormCurrent
+            : peerMedianNormCurrent;
         const expectedCurrentRaw = Math.round((effectiveExpectedNorm / multInfo.normFactor) * 100) / 100;
-        const expectedVoltage = peerMedianVoltage;
+        const expectedVoltage =
+          overrideVoltRatio !== null && peerMedianVoltage > 0
+            ? Math.round(peerMedianVoltage * overrideVoltRatio * 10) / 10
+            : histVoltage >= 100
+            ? histVoltage
+            : peerMedianVoltage;
 
         const peerDropAbsNorm = peerMedianNormCurrent - currNorm;
         const histDropAbsNorm = histCurrNorm - currNorm;
         const expDropAbsNorm = effectiveExpectedNorm - currNorm;
 
-        // Metric 1: Peer Current Variance (on normalized scale; no arbitrary 6.5A cap so 2P branch drops like 14A->6.6A are caught!)
+        // Metric 1: Peer Current Variance (on normalized scale)
         const isPeerCurrDev =
           peerMedianNormCurrent >= 2.0 &&
           peerDropAbsNorm >= 1.0 &&
           currNorm < 0.75 * peerMedianNormCurrent;
 
-        // Severe Peer Current Deficit Override (catches chronically broken strings >30d whose own 30d history already drifted down,
-        // and survives brief passing-cloud intervals where peer drops to 2.5A while faulted string stays at -50%!)
+        // Severe Peer Current Deficit Override (suppressed for chronic asymmetric designs / calibrated strings
+        // unless they ALSO drop >= 20% below their own 30-day self-baseline!)
+        const isSelfCurrDrop20Pct =
+          histCurrentRaw >= 1.5 && currRaw < CHRONIC_ASYMMETRY_SELF_DROP_RATIO * histCurrentRaw;
         const isSeverePeerCurrDeficit =
+          !asymInfo.isChronicCurrentAsymmetry &&
+          !hasDesignOverride &&
           peerMedianNormCurrent >= 2.0 &&
           peerDropAbsNorm >= 1.0 &&
           currNorm < 0.55 * peerMedianNormCurrent;
-
-        // Metric 1: Peer Voltage Variance
-        const isPeerVoltDev =
-          peerMedianVoltage >= 180 &&
-          peerMedianVoltage - volt >= (hasFewStrings ? 50 : 40) &&
-          volt < (hasFewStrings ? 0.8 : 0.85) * peerMedianVoltage;
-
-        // Severe Peer Voltage Deficit Override (catches chronic bypassed/shorted module strings >= 70V & >= 18% below peers)
-        const isSeverePeerVoltDeficit =
-          peerMedianVoltage >= 300 &&
-          peerMedianVoltage - volt >= 70 &&
-          volt < 0.82 * peerMedianVoltage;
 
         // Metric 2: Historical Self Variance (normalized)
         const isHistCurrDev =
@@ -831,9 +1061,24 @@ export function analyzeStringAnomalies(
           histDropAbsNorm >= 1.0 &&
           currNorm < 0.8 * histCurrNorm;
 
-        // Historical Vmp droop
+        // Upgrade 1: Decoupled Voltage Droop — Primary trigger MUST be self-deviation below 30d historicalVoltage.
+        // Never trigger if within +/-8% of historicalVoltage; use peer voltage ONLY as a temperature/weather sanity check!
+        const isWithinHistVoltSafeBand =
+          histVoltage >= VOLTAGE_DROOP_MIN_HIST_V &&
+          Math.abs(volt - histVoltage) / histVoltage <= VOLTAGE_DROOP_SAFE_BAND_PCT;
         const isHistVoltDev =
-          histVoltage >= 180 && histVoltage - volt >= 35 && volt < 0.88 * histVoltage;
+          !isWithinHistVoltSafeBand &&
+          histVoltage >= VOLTAGE_DROOP_MIN_HIST_V &&
+          histVoltage - volt >= VOLTAGE_DROOP_MIN_DROP_V &&
+          volt < VOLTAGE_DROOP_SELF_RATIO * histVoltage;
+        const hasPeerTempReference =
+          peerMedianVoltage >= 100 && peerHistoricalMedianVoltage >= 100 && histVoltage >= 100;
+        const passesPeerTempSanityCheck = hasPeerTempReference
+          ? volt / histVoltage < peerMedianVoltage / peerHistoricalMedianVoltage - VOLTAGE_DROOP_PEER_TEMP_MARGIN
+          : true;
+        const isSelfVoltDrop20Pct =
+          histVoltage >= VOLTAGE_DROOP_MIN_HIST_V &&
+          volt < CHRONIC_ASYMMETRY_SELF_DROP_RATIO * histVoltage;
 
         // Metric 3: Expected Target Variance (normalized)
         const isExpCurrDev =
@@ -843,12 +1088,12 @@ export function analyzeStringAnomalies(
 
         let detectedType: AnomalyType | null = null;
 
-        // Severe Voltage Collapse / Shorted MPPT (checked first!)
+        // Severe Voltage Collapse / Shorted MPPT (checked first — preserved immediately even for asymmetric strings!)
         const isSevereVoltageCollapse =
           currRaw >= 0.5 &&
           volt > 0 &&
           volt < 150 &&
-          histVoltage >= 180 &&
+          histVoltage >= VOLTAGE_DROOP_MIN_HIST_V &&
           volt < 0.4 * histVoltage &&
           peerMedianNormCurrent >= 2.0;
 
@@ -868,15 +1113,34 @@ export function analyzeStringAnomalies(
           peerMedianNormCurrent >= 2.0 &&
           histCurrentRaw >= 1.5;
 
+        // Upgrade 3 & 4 Guardrail: Asymmetric / calibrated strings only emit underperformance or voltage_droop
+        // when they drop >= 20% below their OWN 30-day self-baseline.
+        const allowUnderperfForDesign =
+          !(asymInfo.isChronicCurrentAsymmetry || hasDesignOverride) || isSelfCurrDrop20Pct;
+        const allowVoltDroopForDesign =
+          !(asymInfo.isChronicVoltageAsymmetry || hasDesignOverride) || isSelfVoltDrop20Pct;
+
         if (isSevereVoltageCollapse) {
           detectedType = "voltage_droop";
         } else if (isMpptCurtailed) {
           detectedType = "mppt_curtailed";
         } else if (isDisconnected) {
           detectedType = "string_disconnected";
-        } else if (hasFullPeerGroup && ((isPeerCurrDev && isHistCurrDev && isExpCurrDev) || isSeverePeerCurrDeficit)) {
+        } else if (
+          hasFullPeerGroup &&
+          allowUnderperfForDesign &&
+          ((isPeerCurrDev && isHistCurrDev && isExpCurrDev) ||
+            isSeverePeerCurrDeficit ||
+            ((asymInfo.isChronicCurrentAsymmetry || hasDesignOverride) && isSelfCurrDrop20Pct && histDropAbsNorm >= 1.0))
+        ) {
           detectedType = "sustained_underperformance";
-        } else if (hasFullPeerGroup && currRaw >= 1.5 && ((isHistVoltDev && (hasFewStrings ? true : isPeerVoltDev)) || isSeverePeerVoltDeficit)) {
+        } else if (
+          currRaw >= 1.5 &&
+          volt >= 150 &&
+          isHistVoltDev &&
+          passesPeerTempSanityCheck &&
+          allowVoltDroopForDesign
+        ) {
           detectedType = "voltage_droop";
         }
 
@@ -1003,9 +1267,12 @@ export function analyzeStringAnomalies(
         multiplier: 1.0,
         normFactor: 1.0,
         isParallel2P: false,
+        isSingle1PAmong2P: false,
+        topologyLabel: null,
         p90: 0,
         siblingMedianP90: 0,
       };
+      const asymInfo = chronicAsymmetryMap.get(strId);
 
       // Upgrade 1C: True Hardware Disconnect Persistence & Peak-Sun Window Gates
       if (streak.type === "string_disconnected") {
@@ -1122,13 +1389,17 @@ export function analyzeStringAnomalies(
       const histDevPct =
         meanHistCurr > 0 ? Math.round(((meanCurr - meanHistCurr) / meanHistCurr) * 1000) / 10 : 0;
       const voltDevPct =
-        meanPeerVolt > 0 ? Math.round(((meanVolt - meanPeerVolt) / meanPeerVolt) * 1000) / 10 : 0;
+        finalType === "voltage_droop" && meanHistVolt > 0
+          ? Math.round(((meanVolt - meanHistVolt) / meanHistVolt) * 1000) / 10
+          : meanPeerVolt > 0
+          ? Math.round(((meanVolt - meanPeerVolt) / meanPeerVolt) * 1000) / 10
+          : 0;
 
       const reportedDurationMins =
         finalType === "string_disconnected" ? effectiveDurationMins : diffMins;
       const durationHours = reportedDurationMins / 60.0;
       const baselineCurrent = Math.min(meanPeerCurr, meanHistCurr > 0 ? meanHistCurr : meanPeerCurr);
-      const baselineVolt = meanPeerVolt > 0 ? meanPeerVolt : meanHistVolt;
+      const baselineVolt = meanHistVolt > 0 ? meanHistVolt : meanPeerVolt;
       const expectedPowerKw = (baselineCurrent * baselineVolt) / 1000.0;
       const actualPowerKw = (meanCurr * meanVolt) / 1000.0;
       const deltaPowerKw = Math.max(0, expectedPowerKw - actualPowerKw);
@@ -1140,8 +1411,8 @@ export function analyzeStringAnomalies(
 
       const parallelNote = multInfo.isParallel2P
         ? ` [2P Parallel Input normalized ÷2.0 from P90 ${multInfo.p90.toFixed(1)}A]`
-        : multInfo.multiplier === 0.5
-        ? ` [1P Single Input normalized ×2.0 vs 2P siblings]`
+        : multInfo.isSingle1PAmong2P
+        ? ` [1P Single String (vs 2P Peers) normalized ×2.0 from P90 ${multInfo.p90.toFixed(1)}A]`
         : "";
       const benchmarkMethodology = `3-Way Cross-Validated${parallelNote}: Peer Median (${meanPeerCurr.toFixed(1)}A / ${meanPeerVolt.toFixed(0)}V), 30d Historical Self Baseline (${meanHistCurr.toFixed(1)}A / ${meanHistVolt.toFixed(0)}V), and Design Target (${meanExpCurr.toFixed(1)}A)`;
 
@@ -1184,8 +1455,8 @@ export function analyzeStringAnomalies(
         explanationNotes = `Transient ${Math.abs(devPct)}% current dip on String #${strObj.string_index} (${reportedDurationMins} mins). Self-correcting passing cloud or temporary shadow.`;
         recommendedAction = `Monitor telemetry for auto-recovery. No immediate field dispatch required.`;
       } else {
-        explanationNotes = `3-Way Validated: String #${strObj.string_index} voltage (${meanVolt.toFixed(1)}V) is ${Math.abs(voltDevPct)}% below peer median (${meanPeerVolt.toFixed(1)}V) and 30d baseline (${meanHistVolt.toFixed(1)}V).`;
-        recommendedAction = `Inspect String #${strObj.string_index} wiring for PID degradation or bypassed solar modules.`;
+        explanationNotes = `Self-Baseline Voltage Droop: String #${strObj.string_index} voltage dropped to ${meanVolt.toFixed(1)}V (${Math.abs(voltDevPct)}% below its own 30d active baseline of ${meanHistVolt.toFixed(1)}V; sibling peer median ${meanPeerVolt.toFixed(1)}V did not drop comparably).`;
+        recommendedAction = `Inspect String #${strObj.string_index} wiring for bypassed solar modules, burnt bypass diode, or PID degradation.`;
       }
 
       const existingTicket = activeTicketMap.get(`${invId}:${strObj.string_index}`);
@@ -1204,6 +1475,10 @@ export function analyzeStringAnomalies(
         action_recommendation: action,
         requires_technician: requiresTechnician,
         is_parallel_2p: multInfo.isParallel2P,
+        is_single_1p_among_2p: multInfo.isSingle1PAmong2P,
+        topology_label: multInfo.topologyLabel,
+        asymmetric_string_design: Boolean(asymInfo?.isAsymmetricDesign),
+        design_baseline_override: Boolean(strObj.design_baseline_override),
         string_multiplier: multInfo.multiplier,
         ac_overvoltage_v: isGridOvervoltage ? Math.round(peakAcV * 10) / 10 : null,
         actual_current_a: Math.round(meanCurr * 100) / 100,
@@ -1246,7 +1521,13 @@ export function analyzeStringAnomalies(
 
       const strObj = stringMap.get(strId);
       if (!strObj) return;
-      const multInfo = stringMultiplierMap.get(strId) || { multiplier: 1.0, normFactor: 1.0, isParallel2P: false };
+      const multInfo = stringMultiplierMap.get(strId) || {
+        multiplier: 1.0,
+        normFactor: 1.0,
+        isParallel2P: false,
+        isSingle1PAmong2P: false,
+        topologyLabel: null,
+      };
 
       const firstMs = new Date(streak.firstTs).getTime();
       const lastMs = new Date(streak.lastTs).getTime();
@@ -1288,6 +1569,8 @@ export function analyzeStringAnomalies(
         action_recommendation: "MONITOR",
         requires_technician: false,
         is_parallel_2p: multInfo.isParallel2P,
+        is_single_1p_among_2p: multInfo.isSingle1PAmong2P,
+        topology_label: multInfo.topologyLabel,
         string_multiplier: multInfo.multiplier,
         actual_current_a: Math.round(meanCurr * 100) / 100,
         benchmark_current_a: Math.round(meanPeerCurr * 100) / 100,
@@ -1305,7 +1588,7 @@ export function analyzeStringAnomalies(
         first_detected_at: streak.firstTs,
         last_detected_at: streak.lastTs,
         recovered_at: recoveredAt,
-        benchmark_methodology: `Peer Median of ${streak.includedPeers.length} active sibling string(s)${multInfo.isParallel2P ? " [2P Parallel Input]" : ""}`,
+        benchmark_methodology: `Peer Median of ${streak.includedPeers.length} active sibling string(s)${multInfo.topologyLabel ? ` [${multInfo.topologyLabel}]` : ""}`,
         peer_strings_included: streak.includedPeers,
         peer_strings_excluded: streak.excludedPeers,
         exclusion_reason: streak.exclusionReason,

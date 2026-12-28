@@ -483,6 +483,7 @@ test("All 26 hardened Next.js API routes (including /api/storage/* & /api/cleani
     "app/api/automation/process-alert/route.ts",
     "app/api/reports/monthly/route.ts",
     "app/api/diagnostics/string-history/route.ts",
+    "app/api/diagnostics/string-override/route.ts",
     "app/api/tickets/internet-ack/route.ts",
     "app/api/technicians/route.ts",
     "app/api/users/route.ts",

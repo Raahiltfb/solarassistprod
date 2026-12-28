@@ -126,7 +126,7 @@ export async function GET() {
     for (let i = 0; i < invIds.length; i += 50) {
       const { data } = await service
         .from("strings")
-        .select("id, inverter_id, string_index, capacity_kw, status, historical_baseline_current_a, historical_baseline_voltage_v, historical_p90_current_a")
+        .select("*")
         .in("inverter_id", invIds.slice(i, i + 50));
       if (data) allStrings.push(...data);
     }

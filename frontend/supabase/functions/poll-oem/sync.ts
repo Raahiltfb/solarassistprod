@@ -243,6 +243,9 @@ interface StringBaselineInfo {
   historical_baseline_voltage_v?: number | null;
   historical_p90_current_a?: number | null;
   baseline_updated_at?: string | null;
+  design_baseline_override?: boolean | null;
+  expected_current_ratio?: number | null;
+  expected_voltage_ratio?: number | null;
 }
 
 function calcMedianNum(values: number[]): number {
@@ -302,24 +305,36 @@ async function analyzeStringsForAnomalies(
       : stringTelemetries;
 
   // Upgrade 2: Empirical Parallel-String Normalization using 30d P90_current / median(sibling P90_current)
+  // Cloudy-day resilient 1P-vs-2P rule: ratio in [0.45, 0.55] + siblingMedianP90 >= 10.0A + +/-12% voltage match
   const p90Values = registeredIndices
     .map((idx) => Number(stringBaselinesById[registeredStringMap[idx]]?.historical_p90_current_a || 0))
     .filter((v) => v >= 1.5);
   const siblingMedianP90 = p90Values.length >= 2 ? calcMedianNum(p90Values) : 0;
 
-  const normFactorByIndex = new Map<number, { multiplier: number; normFactor: number }>();
+  const histVoltageValues = registeredIndices
+    .map((idx) => Number(stringBaselinesById[registeredStringMap[idx]]?.historical_baseline_voltage_v || 0))
+    .filter((v) => v >= 100);
+  const peerHistoricalMedianVoltage =
+    histVoltageValues.length >= 2 ? calcMedianNum(histVoltageValues) : histVoltageValues[0] || 0;
+
+  const normFactorByIndex = new Map<number, { multiplier: number; normFactor: number; isSingle1PAmong2P: boolean }>();
   for (const idx of registeredIndices) {
     const sid = registeredStringMap[idx];
-    const p90 = Number(stringBaselinesById[sid]?.historical_p90_current_a || 0);
+    const base = stringBaselinesById[sid];
+    const p90 = Number(base?.historical_p90_current_a || 0);
+    const histV = Number(base?.historical_baseline_voltage_v || 0);
     const ratio = siblingMedianP90 > 0 && p90 > 0 ? p90 / siblingMedianP90 : 1.0;
+    const voltageMatchesPeers =
+      histV >= 100 &&
+      peerHistoricalMedianVoltage >= 100 &&
+      Math.abs(histV - peerHistoricalMedianVoltage) / peerHistoricalMedianVoltage <= 0.12;
+
     if (ratio >= 1.75 && ratio <= 2.25 && p90 >= 12.0) {
-      normFactorByIndex.set(idx, { multiplier: 2.0, normFactor: 0.5 });
-    } else if (ratio >= 0.45 && ratio <= 0.55 && siblingMedianP90 >= 14.0 && p90 >= 6.5) {
-      // Only treat as a healthy 1P string among majority 2P inputs when siblings are genuinely 2P (>=14A)
-      // and this string itself is in healthy single-string range (>=6.5A) — never double a degraded string!
-      normFactorByIndex.set(idx, { multiplier: 0.5, normFactor: 2.0 });
+      normFactorByIndex.set(idx, { multiplier: 2.0, normFactor: 0.5, isSingle1PAmong2P: false });
+    } else if (ratio >= 0.45 && ratio <= 0.55 && siblingMedianP90 >= 10.0 && voltageMatchesPeers) {
+      normFactorByIndex.set(idx, { multiplier: 0.5, normFactor: 2.0, isSingle1PAmong2P: true });
     } else {
-      normFactorByIndex.set(idx, { multiplier: 1.0, normFactor: 1.0 });
+      normFactorByIndex.set(idx, { multiplier: 1.0, normFactor: 1.0, isSingle1PAmong2P: false });
     }
   }
   const getNormFactor = (idx: number) => normFactorByIndex.get(idx)?.normFactor ?? 1.0;
@@ -587,6 +602,7 @@ async function analyzeStringsForAnomalies(
   const medianNormCurrent = calcMedianNum(
     activeStList.map((st) => st.current_a * getNormFactor(st.string_index))
   );
+  const peerMedianVoltage = calcMedianNum(activeStList.map((st) => st.voltage_v));
 
   const anomalousStrings: Array<{
     index: number;
@@ -599,16 +615,64 @@ async function analyzeStringsForAnomalies(
   }> = [];
 
   for (const st of activeStList) {
+    const sid = registeredStringMap[st.string_index];
+    const base = sid ? stringBaselinesById[sid] : undefined;
+    const histCurr = Number(base?.historical_baseline_current_a || 0);
+    const histVolt = Number(base?.historical_baseline_voltage_v || 0);
+    const hasDesignOverride = Boolean(base?.design_baseline_override);
     const nf = getNormFactor(st.string_index);
-    const normPower = st.power_kw * nf;
-    if (normPower < medianNormPower * (1 - STRING_DEVIATION_THRESHOLD) && (medianNormPower - normPower) >= 0.35) {
-      const deviation = ((medianNormPower - normPower) / medianNormPower) * 100;
+
+    // Upgrade 1 & 3 & 4 Guardrails against static physical string asymmetry (shorter series strings,
+    // 1P vs 2P branches, or technician-calibrated strings):
+    // 1. Scale expected power by known healthy series-voltage ratio (e.g. 415V/590V = 0.70x) or calibrated ratio.
+    const voltDesignRatio =
+      hasDesignOverride && Number(base?.expected_voltage_ratio || 0) > 0
+        ? Number(base?.expected_voltage_ratio)
+        : histVolt >= 100 && peerHistoricalMedianVoltage >= 100 && histVolt < 0.92 * peerHistoricalMedianVoltage
+        ? histVolt / peerHistoricalMedianVoltage
+        : 1.0;
+    const currDesignRatio =
+      hasDesignOverride && Number(base?.expected_current_ratio || 0) > 0
+        ? Number(base?.expected_current_ratio)
+        : 1.0;
+
+    // 2. If string has a technician design override OR is operating normally within its own 30d self-baseline
+    //    (I >= 0.80 * histCurr AND V >= 0.88 * histVolt), do NOT flag static peer asymmetry as a fault!
+    const selfCurrDrop20Pct = histCurr >= 1.5 && st.current_a < 0.80 * histCurr;
+    const selfVoltDroop =
+      histVolt >= 180 &&
+      histVolt - st.voltage_v >= 35 &&
+      st.voltage_v < 0.88 * histVolt &&
+      (peerMedianVoltage >= 100 && peerHistoricalMedianVoltage >= 100
+        ? st.voltage_v / histVolt < peerMedianVoltage / peerHistoricalMedianVoltage - 0.10
+        : true);
+
+    if (hasDesignOverride) {
+      if (!selfCurrDrop20Pct && !(histVolt >= 180 && st.voltage_v < 0.80 * histVolt)) {
+        continue;
+      }
+    } else if (histCurr >= 1.5 && histVolt >= 100) {
+      // Chronic design asymmetry check: if string matches its own 30d active self-baseline (within +/-20% I and +/-12% V),
+      // static gap vs peers is physical string length / orientation design, not a live fault.
+      if (!selfCurrDrop20Pct && !selfVoltDroop) {
+        continue;
+      }
+    }
+
+    const expectedPowerForString = (medianNormPower / nf) * voltDesignRatio * currDesignRatio;
+    const expectedCurrForString = (medianNormCurrent / nf) * currDesignRatio;
+    if (
+      expectedPowerForString > 0 &&
+      st.power_kw < expectedPowerForString * (1 - STRING_DEVIATION_THRESHOLD) &&
+      expectedPowerForString - st.power_kw >= 0.35
+    ) {
+      const deviation = ((expectedPowerForString - st.power_kw) / expectedPowerForString) * 100;
       anomalousStrings.push({
         index: st.string_index,
         power: st.power_kw,
-        expectedPower: Math.round((medianNormPower / nf) * 100) / 100,
+        expectedPower: Math.round(expectedPowerForString * 100) / 100,
         current: st.current_a,
-        expectedCurrent: Math.round((medianNormCurrent / nf) * 100) / 100,
+        expectedCurrent: Math.round(expectedCurrForString * 100) / 100,
         voltage: st.voltage_v,
         deviation,
       });
@@ -1228,10 +1292,10 @@ export async function pollAndSyncAll(
                   }
                 }
 
-                // Dynamic MPPT & String Discovery (including 30-day rolling active baselines)
+                // Dynamic MPPT & String Discovery (including 30-day rolling active baselines & design overrides)
                 const { data: existingStrings } = await supabase
                   .from("strings")
-                  .select("id, string_index, historical_baseline_current_a, historical_baseline_voltage_v, historical_p90_current_a, baseline_updated_at")
+                  .select("*")
                   .eq("inverter_id", invId);
 
                 const stringMap: Record<number, string> = {};

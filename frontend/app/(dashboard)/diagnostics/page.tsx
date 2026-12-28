@@ -95,7 +95,7 @@ export default async function TechnicalIntelligencePage({
       "strings", 
       "inverter_id", 
       allInverterIds, 
-      "id, inverter_id, string_index, capacity_kw, status, historical_baseline_current_a, historical_baseline_voltage_v, historical_p90_current_a"
+      "*"
     ),
     allInverterIds.length > 0
       ? svc.rpc("get_latest_telemetry", { inverter_ids: allInverterIds })
