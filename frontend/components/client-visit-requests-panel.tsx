@@ -26,6 +26,7 @@ import {
 import { Phone, Calendar, UserCheck, Laptop, Wrench, HardHat, Clock } from "lucide-react";
 import { toast } from "sonner";
 import { formatDate } from "@/lib/utils";
+import { readClientCache, writeClientCache } from "@/lib/client-cache";
 
 interface StaffOption {
   id: string;
@@ -65,27 +66,49 @@ export function ClientVisitRequestsPanel() {
   const [notes, setNotes] = useState("");
   const [saving, setSaving] = useState(false);
 
-  async function loadRequests() {
-    setLoading(true);
+  async function loadRequests(opts?: { silent?: boolean }) {
+    if (!opts?.silent) setLoading(true);
     try {
       const res = await fetch("/api/client/visit-requests");
       if (!res.ok) return;
       const data = await res.json();
-      setRequests(data.requests ?? []);
-      setSeniorTechs(data.seniorTechs ?? []);
-      setJuniorTechs(data.juniorTechs ?? []);
+      const nextRequests = data.requests ?? [];
+      const nextSeniorTechs = data.seniorTechs ?? [];
+      const nextJuniorTechs = data.juniorTechs ?? [];
+      setRequests(nextRequests);
+      setSeniorTechs(nextSeniorTechs);
+      setJuniorTechs(nextJuniorTechs);
+      writeClientCache("client:visit-requests:v1", {
+        requests: nextRequests,
+        seniorTechs: nextSeniorTechs,
+        juniorTechs: nextJuniorTechs,
+      });
     } finally {
       setLoading(false);
     }
   }
 
   useEffect(() => {
-    loadRequests();
+    const cached = readClientCache<{
+      requests: VisitRequestRow[];
+      seniorTechs: StaffOption[];
+      juniorTechs: StaffOption[];
+    }>("client:visit-requests:v1");
+    if (cached) {
+      setRequests(cached.requests ?? []);
+      setSeniorTechs(cached.seniorTechs ?? []);
+      setJuniorTechs(cached.juniorTechs ?? []);
+      setLoading(false);
+      loadRequests({ silent: true });
+    } else {
+      loadRequests();
+    }
   }, []);
 
   const openRequests = requests.filter((r) => r.status !== "resolved" && r.status !== "closed");
 
-  if (!loading && openRequests.length === 0) {
+  // Never render an empty "(0)" banner while loading or when no open requests exist.
+  if (openRequests.length === 0) {
     return null;
   }
 
