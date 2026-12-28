@@ -9,6 +9,7 @@ import {
   canAccessOrg,
   isValidUuid,
   requireAuth,
+  resolveWritableOrgId,
   sanitizePostgrestSearch,
 } from "@/lib/security/auth-guard";
 
@@ -111,10 +112,11 @@ export async function GET(req: NextRequest) {
       clientProfiles = data ?? [];
     }
 
+    const defaultOrgId = await resolveWritableOrgId(ctx);
     return NextResponse.json({
       cleaningLocations: locationsRes.data ?? [],
       clientProfiles,
-      defaultOrgId: ctx.orgId,
+      defaultOrgId,
     });
   } catch (err) {
     console.error("[api/onboarding GET] Error:", err);
@@ -128,11 +130,11 @@ export async function POST(req: NextRequest) {
     if (auth.error) return auth.error;
     const { ctx } = auth;
 
-    if (!ctx.orgId) {
+    const body: OnboardingRequest = await req.json();
+    const targetOrgId = await resolveWritableOrgId(ctx, (body as any)?.org_id);
+    if (!targetOrgId) {
       return NextResponse.json({ error: "Organization context is required" }, { status: 400 });
     }
-
-    const body: OnboardingRequest = await req.json();
     const validation = validateOnboardingPayload(body);
     if (!validation.isValid) {
       return NextResponse.json(
@@ -160,7 +162,7 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    const result = await executePlantOnboarding(ctx.service, ctx.orgId, body);
+    const result = await executePlantOnboarding(ctx.service, targetOrgId, body);
     if (!result.success) {
       return NextResponse.json({ error: result.error }, { status: 422 });
     }

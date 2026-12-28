@@ -5,6 +5,7 @@ import {
   canAccessOrg,
   isValidUuid,
   requireAuth,
+  resolveWritableOrgId,
   type AuthContext,
 } from "@/lib/security/auth-guard";
 
@@ -270,7 +271,7 @@ export async function POST(req: NextRequest) {
         ? ctx.isDemoOrg
           ? DEMO_ORG_ID
           : null
-        : ctx.orgId;
+        : await resolveWritableOrgId(ctx, body.org_id);
 
     if (role !== "super_admin" && role !== "client" && !orgId) {
       return NextResponse.json(

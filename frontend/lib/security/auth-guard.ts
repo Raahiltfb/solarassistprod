@@ -126,6 +126,55 @@ export function canAccessOrg(ctx: AuthContext, targetOrgId: string | null | unde
 }
 
 /**
+ * Resolves the target organization UUID for write operations.
+ * - Non-super_admin staff strictly use their assigned `ctx.orgId` (fail-closed if null).
+ * - Super admins with `profiles.org_id = null` automatically resolve to the active non-demo
+ *   production organization (never DEMO_ORG_ID), or a validated `requestedOrgId`.
+ */
+export async function resolveWritableOrgId(
+  ctx: AuthContext,
+  requestedOrgId?: string | null
+): Promise<string | null> {
+  if (ctx.isSuperAdmin && requestedOrgId && isValidUuid(requestedOrgId) && canAccessOrg(ctx, requestedOrgId)) {
+    return requestedOrgId.trim();
+  }
+  if (ctx.orgId) {
+    return ctx.orgId;
+  }
+  if (!ctx.isSuperAdmin) {
+    return null;
+  }
+
+  // Super admin with NULL org_id: prefer the active non-demo fleet org owning teams/sites
+  const { data: teamOrg } = await ctx.service
+    .from("technician_teams")
+    .select("org_id")
+    .not("org_id", "is", null)
+    .neq("org_id", DEMO_ORG_ID)
+    .limit(1)
+    .maybeSingle();
+  if (teamOrg?.org_id) return teamOrg.org_id;
+
+  const { data: siteOrg } = await ctx.service
+    .from("sites")
+    .select("org_id")
+    .not("org_id", "is", null)
+    .neq("org_id", DEMO_ORG_ID)
+    .limit(1)
+    .maybeSingle();
+  if (siteOrg?.org_id) return siteOrg.org_id;
+
+  const { data: org } = await ctx.service
+    .from("organizations")
+    .select("id")
+    .neq("id", DEMO_ORG_ID)
+    .order("created_at", { ascending: true })
+    .limit(1)
+    .maybeSingle();
+  return org?.id ?? null;
+}
+
+/**
  * Applies tenant filter to a Supabase query builder that has an `org_id` column.
  */
 export function applyOrgScope<T>(

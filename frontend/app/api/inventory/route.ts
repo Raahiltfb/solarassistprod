@@ -8,6 +8,7 @@ import {
   canAccessOrg,
   isValidUuid,
   requireAuth,
+  resolveWritableOrgId,
   sanitizePostgrestSearch,
 } from "@/lib/security/auth-guard";
 
@@ -105,11 +106,12 @@ export async function POST(req: NextRequest) {
     if (auth.error) return auth.error;
     const { ctx } = auth;
 
-    if (!ctx.orgId) {
+    const body = await req.json();
+    const targetOrgId = await resolveWritableOrgId(ctx, body.org_id);
+    if (!targetOrgId) {
       return NextResponse.json({ error: "Organization context is required" }, { status: 400 });
     }
 
-    const body = await req.json();
     const action = body.action || "create_item";
 
     if (action === "record_transaction") {
@@ -198,7 +200,7 @@ export async function POST(req: NextRequest) {
     const { data: newItem, error: createErr } = await ctx.service
       .from("inventory_items")
       .insert({
-        org_id: ctx.orgId,
+        org_id: targetOrgId,
         sku: String(sku).trim().toUpperCase(),
         name: String(name).trim(),
         category,
@@ -220,7 +222,7 @@ export async function POST(req: NextRequest) {
 
     if (Number(quantity_on_hand) > 0) {
       await ctx.service.from("inventory_transactions").insert({
-        org_id: ctx.orgId,
+        org_id: targetOrgId,
         item_id: newItem.id,
         transaction_type: "stock_in",
         quantity: Number(quantity_on_hand),

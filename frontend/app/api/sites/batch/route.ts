@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { canAccessOrg, isValidUuid, requireAuth } from "@/lib/security/auth-guard";
+import { canAccessOrg, isValidUuid, requireAuth, resolveWritableOrgId } from "@/lib/security/auth-guard";
 
 export const dynamic = "force-dynamic";
 
@@ -25,11 +25,12 @@ export async function POST(req: NextRequest) {
     if (auth.error) return auth.error;
     const { ctx } = auth;
 
-    if (!ctx.orgId) {
+    const body = await req.json();
+    const orgId = await resolveWritableOrgId(ctx, body.org_id);
+    if (!orgId) {
       return NextResponse.json({ error: "Organization context is required" }, { status: 400 });
     }
 
-    const body = await req.json();
     const sitesToInsert: BatchSiteInput[] = Array.isArray(body.sites) ? body.sites : [];
 
     if (sitesToInsert.length === 0) {
@@ -62,7 +63,6 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    const orgId = ctx.orgId;
     const siteRows = sitesToInsert.map((s) => ({
       org_id: orgId,
       name: String(s.name || "").trim(),

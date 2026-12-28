@@ -4,6 +4,7 @@ import {
   canAccessOrg,
   isValidUuid,
   requireAuth,
+  resolveWritableOrgId,
 } from "@/lib/security/auth-guard";
 
 export const dynamic = "force-dynamic";
@@ -91,7 +92,8 @@ export async function POST(req: NextRequest) {
         ? body.base_address.trim()
         : null;
 
-    if (!ctx.orgId) {
+    const targetOrgId = await resolveWritableOrgId(ctx, body.org_id);
+    if (!targetOrgId) {
       return NextResponse.json(
         { error: "Organization context is required to create technicians" },
         { status: 400 }
@@ -158,7 +160,7 @@ export async function POST(req: NextRequest) {
       .from("profiles")
       .upsert({
         id: userId,
-        org_id: ctx.orgId,
+        org_id: targetOrgId,
         username: rawUsername,
         email: null,
         full_name: fullName,

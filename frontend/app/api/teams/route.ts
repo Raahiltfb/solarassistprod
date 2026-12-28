@@ -4,6 +4,7 @@ import {
   canAccessOrg,
   isValidUuid,
   requireAuth,
+  resolveWritableOrgId,
 } from "@/lib/security/auth-guard";
 
 export const dynamic = "force-dynamic";
@@ -59,7 +60,8 @@ export async function POST(req: NextRequest) {
       ? body.technician_ids.filter((id: any) => isValidUuid(id))
       : [];
 
-    if (!ctx.orgId) {
+    const targetOrgId = await resolveWritableOrgId(ctx, body.org_id);
+    if (!targetOrgId) {
       return NextResponse.json({ error: "Organization context is required" }, { status: 400 });
     }
 
@@ -83,7 +85,7 @@ export async function POST(req: NextRequest) {
     const { data: newTeam, error: teamErr } = await ctx.service
       .from("technician_teams")
       .insert({
-        org_id: ctx.orgId,
+        org_id: targetOrgId,
         name,
         base_address: baseAddress,
         color_code: colorCode,

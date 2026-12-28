@@ -172,14 +172,29 @@ export class SuryalogixAdapter implements OemAdapter {
     });
   }
 
+  private getLatestInverterEntry(
+    data: Record<string, any>
+  ): { latestTs: string; entry: any } | null {
+    const timestamps = Object.keys(data).sort((a, b) => Number(a) - Number(b));
+    if (timestamps.length === 0) return null;
+    for (let i = timestamps.length - 1; i >= 0; i--) {
+      const ts = timestamps[i];
+      const entry = data[ts];
+      if (entry?.inverter && Object.keys(entry.inverter).length > 0) {
+        return { latestTs: ts, entry };
+      }
+    }
+    const fallbackTs = timestamps[timestamps.length - 1];
+    return { latestTs: fallbackTs, entry: data[fallbackTs] };
+  }
+
   async listDevices(plantId: string): Promise<NormalizedDevice[]> {
     const data = await this.fetchPlantData(plantId);
     if (!data || typeof data !== "object") return [];
 
-    const timestamps = Object.keys(data).sort((a, b) => Number(a) - Number(b));
-    if (timestamps.length === 0) return [];
-    const latestTs = timestamps[timestamps.length - 1];
-    const entry = data[latestTs];
+    const resolved = this.getLatestInverterEntry(data);
+    if (!resolved) return [];
+    const { latestTs, entry } = resolved;
     const inverters = entry?.inverter || {};
 
     const devices: NormalizedDevice[] = [];
@@ -312,10 +327,9 @@ export class SuryalogixAdapter implements OemAdapter {
     const data = await this.fetchPlantData(plantId);
     if (!data || typeof data !== "object") return [null, []];
 
-    const timestamps = Object.keys(data).sort((a, b) => Number(a) - Number(b));
-    if (timestamps.length === 0) return [null, []];
-    const latestTs = timestamps[timestamps.length - 1];
-    const entry = data[latestTs];
+    const resolved = this.getLatestInverterEntry(data);
+    if (!resolved) return [null, []];
+    const { latestTs, entry } = resolved;
     const inv = entry?.inverter?.[invId];
 
     if (!inv) return [null, []];
@@ -433,10 +447,9 @@ export class SuryalogixAdapter implements OemAdapter {
     const data = await this.fetchPlantData(plantId);
     if (!data || typeof data !== "object") return [];
 
-    const timestamps = Object.keys(data).sort((a, b) => Number(a) - Number(b));
-    if (timestamps.length === 0) return [];
-    const latestTs = timestamps[timestamps.length - 1];
-    const entry = data[latestTs];
+    const resolved = this.getLatestInverterEntry(data);
+    if (!resolved) return [];
+    const { latestTs, entry } = resolved;
     const inverters = entry?.inverter || {};
     const isoTime = new Date(parseInt(latestTs, 10) * 1000).toISOString();
 
