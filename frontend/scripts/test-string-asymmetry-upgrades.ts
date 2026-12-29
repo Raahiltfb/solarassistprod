@@ -254,6 +254,92 @@ test("Calibrated string still flags when it degrades >= 20% below its own 30d ba
   assert.ok(res.some((a) => a.string_id === "cal" && a.type === "sustained_underperformance"));
 });
 
+console.log("\n=== Refinement 1 & 2: Sensor Bleed (0.8A) & Inverter-Wide Zero-Export Load-Following ===");
+
+test("Rule 1: Curtailed MPPT reading 0.6A sensor bleed with healthy V_dc (580V vs 590V baseline) classifies as mppt_curtailed (NOT sustained_underperformance)", () => {
+  const strings: StringMeta[] = [
+    { id: "b1", inverter_id: INV.id, string_index: 1, historical_baseline_current_a: 9.0, historical_baseline_voltage_v: 590, historical_p90_current_a: 10.0 },
+    { id: "b2", inverter_id: INV.id, string_index: 2, historical_baseline_current_a: 9.1, historical_baseline_voltage_v: 592, historical_p90_current_a: 10.1 },
+    { id: "b3", inverter_id: INV.id, string_index: 3, historical_baseline_current_a: 8.9, historical_baseline_voltage_v: 590, historical_p90_current_a: 9.9 },
+  ];
+  const tel = makeSeries([
+    { string_id: "b1", current_a: 9.0, voltage_v: 590 },
+    { string_id: "b2", current_a: 9.1, voltage_v: 592 },
+    { string_id: "b3", current_a: 0.6, voltage_v: 580 }, // 0.6A parasitic bleed, healthy V_dc (>= 0.85 * 590 = 501.5V)
+  ], 6);
+  const res = analyzeStringAnomalies(tel, strings, [INV], [SITE]);
+  const anom = res.find((a) => a.string_id === "b3");
+  assert.ok(anom, "Expected mppt_curtailed anomaly for curtailed bleed channel");
+  assert.equal(anom?.type, "mppt_curtailed");
+  assert.equal(anom?.severity, "low");
+  assert.equal(anom?.requires_technician, false);
+});
+
+test("Rule 1 negative: Blown fuse / open circuit (I=0.1A, collapsed V=40V) still triggers critical string_disconnected", () => {
+  const strings: StringMeta[] = [
+    { id: "d1", inverter_id: INV.id, string_index: 1, historical_baseline_current_a: 9.0, historical_baseline_voltage_v: 590, historical_p90_current_a: 10.0 },
+    { id: "d2", inverter_id: INV.id, string_index: 2, historical_baseline_current_a: 9.1, historical_baseline_voltage_v: 592, historical_p90_current_a: 10.1 },
+    { id: "d3", inverter_id: INV.id, string_index: 3, historical_baseline_current_a: 8.9, historical_baseline_voltage_v: 590, historical_p90_current_a: 9.9 },
+  ];
+  const tel = makeSeries([
+    { string_id: "d1", current_a: 9.0, voltage_v: 590 },
+    { string_id: "d2", current_a: 9.1, voltage_v: 592 },
+    { string_id: "d3", current_a: 0.1, voltage_v: 40 },
+  ], 5);
+  const res = analyzeStringAnomalies(tel, strings, [INV], [SITE]);
+  const anom = res.find((a) => a.string_id === "d3");
+  assert.ok(anom, "Expected string_disconnected for 0.1A / 40V collapsed string");
+  assert.equal(anom?.type, "string_disconnected");
+  assert.equal(anom?.severity, "critical");
+  assert.equal(anom?.requires_technician, true);
+});
+
+test("Rule 2: Inverter-wide Zero-Export Load-Following classifies sibling sitting at 0.95A (healthy V_dc) as mppt_curtailed when another sibling sawtoothed <=0.5A -> >=4.0A twice in 24h", () => {
+  const strings: StringMeta[] = [
+    { id: "z1", inverter_id: INV.id, string_index: 1, historical_baseline_current_a: 9.5, historical_baseline_voltage_v: 590, historical_p90_current_a: 10.5 },
+    { id: "z2", inverter_id: INV.id, string_index: 2, historical_baseline_current_a: 9.4, historical_baseline_voltage_v: 590, historical_p90_current_a: 10.4 },
+    { id: "z3", inverter_id: INV.id, string_index: 3, historical_baseline_current_a: 9.2, historical_baseline_voltage_v: 590, historical_p90_current_a: 10.2 },
+  ];
+  // Build 10 15-min intervals (10:00 -> 12:15 IST):
+  // z1 cycles 8.5 -> 0.3 -> 8.8 -> 0.2 -> 9.0 (2 export sawtooth cycles >= 4.0A!)
+  // z2 stays active at ~9.0A
+  // z3 sits idle at 0.95A bleed with healthy 585V throughout
+  const z1Pattern = [8.5, 0.3, 8.8, 0.2, 9.0, 9.1, 9.2, 9.0, 8.9, 9.1];
+  const startMs = new Date("2026-12-28T04:30:00.000Z").getTime(); // 10:00 IST
+  const tel: StringTelemetryPoint[] = [];
+  for (let i = 0; i < z1Pattern.length; i++) {
+    const ts = new Date(startMs + i * 15 * 60_000).toISOString();
+    tel.push(
+      { string_id: "z1", timestamp: ts, current_a: z1Pattern[i], voltage_v: 590, power_kw: (z1Pattern[i] * 590) / 1000 },
+      { string_id: "z2", timestamp: ts, current_a: 9.2, voltage_v: 590, power_kw: (9.2 * 590) / 1000 },
+      { string_id: "z3", timestamp: ts, current_a: 0.95, voltage_v: 585, power_kw: (0.95 * 585) / 1000 }
+    );
+  }
+  const res = analyzeStringAnomalies(tel, strings, [INV], [SITE]);
+  const anom = res.find((a) => a.string_id === "z3");
+  assert.ok(anom, "Expected mppt_curtailed on sibling z3 during Zero-Export Load-Following");
+  assert.equal(anom?.type, "mppt_curtailed");
+  assert.equal(anom?.severity, "low");
+  assert.equal(anom?.requires_technician, false);
+});
+
+test("Rule 2 negative: Without inverter-wide sawtooth hunting, a string stuck at 0.95A still flags sustained_underperformance", () => {
+  const strings: StringMeta[] = [
+    { id: "n1", inverter_id: INV.id, string_index: 1, historical_baseline_current_a: 9.5, historical_baseline_voltage_v: 590, historical_p90_current_a: 10.5 },
+    { id: "n2", inverter_id: INV.id, string_index: 2, historical_baseline_current_a: 9.4, historical_baseline_voltage_v: 590, historical_p90_current_a: 10.4 },
+    { id: "n3", inverter_id: INV.id, string_index: 3, historical_baseline_current_a: 9.2, historical_baseline_voltage_v: 590, historical_p90_current_a: 10.2 },
+  ];
+  const tel = makeSeries([
+    { string_id: "n1", current_a: 9.5, voltage_v: 590 },
+    { string_id: "n2", current_a: 9.4, voltage_v: 590 },
+    { string_id: "n3", current_a: 0.95, voltage_v: 585 },
+  ], 6);
+  const res = analyzeStringAnomalies(tel, strings, [INV], [SITE]);
+  const anom = res.find((a) => a.string_id === "n3");
+  assert.ok(anom, "Expected sustained_underperformance when no sibling sawtooth exists");
+  assert.equal(anom?.type, "sustained_underperformance");
+});
+
 console.log(`\n========================================`);
 console.log(`STRING ASYMMETRY SUITE: ${passed} passed, ${failed} failed`);
 console.log(`========================================\n`);

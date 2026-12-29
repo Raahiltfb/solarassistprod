@@ -260,6 +260,9 @@ const DISCONNECT_MIN_INTERVALS = 4; // >= 4 consecutive 15-min polling intervals
 const PEAK_SUN_START_IST = 9.0; // 09:00 IST
 const PEAK_SUN_END_IST = 16.0; // 16:00 IST
 const CURTAILMENT_VOC_RATIO = 0.85;
+const CURTAILMENT_BLEED_CURRENT_MAX_A = 0.8; // Parasitic sensor bleed ceiling on unloaded energized MPPTs
+const EXPORT_CURTAILED_IDLE_CURRENT_MAX_A = 1.0; // Sibling bleed ceiling under inverter-wide Zero-Export Load-Following
+const INVERTER_SAWTOOTH_RECOVERY_MIN_A = 4.0;
 const SAWTOOTH_MIN_CYCLES_24H = 2;
 
 async function analyzeStringsForAnomalies(
@@ -350,6 +353,60 @@ async function analyzeStringsForAnomalies(
   const istHours = (validTelDate.getUTCHours() + validTelDate.getUTCMinutes() / 60 + 5.5) % 24;
   const isPeakSunWindowIST = istHours >= PEAK_SUN_START_IST && istHours <= PEAK_SUN_END_IST;
 
+  // Shared lazy 24h history loader across ALL registered strings on this inverter.
+  // Used for: (a) 4-interval disconnect persistence, (b) per-string sawtooth hunting,
+  // and (c) inverter-wide Zero-Export Load-Following (`inverterIsExportCurtailed`: any sibling <=0.5A -> >=4.0A >=2x in 24h).
+  let inv24hHistoryLoaded = false;
+  const invHistoryByStrId = new Map<string, Array<{ timestamp: string; current_a: number; voltage_v: number }>>();
+  let inverterIsExportCurtailed = false;
+
+  async function ensureInverter24hHistoryLoaded() {
+    if (inv24hHistoryLoaded) return;
+    inv24hHistoryLoaded = true;
+    const allRegIds = registeredIndices.map((idx) => registeredStringMap[idx]).filter(Boolean);
+    if (allRegIds.length === 0) return;
+
+    const cutoff24hIso = new Date(validTelDate.getTime() - 24 * 3600_000).toISOString();
+    const { data: recent24hRows } = await supabase
+      .from("string_telemetry")
+      .select("string_id, timestamp, current_a, voltage_v")
+      .in("string_id", allRegIds)
+      .gte("timestamp", cutoff24hIso)
+      .order("timestamp", { ascending: true })
+      .limit(allRegIds.length * 110);
+
+    for (const row of recent24hRows || []) {
+      const list = invHistoryByStrId.get(row.string_id) || [];
+      list.push({
+        timestamp: row.timestamp,
+        current_a: Number(row.current_a || 0),
+        voltage_v: Number(row.voltage_v || 0),
+      });
+      invHistoryByStrId.set(row.string_id, list);
+    }
+
+    for (const pts of invHistoryByStrId.values()) {
+      let sawActive = false;
+      let inDrop = false;
+      let exportCycles = 0;
+      for (const p of pts) {
+        if (p.current_a >= INVERTER_SAWTOOTH_RECOVERY_MIN_A) {
+          if (inDrop) {
+            exportCycles++;
+            inDrop = false;
+          }
+          sawActive = true;
+        } else if (p.current_a <= 0.5 && sawActive) {
+          inDrop = true;
+        }
+      }
+      if (exportCycles >= SAWTOOTH_MIN_CYCLES_24H) {
+        inverterIsExportCurtailed = true;
+        break;
+      }
+    }
+  }
+
   // ── CHECK 1: Confirmed Hardware Disconnect (Physics + Sawtooth + 4-Interval Persistence + Peak-Sun Gate) ──
   if (isPeakSunWindowIST && producingStrings.length >= 1 && registeredIndices.length >= 2) {
     const peerMedianNormCurrent = calcMedianNum(
@@ -368,30 +425,7 @@ async function analyzeStringsForAnomalies(
         .map((st) => registeredStringMap[st.string_index])
         .filter(Boolean);
 
-      // Fetch last 24h of string_telemetry for candidate dead strings to check BOTH:
-      // (a) 24h sawtooth/hunting (>= 2 drops <= 0.5A recovering >= 3.0A -> MPPT curtailment, NOT disconnect)
-      // (b) >= 4 consecutive flatline polling intervals (>= 60 min persistence)
-      const cutoff24hIso = new Date(validTelDate.getTime() - 24 * 3600_000).toISOString();
-      const { data: recent24hRows } = candidateDeadIds.length > 0
-        ? await supabase
-            .from("string_telemetry")
-            .select("string_id, timestamp, current_a, voltage_v")
-            .in("string_id", candidateDeadIds)
-            .gte("timestamp", cutoff24hIso)
-            .order("timestamp", { ascending: true })
-            .limit(candidateDeadIds.length * 110)
-        : { data: [] };
-
-      const historyByStrId = new Map<string, Array<{ timestamp: string; current_a: number; voltage_v: number }>>();
-      for (const row of recent24hRows || []) {
-        const list = historyByStrId.get(row.string_id) || [];
-        list.push({
-          timestamp: row.timestamp,
-          current_a: Number(row.current_a || 0),
-          voltage_v: Number(row.voltage_v || 0),
-        });
-        historyByStrId.set(row.string_id, list);
-      }
+      await ensureInverter24hHistoryLoaded();
 
       // 30-day rolling active baseline check (fallback query if baseline not yet populated on strings table)
       const idsMissingBaseline = candidateDeadIds.filter((sid) => {
@@ -426,13 +460,17 @@ async function analyzeStringsForAnomalies(
         const has30dActiveHistory = histCurr >= 1.5 || histP90 >= 2.5 || fallback30dActiveSet.has(sid);
         if (!has30dActiveHistory) return false;
 
-        // 2. Open-Circuit Curtailment Physics Check:
-        // If I <= 0.2A but V_dc >= 0.85 * V_mpp, string is energized near V_oc and unloaded by MPPT/export limiter!
-        if (st.current_a <= 0.2 && histVolt >= 100 && st.voltage_v >= CURTAILMENT_VOC_RATIO * histVolt) {
+        // 2. Open-Circuit / Bleed Curtailment Physics Check (I <= 0.8A, or <= 1.0A under inverter-wide export curtailment, with healthy V_dc):
+        const hasHealthyVoc = histVolt >= 100 && st.voltage_v >= CURTAILMENT_VOC_RATIO * histVolt;
+        if (
+          hasHealthyVoc &&
+          (st.current_a <= CURTAILMENT_BLEED_CURRENT_MAX_A ||
+            (inverterIsExportCurtailed && st.current_a <= EXPORT_CURTAILED_IDLE_CURRENT_MAX_A))
+        ) {
           return false;
         }
 
-        const pts = historyByStrId.get(sid) || [];
+        const pts = invHistoryByStrId.get(sid) || [];
 
         // 3. 24-Hour Sawtooth / Hunting Check:
         // >= 2 drops <= 0.5A recovering to >= 3.0A in last 24h -> MPPT curtailment hunting, NEVER emit disconnect!
@@ -462,7 +500,11 @@ async function analyzeStringsForAnomalies(
           const pMs = new Date(p.timestamp).getTime();
           if (prevMs !== null && (prevMs - pMs) / 60000 > 45) break;
           const isFlat = p.current_a <= 0.2 || p.voltage_v <= 50.0;
-          const isCurtailedPt = p.current_a <= 0.2 && histVolt >= 100 && p.voltage_v >= CURTAILMENT_VOC_RATIO * histVolt;
+          const ptHealthyVoc = histVolt >= 100 && p.voltage_v >= CURTAILMENT_VOC_RATIO * histVolt;
+          const isCurtailedPt =
+            ptHealthyVoc &&
+            (p.current_a <= CURTAILMENT_BLEED_CURRENT_MAX_A ||
+              (inverterIsExportCurtailed && p.current_a <= EXPORT_CURTAILED_IDLE_CURRENT_MAX_A));
           if (!isFlat || isCurtailedPt) break;
           consecutiveFlatline++;
           prevMs = pMs;
@@ -604,6 +646,15 @@ async function analyzeStringsForAnomalies(
   );
   const peerMedianVoltage = calcMedianNum(activeStList.map((st) => st.voltage_v));
 
+  // If any active string sits in the 0.8A–1.0A bleed band, load 24h inverter history to check
+  // Rule 2 (inverterIsExportCurtailed: any sibling sawtoothed <=0.5A -> >=4.0A >=2x in last 24h).
+  const hasExportBleedCandidate = activeStList.some(
+    (st) => st.current_a > CURTAILMENT_BLEED_CURRENT_MAX_A && st.current_a <= EXPORT_CURTAILED_IDLE_CURRENT_MAX_A
+  );
+  if (hasExportBleedCandidate) {
+    await ensureInverter24hHistoryLoaded();
+  }
+
   const anomalousStrings: Array<{
     index: number;
     power: number;
@@ -621,6 +672,19 @@ async function analyzeStringsForAnomalies(
     const histVolt = Number(base?.historical_baseline_voltage_v || 0);
     const hasDesignOverride = Boolean(base?.design_baseline_override);
     const nf = getNormFactor(st.string_index);
+
+    // Rule 1 & Rule 2: Sensor Bleed Floor (<= 0.8A) & Inverter-Wide Zero-Export Load-Following (<= 1.0A)
+    // When V_dc is healthy (>= 0.85 * historicalVoltage), unloaded/bleed MPPT channels are curtailed, NOT underperforming.
+    const refHealthyVolt = histVolt >= 100 ? histVolt : peerMedianVoltage;
+    const hasHealthyCurtailmentVoltage =
+      refHealthyVolt >= 100 && st.voltage_v >= CURTAILMENT_VOC_RATIO * refHealthyVolt;
+    if (
+      hasHealthyCurtailmentVoltage &&
+      (st.current_a <= CURTAILMENT_BLEED_CURRENT_MAX_A ||
+        (inverterIsExportCurtailed && st.current_a <= EXPORT_CURTAILED_IDLE_CURRENT_MAX_A))
+    ) {
+      continue;
+    }
 
     // Upgrade 1 & 3 & 4 Guardrails against static physical string asymmetry (shorter series strings,
     // 1P vs 2P branches, or technician-calibrated strings):

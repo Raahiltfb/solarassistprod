@@ -146,8 +146,11 @@ export const DISCONNECT_MIN_CONSECUTIVE_INTERVALS = 4; // >= 4 consecutive 15-mi
 export const DISCONNECT_MIN_DURATION_MINS = 60;
 export const PEAK_SUN_START_IST = 9.0; // 09:00 IST
 export const PEAK_SUN_END_IST = 16.0; // 16:00 IST
-export const CURTAILMENT_VOC_RATIO = 0.85; // V_dc >= 0.85 * V_mpp while I <= 0.2A -> unloaded MPPT curtailment
-export const SAWTOOTH_MIN_CYCLES_24H = 2; // >= 2 drops <= 0.5A recovering to >= 3.0A in last 24h
+export const CURTAILMENT_VOC_RATIO = 0.85; // V_dc >= 0.85 * V_mpp while I <= 0.8A -> unloaded MPPT curtailment
+export const CURTAILMENT_BLEED_CURRENT_MAX_A = 0.8; // Parasitic DC sensor bleed ceiling (0.3-0.8A) on unloaded MPPTs
+export const EXPORT_CURTAILED_IDLE_CURRENT_MAX_A = 1.0; // Idle sibling bleed ceiling during inverter-wide Zero-Export Load-Following
+export const INVERTER_SAWTOOTH_RECOVERY_MIN_A = 4.0; // Sibling sawtooth recovery threshold for inverter-wide export curtailment
+export const SAWTOOTH_MIN_CYCLES_24H = 2; // >= 2 drops <= 0.5A recovering to >= 3.0A (or >= 4.0A inverter-wide) in last 24h
 export const RECURRING_SHADOW_MIN_DAYS_7D = 3; // >= 3 of last 7 days within +/-30 min IST window
 export const RECURRING_SHADOW_WINDOW_MINS = 30;
 // Upgrade 1–3 physics & design-asymmetry thresholds
@@ -336,6 +339,7 @@ export function analyzeStringAnomalies(
       p90Current: number;
       hasActiveHistory: boolean;
       sawtoothCycles24h: number;
+      exportSawtoothCycles24h: number;
       isSawtoothHunting: boolean;
     }
   >();
@@ -384,14 +388,18 @@ export function analyzeStringAnomalies(
 
     const hasActiveHistory = histCurrent >= 1.5 || maxCurrent >= 2.5;
 
-    // Upgrade 1B: 24-hour Sawtooth / Hunting Detection
-    // Count how many times in the last 24h the string dropped to <= 0.5A and recovered to >= 3.0A
+    // Upgrade 1B + Rule 2: 24-hour Sawtooth / Hunting Detection
+    // - Per-string hunting: >= 2 drops <= 0.5A recovering to >= 3.0A in last 24h
+    // - Inverter-wide Zero-Export Load-Following: >= 2 drops <= 0.5A recovering to >= 4.0A in last 24h
     let sawtoothCycles24h = 0;
+    let exportSawtoothCycles24h = 0;
     if (pts.length >= 3) {
       const latestPtMs = new Date(pts[pts.length - 1].timestamp).getTime();
       const cutoff24hMs = latestPtMs - 24 * 3600_000;
       let sawActiveBeforeDrop = false;
       let inLowDrop = false;
+      let sawExportActiveBeforeDrop = false;
+      let inExportLowDrop = false;
 
       for (const p of pts) {
         const ms = new Date(p.timestamp).getTime();
@@ -406,6 +414,16 @@ export function analyzeStringAnomalies(
         } else if (c <= 0.5 && sawActiveBeforeDrop) {
           inLowDrop = true;
         }
+
+        if (c >= INVERTER_SAWTOOTH_RECOVERY_MIN_A) {
+          if (inExportLowDrop) {
+            exportSawtoothCycles24h++;
+            inExportLowDrop = false;
+          }
+          sawExportActiveBeforeDrop = true;
+        } else if (c <= 0.5 && sawExportActiveBeforeDrop) {
+          inExportLowDrop = true;
+        }
       }
     }
 
@@ -416,6 +434,7 @@ export function analyzeStringAnomalies(
       p90Current,
       hasActiveHistory,
       sawtoothCycles24h,
+      exportSawtoothCycles24h,
       isSawtoothHunting: sawtoothCycles24h >= SAWTOOTH_MIN_CYCLES_24H,
     });
   });
@@ -649,6 +668,11 @@ export function analyzeStringAnomalies(
 
     const peerHistoricalMedianVoltage = inverterPeerHistVoltageMap.get(invId) || 0;
     const peerHistoricalMedianNormCurrent = inverterPeerHistNormCurrentMap.get(invId) || 0;
+    // Rule 2: Inverter-wide Zero-Export / Load-Following detection
+    // True if ANY sibling string on this inverter dropped <= 0.5A and recovered >= 4.0A at least 2x in last 24h
+    const inverterIsExportCurtailed = (stringsByInverter.get(invId) || []).some(
+      (s) => (stringHistoricalMap.get(s.id)?.exportSawtoothCycles24h || 0) >= SAWTOOTH_MIN_CYCLES_24H
+    );
 
     // ── Upgrade 3: Chronic Design Asymmetry Pre-Pass ──
     // Identify strings whose current ratio (I / peerMedianI) or voltage ratio (V / peerMedianV)
@@ -1097,13 +1121,29 @@ export function analyzeStringAnomalies(
           volt < 0.4 * histVoltage &&
           peerMedianNormCurrent >= 2.0;
 
-        // Upgrade 1A + 1B: Open-Circuit MPPT Curtailment (V_dc >= 0.85 * V_mpp while I <= 0.2A)
-        // OR 24-hour Sawtooth Hunting (>= 2 drops <= 0.5A recovering to >= 3.0A in last 24h)
+        // Upgrade 1A + 1B + Bleed Current Floor (0.8A) + Inverter-Wide Zero-Export Load-Following (1.0A):
+        // 1) Open-circuit / parasitic sensor bleed (I <= 0.8A while V_dc >= 0.85 * V_mpp) -> mppt_curtailed
+        // 2) Inverter-wide Zero-Export Load-Following (any sibling sawtoothed <=0.5A -> >=4.0A >=2x in 24h)
+        //    and this channel sits at I <= 1.0A with healthy V_dc >= 0.85 * V_mpp -> mppt_curtailed
+        // 3) Per-string 24-hour sawtooth hunting (I <= 0.2A with >= 2 drop/recovery cycles in last 24h) -> mppt_curtailed
+        const hasHealthyCurtailmentVoltage =
+          histVoltage >= 100 && volt >= CURTAILMENT_VOC_RATIO * histVoltage;
         const isNearZeroCurrent = currRaw <= 0.2 && peerMedianNormCurrent >= 2.0 && histCurrentRaw >= 1.5;
         const isOpenCircuitEnergized =
-          isNearZeroCurrent && histVoltage >= 100 && volt >= CURTAILMENT_VOC_RATIO * histVoltage;
+          currRaw <= CURTAILMENT_BLEED_CURRENT_MAX_A &&
+          peerMedianNormCurrent >= 2.0 &&
+          histCurrentRaw >= 1.5 &&
+          hasHealthyCurtailmentVoltage;
+        const isExportLoadFollowingCurtailed =
+          inverterIsExportCurtailed &&
+          currRaw <= EXPORT_CURTAILED_IDLE_CURRENT_MAX_A &&
+          peerMedianNormCurrent >= 2.0 &&
+          histCurrentRaw >= 1.5 &&
+          hasHealthyCurtailmentVoltage;
         const isSawtoothCurtailed = isNearZeroCurrent && isSawtoothHunting;
-        const isMpptCurtailed = !isSevereVoltageCollapse && (isOpenCircuitEnergized || isSawtoothCurtailed);
+        const isMpptCurtailed =
+          !isSevereVoltageCollapse &&
+          (isOpenCircuitEnergized || isExportLoadFollowingCurtailed || isSawtoothCurtailed);
 
         // True hardware disconnect candidate (V collapsed <= 50V, OR I <= 0.2A without V_oc energization or sawtooth hunting)
         const isDisconnected =
@@ -1423,10 +1463,14 @@ export function analyzeStringAnomalies(
         explanationNotes = `Grid Overvoltage Derating — AC grid phase voltage reached ${peakAcV.toFixed(1)}V (> ${AC_OVERVOLTAGE_THRESHOLD_V}V statutory threshold) while String #${strObj.string_index} throttled to ${meanCurr.toFixed(1)}A (V_dc ${meanVolt.toFixed(0)}V). Inverter is protecting against high utility voltage, not a roof DC fault.`;
         recommendedAction = `No roof hardware dispatch required. Monitor utility AC voltage stability; if persistent, coordinate grid transformer tap / overvoltage limit review with client.`;
       } else if (finalType === "mppt_curtailed") {
+        const loadFollowDetail =
+          inverterIsExportCurtailed && !histObj?.isSawtoothHunting
+            ? " Zero-Export Load-Following active on sibling MPPT channels."
+            : "";
         const sawtoothDetail = histObj?.isSawtoothHunting
           ? ` Sawtooth hunting detected (${histObj.sawtoothCycles24h} drop/recovery cycles in last 24h).`
           : "";
-        explanationNotes = `MPPT Curtailed / Zero-Export Shedding — Inverter intentionally unloaded String #${strObj.string_index} (I = ${meanCurr.toFixed(1)}A while V_dc remained energized at ${meanVolt.toFixed(0)}V vs ${meanHistVolt.toFixed(0)}V V_mpp).${sawtoothDetail} No field dispatch required.`;
+        explanationNotes = `MPPT Curtailed / Zero-Export Shedding — Inverter intentionally unloaded String #${strObj.string_index} (I = ${meanCurr.toFixed(1)}A bleed/idle current while V_dc remained energized at ${meanVolt.toFixed(0)}V vs ${meanHistVolt.toFixed(0)}V V_mpp).${sawtoothDetail}${loadFollowDetail} No field dispatch required.`;
         recommendedAction = `No field dispatch required. Verify zero-export / EPM curtailment setpoint only if curtailment is unexpected.`;
       } else if (finalType === "recurring_structural_shadow") {
         const windowLabel = formatIstMinutes(recurringInfo.midIstMin);
