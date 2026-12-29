@@ -264,6 +264,10 @@ const CURTAILMENT_BLEED_CURRENT_MAX_A = 0.8; // Parasitic sensor bleed ceiling o
 const EXPORT_CURTAILED_IDLE_CURRENT_MAX_A = 1.0; // Sibling bleed ceiling under inverter-wide Zero-Export Load-Following
 const INVERTER_SAWTOOTH_RECOVERY_MIN_A = 4.0;
 const SAWTOOTH_MIN_CYCLES_24H = 2;
+const LATE_AFTERNOON_SHADOW_START_IST = 14.5; // 14:30 IST
+const PEAK_SOLAR_TRACKING_START_IST = 10.0; // 10:00 IST
+const PEAK_SOLAR_PEER_TRACK_TOL = 0.15; // +/-15% of peer median
+const TWO_STRING_SELF_DROP_RATIO = 0.75; // >= 25% below own 30d baseline on 2-string inverters
 
 async function analyzeStringsForAnomalies(
   supabase: any,
@@ -646,13 +650,62 @@ async function analyzeStringsForAnomalies(
   );
   const peerMedianVoltage = calcMedianNum(activeStList.map((st) => st.voltage_v));
 
-  // If any active string sits in the 0.8A–1.0A bleed band, load 24h inverter history to check
-  // Rule 2 (inverterIsExportCurtailed: any sibling sawtoothed <=0.5A -> >=4.0A >=2x in last 24h).
+  // Load 24h inverter history if:
+  // (a) any active string sits in the 0.8A–1.0A export-bleed band, OR
+  // (b) current IST time is >= 14:30 IST (needed to check 10:00-14:30 IST peak-solar peer tracking for late_afternoon_shadow).
   const hasExportBleedCandidate = activeStList.some(
     (st) => st.current_a > CURTAILMENT_BLEED_CURRENT_MAX_A && st.current_a <= EXPORT_CURTAILED_IDLE_CURRENT_MAX_A
   );
-  if (hasExportBleedCandidate) {
+  const isLateAfternoonWindowIST = istHours >= LATE_AFTERNOON_SHADOW_START_IST;
+  if (hasExportBleedCandidate || isLateAfternoonWindowIST) {
     await ensureInverter24hHistoryLoaded();
+  }
+
+  // Refinement 2: 2-string inverter asymmetry guard (no 3-string majority consensus)
+  const totalActiveStrings = activeStList.length;
+  const isTwoStringInverter = totalActiveStrings === 2;
+  const selfDropRatioThreshold = isTwoStringInverter ? TWO_STRING_SELF_DROP_RATIO : 0.80;
+
+  // Refinement 1: Precompute today's 10:00-14:30 IST peak-solar peer tracking ratios when >= 14:30 IST
+  const todayIstDate = new Date(validTelDate.getTime() + 5.5 * 3600_000).toISOString().slice(0, 10);
+  const peakSolarTrackedWithin15Pct = new Set<string>();
+  if (isLateAfternoonWindowIST && invHistoryByStrId.size >= 2) {
+    const byTs = new Map<string, Array<{ sid: string; idx: number; normCurr: number }>>();
+    for (const idx of registeredIndices) {
+      const sid = registeredStringMap[idx];
+      if (!sid) continue;
+      const nf = getNormFactor(idx);
+      for (const p of invHistoryByStrId.get(sid) || []) {
+        const dt = new Date(p.timestamp);
+        if (isNaN(dt.getTime())) continue;
+        const istDt = new Date(dt.getTime() + 5.5 * 3600_000);
+        const pDate = istDt.toISOString().slice(0, 10);
+        const pHr = istDt.getUTCHours() + istDt.getUTCMinutes() / 60;
+        if (pDate !== todayIstDate || pHr < PEAK_SOLAR_TRACKING_START_IST || pHr >= LATE_AFTERNOON_SHADOW_START_IST) {
+          continue;
+        }
+        if (p.voltage_v <= 50 || p.current_a <= 0.2) continue;
+        const bucket = byTs.get(p.timestamp) || [];
+        bucket.push({ sid, idx, normCurr: p.current_a * nf });
+        byTs.set(p.timestamp, bucket);
+      }
+    }
+    const ratiosBySid = new Map<string, number[]>();
+    for (const bucket of byTs.values()) {
+      if (bucket.length < 2) continue;
+      const pm = calcMedianNum(bucket.map((b) => b.normCurr));
+      if (pm < 2.0) continue;
+      for (const b of bucket) {
+        const list = ratiosBySid.get(b.sid) || [];
+        list.push(b.normCurr / pm);
+        ratiosBySid.set(b.sid, list);
+      }
+    }
+    for (const [sid, ratios] of ratiosBySid.entries()) {
+      if (ratios.length >= 1 && Math.abs(calcMedianNum(ratios) - 1.0) <= PEAK_SOLAR_PEER_TRACK_TOL) {
+        peakSolarTrackedWithin15Pct.add(sid);
+      }
+    }
   }
 
   const anomalousStrings: Array<{
@@ -700,25 +753,43 @@ async function analyzeStringsForAnomalies(
         ? Number(base?.expected_current_ratio)
         : 1.0;
 
-    // 2. If string has a technician design override OR is operating normally within its own 30d self-baseline
-    //    (I >= 0.80 * histCurr AND V >= 0.88 * histVolt), do NOT flag static peer asymmetry as a fault!
-    const selfCurrDrop20Pct = histCurr >= 1.5 && st.current_a < 0.80 * histCurr;
+    // Refinement 1: Late-Afternoon Structural Shadow suppression (>= 14:30 IST)
+    // If string tracked within +/-15% of peer median during 10:00-14:30 IST today and only dropped after 14:30 IST
+    // (without collapsed voltage <= 50V or open-circuit current <= 0.2A), suppress hardware underperformance alert.
+    if (
+      isLateAfternoonWindowIST &&
+      sid &&
+      peakSolarTrackedWithin15Pct.has(sid) &&
+      st.voltage_v > 50 &&
+      st.current_a > 0.2
+    ) {
+      continue;
+    }
+
+    // 2. If string has a technician design override, is on a 2-string inverter (requiring >= 25% drop below own 30d self-baseline),
+    //    OR is operating normally within its own 30d self-baseline, do NOT flag static peer asymmetry as a fault!
+    const selfCurrDropThreshold = histCurr >= 1.5 && st.current_a < selfDropRatioThreshold * histCurr;
     const selfVoltDroop =
       histVolt >= 180 &&
       histVolt - st.voltage_v >= 35 &&
-      st.voltage_v < 0.88 * histVolt &&
+      st.voltage_v < (isTwoStringInverter ? TWO_STRING_SELF_DROP_RATIO : 0.88) * histVolt &&
       (peerMedianVoltage >= 100 && peerHistoricalMedianVoltage >= 100
         ? st.voltage_v / histVolt < peerMedianVoltage / peerHistoricalMedianVoltage - 0.10
         : true);
 
     if (hasDesignOverride) {
-      if (!selfCurrDrop20Pct && !(histVolt >= 180 && st.voltage_v < 0.80 * histVolt)) {
+      if (!selfCurrDropThreshold && !(histVolt >= 180 && st.voltage_v < selfDropRatioThreshold * histVolt)) {
+        continue;
+      }
+    } else if (isTwoStringInverter && (histCurr >= 1.5 || histVolt >= 180)) {
+      // Refinement 2: 2-string inverter guard — require >= 25% drop below own 30d self-baseline
+      if (!selfCurrDropThreshold && !selfVoltDroop) {
         continue;
       }
     } else if (histCurr >= 1.5 && histVolt >= 100) {
       // Chronic design asymmetry check: if string matches its own 30d active self-baseline (within +/-20% I and +/-12% V),
       // static gap vs peers is physical string length / orientation design, not a live fault.
-      if (!selfCurrDrop20Pct && !selfVoltDroop) {
+      if (!selfCurrDropThreshold && !selfVoltDroop) {
         continue;
       }
     }

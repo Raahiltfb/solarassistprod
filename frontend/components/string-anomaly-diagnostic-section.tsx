@@ -73,6 +73,7 @@ export function StringAnomalyDiagnosticSection({
     sustained_underperformance: "Sustained Underperformance",
     transient_shadow: "Transient Shadow",
     recurring_structural_shadow: "Recurring Structural Shadow",
+    late_afternoon_shadow: "Late-Afternoon Shadow",
     mppt_curtailed: "MPPT Curtailed / Export Limit",
     grid_overvoltage_derating: "Grid Overvoltage Derating",
     voltage_droop: "Voltage Droop / Collapse",

@@ -83,6 +83,7 @@ export function compareInvertersDiagnostic(
     "inverter_offline",
     "mppt_curtailed",
     "recurring_structural_shadow",
+    "late_afternoon_shadow",
     "transient_shadow",
     "grid_overvoltage_derating",
     "global_low_production",

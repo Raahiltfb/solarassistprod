@@ -340,6 +340,103 @@ test("Rule 2 negative: Without inverter-wide sawtooth hunting, a string stuck at
   assert.equal(anom?.type, "sustained_underperformance");
 });
 
+test("Refinement 1: Late-afternoon drop (>= 14:30 IST) after tracking within ±15% during 10:00–14:30 IST classifies as late_afternoon_shadow (info, MONITOR)", () => {
+  const strings: StringMeta[] = [
+    { id: "la1", inverter_id: INV.id, string_index: 1, historical_baseline_current_a: 9.0, historical_baseline_voltage_v: 590, historical_p90_current_a: 10.0 },
+    { id: "la2", inverter_id: INV.id, string_index: 2, historical_baseline_current_a: 9.1, historical_baseline_voltage_v: 592, historical_p90_current_a: 10.1 },
+    { id: "la3", inverter_id: INV.id, string_index: 3, historical_baseline_current_a: 8.9, historical_baseline_voltage_v: 590, historical_p90_current_a: 9.9 },
+  ];
+  const tel: StringTelemetryPoint[] = [];
+  // Peak solar 11:00–13:00 IST (05:30–07:30 UTC): all 3 strings track ~9.0A (within ±15%)
+  const peakStart = new Date("2026-12-28T05:30:00.000Z").getTime();
+  for (let i = 0; i < 6; i++) {
+    const ts = new Date(peakStart + i * 15 * 60_000).toISOString();
+    tel.push(
+      { string_id: "la1", timestamp: ts, current_a: 9.0, voltage_v: 590, power_kw: 5.31 },
+      { string_id: "la2", timestamp: ts, current_a: 9.1, voltage_v: 592, power_kw: 5.39 },
+      { string_id: "la3", timestamp: ts, current_a: 8.8, voltage_v: 590, power_kw: 5.19 }
+    );
+  }
+  // Late afternoon 14:45–16:00 IST (09:15–10:30 UTC): la3 drops to 3.0A due to parapet shadow without recovering
+  const pmStart = new Date("2026-12-28T09:15:00.000Z").getTime();
+  for (let i = 0; i < 6; i++) {
+    const ts = new Date(pmStart + i * 15 * 60_000).toISOString();
+    tel.push(
+      { string_id: "la1", timestamp: ts, current_a: 7.2, voltage_v: 585, power_kw: 4.21 },
+      { string_id: "la2", timestamp: ts, current_a: 7.1, voltage_v: 585, power_kw: 4.15 },
+      { string_id: "la3", timestamp: ts, current_a: 2.8, voltage_v: 560, power_kw: 1.57 }
+    );
+  }
+  const res = analyzeStringAnomalies(tel, strings, [INV], [SITE]);
+  const anom = res.find((a) => a.string_id === "la3");
+  assert.ok(anom, "Expected late_afternoon_shadow on la3");
+  assert.equal(anom?.type, "late_afternoon_shadow");
+  assert.equal(anom?.severity, "info");
+  assert.equal(anom?.action_recommendation, "MONITOR");
+  assert.equal(anom?.requires_technician, false);
+});
+
+test("Refinement 1 negative: Collapsed voltage (<= 50V / 0.1A) after 14:30 IST still flags string_disconnected (critical)", () => {
+  const strings: StringMeta[] = [
+    { id: "lc1", inverter_id: INV.id, string_index: 1, historical_baseline_current_a: 9.0, historical_baseline_voltage_v: 590, historical_p90_current_a: 10.0 },
+    { id: "lc2", inverter_id: INV.id, string_index: 2, historical_baseline_current_a: 9.1, historical_baseline_voltage_v: 592, historical_p90_current_a: 10.1 },
+    { id: "lc3", inverter_id: INV.id, string_index: 3, historical_baseline_current_a: 8.9, historical_baseline_voltage_v: 590, historical_p90_current_a: 9.9 },
+  ];
+  const tel: StringTelemetryPoint[] = [];
+  const peakStart = new Date("2026-12-28T05:30:00.000Z").getTime();
+  for (let i = 0; i < 4; i++) {
+    const ts = new Date(peakStart + i * 15 * 60_000).toISOString();
+    tel.push(
+      { string_id: "lc1", timestamp: ts, current_a: 9.0, voltage_v: 590, power_kw: 5.31 },
+      { string_id: "lc2", timestamp: ts, current_a: 9.1, voltage_v: 592, power_kw: 5.39 },
+      { string_id: "lc3", timestamp: ts, current_a: 8.9, voltage_v: 590, power_kw: 5.25 }
+    );
+  }
+  const pmStart = new Date("2026-12-28T09:15:00.000Z").getTime(); // 14:45 IST
+  for (let i = 0; i < 5; i++) {
+    const ts = new Date(pmStart + i * 15 * 60_000).toISOString();
+    tel.push(
+      { string_id: "lc1", timestamp: ts, current_a: 7.2, voltage_v: 585, power_kw: 4.21 },
+      { string_id: "lc2", timestamp: ts, current_a: 7.1, voltage_v: 585, power_kw: 4.15 },
+      { string_id: "lc3", timestamp: ts, current_a: 0.1, voltage_v: 35, power_kw: 0.003 }
+    );
+  }
+  const res = analyzeStringAnomalies(tel, strings, [INV], [SITE]);
+  const anom = res.find((a) => a.string_id === "lc3");
+  assert.ok(anom, "Expected string_disconnected for 35V collapsed string after 14:30 IST");
+  assert.equal(anom?.type, "string_disconnected");
+  assert.equal(anom?.severity, "critical");
+  assert.equal(anom?.requires_technician, true);
+});
+
+test("Refinement 2: 2-string inverter with 15 panels (MPPT 1) vs 10 panels (MPPT 2) produces ZERO false alerts when within 25% of own 30d baseline", () => {
+  const strings: StringMeta[] = [
+    { id: "two1", inverter_id: INV.id, string_index: 1, historical_baseline_current_a: 10.0, historical_baseline_voltage_v: 600, historical_p90_current_a: 11.0 },
+    { id: "two2", inverter_id: INV.id, string_index: 2, historical_baseline_current_a: 6.5, historical_baseline_voltage_v: 400, historical_p90_current_a: 7.2 },
+  ];
+  const tel = makeSeries([
+    { string_id: "two1", current_a: 10.0, voltage_v: 600 },
+    { string_id: "two2", current_a: 5.5, voltage_v: 390 }, // ~15% below own 30d 6.5A baseline (< 25%), ~45% below peer 10A
+  ], 8);
+  const res = analyzeStringAnomalies(tel, strings, [INV], [SITE]);
+  assert.equal(res.filter((a) => a.string_id === "two2").length, 0, "2-string asymmetric inverter must not false-alert when < 25% below own 30d baseline");
+});
+
+test("Refinement 2 negative: 2-string inverter DOES flag sustained_underperformance when string drops >= 25% below its own 30d active self-baseline", () => {
+  const strings: StringMeta[] = [
+    { id: "twoA", inverter_id: INV.id, string_index: 1, historical_baseline_current_a: 10.0, historical_baseline_voltage_v: 600, historical_p90_current_a: 11.0 },
+    { id: "twoB", inverter_id: INV.id, string_index: 2, historical_baseline_current_a: 6.5, historical_baseline_voltage_v: 400, historical_p90_current_a: 7.2 },
+  ];
+  const tel = makeSeries([
+    { string_id: "twoA", current_a: 10.0, voltage_v: 600 },
+    { string_id: "twoB", current_a: 4.0, voltage_v: 395 }, // 38% below own 30d 6.5A baseline (>= 25%!)
+  ], 8);
+  const res = analyzeStringAnomalies(tel, strings, [INV], [SITE]);
+  const anom = res.find((a) => a.string_id === "twoB");
+  assert.ok(anom, "Expected sustained_underperformance when 2-string inverter drops >= 25% below own 30d baseline");
+  assert.equal(anom?.type, "sustained_underperformance");
+});
+
 console.log(`\n========================================`);
 console.log(`STRING ASYMMETRY SUITE: ${passed} passed, ${failed} failed`);
 console.log(`========================================\n`);

@@ -628,6 +628,8 @@ export function StringAnalyticsSection({
                           ? "CURTAILED"
                           : anomaly.type === "recurring_structural_shadow"
                           ? "RECURRING SHADOW"
+                          : anomaly.type === "late_afternoon_shadow"
+                          ? "LATE-PM SHADOW"
                           : anomaly.type === "grid_overvoltage_derating"
                           ? "GRID OVERVOLTAGE"
                           : isVoltageCollapse

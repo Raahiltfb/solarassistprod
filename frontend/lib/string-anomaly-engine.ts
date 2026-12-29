@@ -5,6 +5,7 @@ export type AnomalyType =
   | "sustained_underperformance"
   | "transient_shadow"
   | "recurring_structural_shadow"
+  | "late_afternoon_shadow"
   | "mppt_curtailed"
   | "grid_overvoltage_derating"
   | "voltage_droop"
@@ -19,6 +20,7 @@ export function isNonDispatchAnomaly(type: AnomalyType): boolean {
   return (
     type === "mppt_curtailed" ||
     type === "recurring_structural_shadow" ||
+    type === "late_afternoon_shadow" ||
     type === "transient_shadow" ||
     type === "grid_overvoltage_derating" ||
     type === "global_low_production"
@@ -164,6 +166,13 @@ export const SINGLE_1P_VOLTAGE_MATCH_TOL = 0.12;
 export const CHRONIC_ASYMMETRY_BAND_TOL = 0.10;
 export const CHRONIC_ASYMMETRY_MIN_STABILITY = 0.80;
 export const CHRONIC_ASYMMETRY_SELF_DROP_RATIO = 0.80; // >= 20% below own 30d baseline
+// Refinement 1 & 2: Late-afternoon structural shadow & 2-string inverter asymmetry guard
+export const LATE_AFTERNOON_SHADOW_START_IST = 14.5; // 14:30 IST
+export const PEAK_SOLAR_TRACKING_START_IST = 10.0; // 10:00 IST
+export const PEAK_SOLAR_TRACKING_END_IST = 14.5; // 14:30 IST
+export const PEAK_SOLAR_PEER_TRACK_TOL = 0.15; // +/-15% of peer median
+export const TWO_STRING_ASYMMETRY_BAND_TOL = 0.18; // widened +/-18% band on 2-string inverters
+export const TWO_STRING_SELF_DROP_RATIO = 0.75; // >= 25% below own 30d baseline on 2-string inverters
 
 export function calculateMedian(numbers: number[]): number {
   if (numbers.length === 0) return 0;
@@ -674,18 +683,25 @@ export function analyzeStringAnomalies(
       (s) => (stringHistoricalMap.get(s.id)?.exportSawtoothCycles24h || 0) >= SAWTOOTH_MIN_CYCLES_24H
     );
 
-    // ── Upgrade 3: Chronic Design Asymmetry Pre-Pass ──
-    // Identify strings whose current ratio (I / peerMedianI) or voltage ratio (V / peerMedianV)
-    // has remained stably within +/-10% across >= 80% of active daylight samples (over 7+ days,
-    // or matching its persisted 30-day active baseline ratio when inspecting a shorter 36-72h slice).
+    // ── Upgrade 3 & Refinement 2: Chronic Design Asymmetry Pre-Pass + Peak-Solar Peer Tracking (Refinement 1) ──
+    const invAllStrings = stringsByInverter.get(invId) || [];
+    const totalActiveStrings = invAllStrings.filter((s) => stringHistoricalMap.get(s.id)?.hasActiveHistory).length;
+    const isTwoStringInverter = totalActiveStrings === 2;
+    const asymBandTol = isTwoStringInverter ? TWO_STRING_ASYMMETRY_BAND_TOL : CHRONIC_ASYMMETRY_BAND_TOL;
+    const selfDropRatioThreshold = isTwoStringInverter ? TWO_STRING_SELF_DROP_RATIO : CHRONIC_ASYMMETRY_SELF_DROP_RATIO;
+
     const currRatioSamplesByStr = new Map<string, Array<{ ratio: number; istDate: string }>>();
     const voltRatioSamplesByStr = new Map<string, Array<{ ratio: number; istDate: string }>>();
+    // Refinement 1: Track per-string, per-IST-day peak solar (10:00-14:30 IST) current ratios vs peer median
+    const peakSolarRatiosByStrDay = new Map<string, number[]>();
 
     for (const ts of timestamps) {
       const readings = timeMap.get(ts)!;
       if (readings.length < 2) continue;
       const istInfo = getIstParts(ts);
       const istDate = istInfo?.istDate || ts.slice(0, 10);
+      const istHr = istInfo?.istHour ?? -1;
+      const isPeakSolarTracking = istHr >= PEAK_SOLAR_TRACKING_START_IST && istHr < PEAK_SOLAR_TRACKING_END_IST;
       const activeR = readings.filter((r) => (r.point.voltage_v || 0) > 50);
       const normCurrs = activeR
         .map((r) => {
@@ -705,9 +721,17 @@ export function analyzeStringAnomalies(
         const v = Number(r.point.voltage_v || 0);
         const nf = stringMultiplierMap.get(r.string_id)?.normFactor ?? 1.0;
         if (pmCurr >= 2.0 && rawC > 0.2 && v > 50) {
+          const ratio = (rawC * nf) / pmCurr;
           const list = currRatioSamplesByStr.get(r.string_id) || [];
-          list.push({ ratio: (rawC * nf) / pmCurr, istDate });
+          list.push({ ratio, istDate });
           currRatioSamplesByStr.set(r.string_id, list);
+
+          if (isPeakSolarTracking) {
+            const pkKey = `${r.string_id}:${istDate}`;
+            const pkList = peakSolarRatiosByStrDay.get(pkKey) || [];
+            pkList.push(ratio);
+            peakSolarRatiosByStrDay.set(pkKey, pkList);
+          }
         }
         if (pmVolt >= 180 && v > 50) {
           const list = voltRatioSamplesByStr.get(r.string_id) || [];
@@ -743,7 +767,7 @@ export function analyzeStringAnomalies(
         medianCurrentRatio = medR;
         if (medR >= 0.15 && medR <= 0.90) {
           const inBandCount = cSamples.filter(
-            (x) => Math.abs(x.ratio - medR) <= CHRONIC_ASYMMETRY_BAND_TOL * medR
+            (x) => Math.abs(x.ratio - medR) <= asymBandTol * medR
           ).length;
           const stability = inBandCount / cSamples.length;
           const distinctDays = new Set(cSamples.map((x) => x.istDate)).size;
@@ -754,7 +778,7 @@ export function analyzeStringAnomalies(
               : 0;
           const matches30dBaseline =
             histRatio > 0 &&
-            Math.abs(histRatio - medR) <= CHRONIC_ASYMMETRY_BAND_TOL * Math.max(medR, histRatio);
+            Math.abs(histRatio - medR) <= asymBandTol * Math.max(medR, histRatio);
 
           if (stability >= CHRONIC_ASYMMETRY_MIN_STABILITY && (distinctDays >= 7 || matches30dBaseline)) {
             isChronicCurrentAsymmetry = true;
@@ -771,7 +795,7 @@ export function analyzeStringAnomalies(
         medianVoltageRatio = medV;
         if (medV >= 0.25 && medV <= 0.92) {
           const inBandCount = vSamples.filter(
-            (x) => Math.abs(x.ratio - medV) <= CHRONIC_ASYMMETRY_BAND_TOL * medV
+            (x) => Math.abs(x.ratio - medV) <= asymBandTol * medV
           ).length;
           const stability = inBandCount / vSamples.length;
           const distinctDays = new Set(vSamples.map((x) => x.istDate)).size;
@@ -782,7 +806,7 @@ export function analyzeStringAnomalies(
               : 0;
           const matches30dVBaseline =
             histVRatio > 0 &&
-            Math.abs(histVRatio - medV) <= CHRONIC_ASYMMETRY_BAND_TOL * Math.max(medV, histVRatio);
+            Math.abs(histVRatio - medV) <= asymBandTol * Math.max(medV, histVRatio);
 
           if (stability >= CHRONIC_ASYMMETRY_MIN_STABILITY && (distinctDays >= 7 || matches30dVBaseline)) {
             isChronicVoltageAsymmetry = true;
@@ -1068,11 +1092,12 @@ export function analyzeStringAnomalies(
           peerDropAbsNorm >= 1.0 &&
           currNorm < 0.75 * peerMedianNormCurrent;
 
-        // Severe Peer Current Deficit Override (suppressed for chronic asymmetric designs / calibrated strings
-        // unless they ALSO drop >= 20% below their own 30-day self-baseline!)
-        const isSelfCurrDrop20Pct =
-          histCurrentRaw >= 1.5 && currRaw < CHRONIC_ASYMMETRY_SELF_DROP_RATIO * histCurrentRaw;
+        // Severe Peer Current Deficit Override (suppressed for chronic asymmetric designs, calibrated strings,
+        // and 2-string inverters unless they drop >= 20% [or >= 25% on 2-string inverters] below their own 30d self-baseline!)
+        const isSelfCurrDropThreshold =
+          histCurrentRaw >= 1.5 && currRaw < selfDropRatioThreshold * histCurrentRaw;
         const isSeverePeerCurrDeficit =
+          !isTwoStringInverter &&
           !asymInfo.isChronicCurrentAsymmetry &&
           !hasDesignOverride &&
           peerMedianNormCurrent >= 2.0 &&
@@ -1100,9 +1125,9 @@ export function analyzeStringAnomalies(
         const passesPeerTempSanityCheck = hasPeerTempReference
           ? volt / histVoltage < peerMedianVoltage / peerHistoricalMedianVoltage - VOLTAGE_DROOP_PEER_TEMP_MARGIN
           : true;
-        const isSelfVoltDrop20Pct =
+        const isSelfVoltDropThreshold =
           histVoltage >= VOLTAGE_DROOP_MIN_HIST_V &&
-          volt < CHRONIC_ASYMMETRY_SELF_DROP_RATIO * histVoltage;
+          volt < selfDropRatioThreshold * histVoltage;
 
         // Metric 3: Expected Target Variance (normalized)
         const isExpCurrDev =
@@ -1153,12 +1178,15 @@ export function analyzeStringAnomalies(
           peerMedianNormCurrent >= 2.0 &&
           histCurrentRaw >= 1.5;
 
-        // Upgrade 3 & 4 Guardrail: Asymmetric / calibrated strings only emit underperformance or voltage_droop
-        // when they drop >= 20% below their OWN 30-day self-baseline.
+        // Upgrade 3 & 4 + Refinement 2 Guardrail:
+        // - Asymmetric / calibrated strings require >= 20% drop below own 30d self-baseline.
+        // - 2-string inverters (no 3-string majority consensus) ALWAYS require >= 25% drop below own 30d self-baseline.
         const allowUnderperfForDesign =
-          !(asymInfo.isChronicCurrentAsymmetry || hasDesignOverride) || isSelfCurrDrop20Pct;
+          !(isTwoStringInverter || asymInfo.isChronicCurrentAsymmetry || hasDesignOverride) ||
+          isSelfCurrDropThreshold;
         const allowVoltDroopForDesign =
-          !(asymInfo.isChronicVoltageAsymmetry || hasDesignOverride) || isSelfVoltDrop20Pct;
+          !(isTwoStringInverter || asymInfo.isChronicVoltageAsymmetry || hasDesignOverride) ||
+          isSelfVoltDropThreshold;
 
         if (isSevereVoltageCollapse) {
           detectedType = "voltage_droop";
@@ -1171,7 +1199,9 @@ export function analyzeStringAnomalies(
           allowUnderperfForDesign &&
           ((isPeerCurrDev && isHistCurrDev && isExpCurrDev) ||
             isSeverePeerCurrDeficit ||
-            ((asymInfo.isChronicCurrentAsymmetry || hasDesignOverride) && isSelfCurrDrop20Pct && histDropAbsNorm >= 1.0))
+            ((isTwoStringInverter || asymInfo.isChronicCurrentAsymmetry || hasDesignOverride) &&
+              isSelfCurrDropThreshold &&
+              histDropAbsNorm >= 1.0))
         ) {
           detectedType = "sustained_underperformance";
         } else if (
@@ -1408,6 +1438,32 @@ export function analyzeStringAnomalies(
         requiresTechnician = true;
       }
 
+      // Refinement 1: Late-Afternoon Structural Shadow Window (>= 14:30 IST)
+      // If string tracked within +/-15% of peer median during peak solar hours (10:00-14:30 IST)
+      // and only dropped after 14:30 IST without severe voltage collapse or dead open-circuit, classify as late_afternoon_shadow.
+      const streakFirstIst = getIstParts(streak.firstTs);
+      const isCollapsedOrDead =
+        isVoltageCollapseFault ||
+        meanVolt <= 50 ||
+        (meanCurr <= 0.2 && meanHistVolt >= 100 && meanVolt < CURTAILMENT_VOC_RATIO * meanHistVolt);
+      if (
+        !isCollapsedOrDead &&
+        streakFirstIst &&
+        streakFirstIst.istHour >= LATE_AFTERNOON_SHADOW_START_IST &&
+        (finalType === "sustained_underperformance" || finalType === "voltage_droop")
+      ) {
+        const peakRatios = peakSolarRatiosByStrDay.get(`${strId}:${streakFirstIst.istDate}`) || [];
+        if (peakRatios.length >= 1) {
+          const medPeakRatio = calculateMedian(peakRatios);
+          if (Math.abs(medPeakRatio - 1.0) <= PEAK_SOLAR_PEER_TRACK_TOL) {
+            finalType = "late_afternoon_shadow";
+            severity = "info";
+            action = "MONITOR";
+            requiresTechnician = false;
+          }
+        }
+      }
+
       // Upgrade 5: Reclassify dip / curtailment / energized disconnect as Grid Overvoltage Derating if AC > 253V
       if (
         isGridOvervoltage &&
@@ -1444,7 +1500,9 @@ export function analyzeStringAnomalies(
       const actualPowerKw = (meanCurr * meanVolt) / 1000.0;
       const deltaPowerKw = Math.max(0, expectedPowerKw - actualPowerKw);
       const estLossKwh =
-        finalType === "mppt_curtailed" || finalType === "recurring_structural_shadow"
+        finalType === "mppt_curtailed" ||
+        finalType === "recurring_structural_shadow" ||
+        finalType === "late_afternoon_shadow"
           ? 0
           : Math.round(deltaPowerKw * durationHours * 100) / 100;
       const estLossInr = Math.round(estLossKwh * 7.5);
@@ -1472,6 +1530,9 @@ export function analyzeStringAnomalies(
           : "";
         explanationNotes = `MPPT Curtailed / Zero-Export Shedding — Inverter intentionally unloaded String #${strObj.string_index} (I = ${meanCurr.toFixed(1)}A bleed/idle current while V_dc remained energized at ${meanVolt.toFixed(0)}V vs ${meanHistVolt.toFixed(0)}V V_mpp).${sawtoothDetail}${loadFollowDetail} No field dispatch required.`;
         recommendedAction = `No field dispatch required. Verify zero-export / EPM curtailment setpoint only if curtailment is unexpected.`;
+      } else if (finalType === "late_afternoon_shadow") {
+        explanationNotes = `Late-Afternoon Structural Shadow — String #${strObj.string_index} tracked within ±15% of sibling peers during peak solar hours (10:00–14:30 IST) and only dropped after 14:30 IST (avg ${meanCurr.toFixed(1)}A / ${meanVolt.toFixed(0)}V). Typical late-afternoon parapet, wall, or neighboring building shadow — not a hardware fault.`;
+        recommendedAction = `Auto-suppressed late-afternoon structural shadow — no technician dispatch required.`;
       } else if (finalType === "recurring_structural_shadow") {
         const windowLabel = formatIstMinutes(recurringInfo.midIstMin);
         explanationNotes = `Recurring Structural Shadow — String #${strObj.string_index} dipped ${Math.abs(devPct)}% (${reportedDurationMins} mins) around ${windowLabel}, matching a recurring shadow pattern on ${recurringInfo.matchedDays} of the last 7 days (parapet/tank/building shadow).`;
