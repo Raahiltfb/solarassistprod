@@ -125,6 +125,7 @@ export interface CleaningLocation {
   gate_contact_phone?: string | null;
   gate_rejection_count?: number | null;
   last_gate_rejection_weekday?: number | null;
+  requires_all_region_teams?: boolean;
   governance_mode?: "consolidated_owner" | "society_multi_resident";
   approver_client_id?: string | null;
   created_at: string;

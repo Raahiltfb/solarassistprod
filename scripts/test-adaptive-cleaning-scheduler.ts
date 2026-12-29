@@ -388,7 +388,133 @@ test("9. T-24h Pre-Confirm HMAC token validates genuine tokens and rejects tampe
   assert.equal(verifyPreConfirmToken(visitId, "confirm", "00000000000000000000000000000000"), false);
 });
 
-console.log(`\nTotal passed: ${passed}/9\n`);
+test("10. Fixed anchors are preserved and soft windows (Jan 1-7) guarantee placement inside window", () => {
+  const anchoredSite = makeSite({
+    id: "s-anchor",
+    name: "Anchored Roof",
+    last_cleaned_on: "2026-12-06",
+    capacity_kwp: 40,
+  });
+  const windowedSite = makeSite({
+    id: "s-win",
+    name: "First Week Promise",
+    last_cleaned_on: "2026-12-18", // natural due would be Jan 17, but soft window forces Jan 1-7
+    capacity_kwp: 30,
+  });
+  const teamA = makeTeam({ id: "t-a", name: "Team A", team_pod_type: "core_amc" });
+
+  const plan = generateMonthlyCleaningPlan({
+    year: 2027,
+    month: 1,
+    sites: [anchoredSite, windowedSite],
+    rules: [makeRule("s-anchor"), makeRule("s-win")],
+    teams: [teamA],
+    existingVisits: [
+      {
+        site_id: "s-anchor",
+        visit_sequence_in_month: 1,
+        target_due_date: "2027-01-05",
+        scheduled_date: "2027-01-04",
+        assigned_team_id: "t-a",
+        status: "published",
+        estimated_cleaning_mins: 120,
+        estimated_travel_mins: 20,
+        estimated_distance_km: 5,
+      },
+      {
+        site_id: "s-win",
+        visit_sequence_in_month: 1,
+        target_due_date: "2027-01-05",
+        scheduled_date: null,
+        assigned_team_id: null,
+        status: "required",
+        window_start_date: "2027-01-01",
+        window_end_date: "2027-01-07",
+      },
+    ],
+  });
+
+  const anchorA = plan.assignments.find((a) => a.site_id === "s-anchor");
+  assert.ok(anchorA);
+  assert.equal(anchorA.scheduled_date, "2027-01-04", "Fixed anchor date must never be overwritten");
+  assert.equal(anchorA.team_id, "t-a");
+
+  const winA = plan.assignments.find((a) => a.site_id === "s-win");
+  assert.ok(winA);
+  assert.ok(
+    winA.scheduled_date >= "2027-01-01" && winA.scheduled_date <= "2027-01-07",
+    `Soft-windowed site must be placed within Jan 1-7, got ${winA.scheduled_date}`
+  );
+});
+
+test("11. All-Crew Swarm Day locks all active Mumbai core_amc/heavy_ci teams simultaneously", () => {
+  const swarmSite = makeSite({
+    id: "s-swarm",
+    name: "Mega One-Off Swarm",
+    last_cleaned_on: "2026-12-06",
+    capacity_kwp: 500,
+  });
+  const teams = [
+    makeTeam({ id: "t-m1", name: "Team A", team_pod_type: "core_amc" }),
+    makeTeam({ id: "t-m2", name: "Team B", team_pod_type: "heavy_ci" }),
+    makeTeam({ id: "t-pune", name: "Team Pune", team_pod_type: "pune_regional" }),
+    makeTeam({ id: "t-f", name: "Team F (Nilesh)", team_pod_type: "core_amc" }),
+  ];
+
+  const plan = generateMonthlyCleaningPlan({
+    year: 2027,
+    month: 1,
+    sites: [swarmSite],
+    rules: [makeRule("s-swarm")],
+    teams,
+    existingVisits: [
+      {
+        site_id: "s-swarm",
+        visit_sequence_in_month: 1,
+        target_due_date: "2027-01-05",
+        scheduled_date: null,
+        assigned_team_id: null,
+        status: "required",
+        requires_all_region_teams: true,
+      },
+    ],
+  });
+
+  const swarmAssigns = plan.assignments.filter((a) => a.site_id === "s-swarm");
+  assert.equal(swarmAssigns.length, 2, "Only Mumbai core_amc/heavy_ci teams participate in swarm");
+  assert.deepEqual(
+    swarmAssigns.map((a) => a.team_id).sort(),
+    ["t-m1", "t-m2"],
+    "Pune regional and Team F (Nilesh) must not be pulled into Mumbai swarm"
+  );
+  assert.equal(
+    new Set(swarmAssigns.map((a) => a.scheduled_date)).size,
+    1,
+    "All Mumbai swarm teams must be locked on the exact same date"
+  );
+});
+
+test("12. Exclusive Team F (Nilesh Morya) <-> Ramdev Lock", () => {
+  const ramdev = makeSite({ id: "s-ramdev", name: "Ramdev Society", last_cleaned_on: "2026-12-06" });
+  const other = makeSite({ id: "s-other", name: "Maxima CHS", last_cleaned_on: "2026-12-06" });
+  const teamA = makeTeam({ id: "t-a", name: "Team A", team_pod_type: "core_amc" });
+  const teamF = makeTeam({ id: "t-f", name: "Team F", team_pod_type: "core_amc" });
+
+  const plan = generateMonthlyCleaningPlan({
+    year: 2027,
+    month: 1,
+    sites: [ramdev, other],
+    rules: [makeRule("s-ramdev"), makeRule("s-other")],
+    teams: [teamA, teamF],
+  });
+
+  const ramdevAssign = plan.assignments.find((a) => a.site_id === "s-ramdev");
+  const otherAssign = plan.assignments.find((a) => a.site_id === "s-other");
+  assert.equal(ramdevAssign?.team_id, "t-f", "Ramdev must be exclusively assigned to Team F");
+  assert.equal(otherAssign?.team_id, "t-a", "Non-Ramdev sites must never be assigned to Team F");
+});
+
+console.log(`\nTotal passed: ${passed}/12\n`);
 if (process.exitCode && process.exitCode !== 0) {
   process.exit(1);
 }

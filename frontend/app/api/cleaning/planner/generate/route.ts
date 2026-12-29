@@ -51,21 +51,29 @@ export async function POST(req: Request) {
     const usePrevTemplate = body.use_previous_month_template !== false;
     const prevYear = month === 1 ? year - 1 : year;
     const prevMonth = month === 1 ? 12 : month - 1;
+    const cyclePeriod = `${year}-${String(month).padStart(2, "0")}`;
 
-    // 2. Fetch Sites, Rules, Teams, Locations, and Previous Month Data
-    const [sitesRes, rulesRes, teamsRes, locationsRes, prevPlanRes, cleaningLogsRes] = await Promise.all([
+    // 2. Fetch Sites, Rules, Teams, Locations, Existing Month Visits, and Previous Month Data
+    const [sitesRes, rulesRes, teamsRes, locationsRes, existingVisitsRes, prevPlanRes, cleaningLogsRes] = await Promise.all([
       sb.from("sites").select("*").eq("org_id", orgId).order("name"),
       sb.from("site_cleaning_rules").select("*"),
       sb.from("technician_teams").select("*, technician_team_members(*, profiles(*))").eq("org_id", orgId).eq("is_active", true),
       sb.from("cleaning_locations").select("*").eq("org_id", orgId),
+      sb.from("cleaning_visits").select("*").eq("org_id", orgId).eq("cycle_period", cyclePeriod),
       sb.from("cleaning_plans").select("*, cleaning_plan_assignments(*)").eq("org_id", orgId).eq("year", prevYear).eq("month", prevMonth).maybeSingle(),
-      sb.from("cleaning_logs").select("*").order("performed_at", { ascending: false }),
+      sb
+        .from("cleaning_logs")
+        .select("*")
+        .neq("is_cycle_complete", false)
+        .neq("attempt_status", "attempted_not_completed")
+        .order("performed_at", { ascending: false }),
     ]);
 
     const sites = sitesRes.data ?? [];
     const rules = rulesRes.data ?? [];
     const teams = teamsRes.data ?? [];
     const locations = locationsRes.data ?? [];
+    const existingVisits = existingVisitsRes.data ?? [];
     const prevPlan = prevPlanRes.data ?? null;
     const cleaningLogs = cleaningLogsRes.data ?? [];
 
@@ -109,13 +117,20 @@ export async function POST(req: Request) {
       }
     }
 
-    // Enhance sites with actual last_cleaned_on if missing
-    const enhancedSites = sites.map((s) => ({
-      ...s,
-      last_cleaned_on: s.last_cleaned_on || null,
-    }));
+    // Ground each site's last_cleaned_on in actual completed cleaning_logs (prevents artificial 1st-of-month pileups)
+    const enhancedSites = sites.map((s) => {
+      const fromLog = latestCleanedMap.get(s.id) || null;
+      const effectiveLast =
+        fromLog && (!s.last_cleaned_on || fromLog > s.last_cleaned_on)
+          ? fromLog
+          : s.last_cleaned_on || null;
+      return {
+        ...s,
+        last_cleaned_on: effectiveLast,
+      };
+    });
 
-    // 3. Run Macro Scheduler
+    // 3. Run Macro Scheduler (preserving committed visits, soft windows, swarm days & Team F lock)
     const result = generateMonthlyCleaningPlan({
       year,
       month,
@@ -123,6 +138,7 @@ export async function POST(req: Request) {
       rules,
       teams,
       locations,
+      existingVisits,
       planningCapacityMins,
       schedulingToleranceDays,
       previousTeamAssignments: previousTeamMap,
@@ -179,10 +195,9 @@ export async function POST(req: Request) {
       }
     }
 
-    // 6. Upsert Canonical `cleaning_visits` in safe batches of 250
-    if (result.proposedVisits && result.proposedVisits.length > 0) {
-      const cyclePeriod = `${year}-${String(month).padStart(2, "0")}`;
-
+    // 6. Upsert Canonical `cleaning_visits` in safe batches of 250 (NEVER overwrite Fixed Anchors)
+    const visitsToUpsert = (result.proposedVisits || []).filter((pv) => !pv.is_fixed_anchor);
+    if (visitsToUpsert.length > 0) {
       // Clear any previous stale unscheduled visits for this cycle_period when generating a fresh complete plan
       await sb
         .from("cleaning_visits")
@@ -191,7 +206,7 @@ export async function POST(req: Request) {
         .eq("cycle_period", cyclePeriod)
         .eq("status", "unscheduled");
 
-      const dbVisits = result.proposedVisits.map((pv) => ({
+      const dbVisits = visitsToUpsert.map((pv) => ({
         org_id: orgId,
         site_id: pv.site_id,
         plan_id: planRow.id,
@@ -208,6 +223,9 @@ export async function POST(req: Request) {
         estimated_cleaning_mins: pv.estimated_cleaning_mins,
         estimated_travel_mins: pv.estimated_travel_mins,
         estimated_distance_km: pv.estimated_distance_km,
+        window_start_date: pv.window_start_date ?? null,
+        window_end_date: pv.window_end_date ?? null,
+        requires_all_region_teams: Boolean(pv.requires_all_region_teams),
         updated_at: new Date().toISOString(),
       }));
 

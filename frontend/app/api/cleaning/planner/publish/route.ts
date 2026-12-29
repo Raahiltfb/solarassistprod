@@ -25,11 +25,28 @@ export async function POST(req: Request) {
     }
 
     const body = await req.json();
-    const { plan_id } = body;
+    const { plan_id, start_date = null, end_date = null, rolling_days = null } = body;
 
     if (!plan_id) {
       return NextResponse.json({ error: "plan_id is required" }, { status: 400 });
     }
+
+    // Optional Rolling 7-Day (or custom date-range) Publish Mode
+    let publishStartDate: string | null =
+      typeof start_date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(start_date) ? start_date : null;
+    let publishEndDate: string | null =
+      typeof end_date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(end_date) ? end_date : null;
+
+    if (!publishEndDate && Number(rolling_days) > 0) {
+      const baseStr =
+        publishStartDate ||
+        new Date(Date.now() + 5.5 * 3600_000).toISOString().slice(0, 10);
+      publishStartDate = baseStr;
+      const endD = new Date(`${baseStr}T12:00:00Z`);
+      endD.setUTCDate(endD.getUTCDate() + Math.max(1, Number(rolling_days)) - 1);
+      publishEndDate = endD.toISOString().slice(0, 10);
+    }
+    const isRollingRangePublish = Boolean(publishStartDate || publishEndDate);
 
     // 1. Fetch Plan Header
     const { data: plan } = await sb.from("cleaning_plans").select("*").eq("id", plan_id).single();
@@ -45,16 +62,32 @@ export async function POST(req: Request) {
       );
     }
 
-    // 2. Fetch Assignments with Team and Site details
-    const { data: assignments } = await sb
+    // 2. Fetch Assignments with Team and Site details (optionally scoped to rolling date range)
+    let assignQuery = sb
       .from("cleaning_plan_assignments")
       .select("*, sites(name, org_id), technician_teams(*, technician_team_members(technician_id))")
       .eq("plan_id", plan_id)
       .order("scheduled_date", { ascending: true })
       .order("sequence_order", { ascending: true });
 
+    if (publishStartDate) {
+      assignQuery = assignQuery.gte("scheduled_date", publishStartDate);
+    }
+    if (publishEndDate) {
+      assignQuery = assignQuery.lte("scheduled_date", publishEndDate);
+    }
+
+    const { data: assignments } = await assignQuery;
+
     if (!assignments || assignments.length === 0) {
-      return NextResponse.json({ error: "No assignments found in this monthly plan to publish." }, { status: 400 });
+      return NextResponse.json(
+        {
+          error: isRollingRangePublish
+            ? `No assignments found between ${publishStartDate || "start"} and ${publishEndDate || "end"} to publish.`
+            : "No assignments found in this monthly plan to publish.",
+        },
+        { status: 400 }
+      );
     }
 
     let publishedWorkOrdersCount = 0;
@@ -176,13 +209,22 @@ export async function POST(req: Request) {
       }
     }
 
-    // 4. Update Canonical cleaning_visits Status to Published
+    // 4. Update Canonical cleaning_visits Status to Published (scoped to rolling window if provided)
     const cyclePeriod = `${plan.year}-${String(plan.month).padStart(2, "0")}`;
-    const { data: visitsToPublish } = await sb
+    let visitsQuery = sb
       .from("cleaning_visits")
       .select("*")
       .eq("plan_id", plan_id)
       .eq("cycle_period", cyclePeriod);
+
+    if (publishStartDate) {
+      visitsQuery = visitsQuery.gte("scheduled_date", publishStartDate);
+    }
+    if (publishEndDate) {
+      visitsQuery = visitsQuery.lte("scheduled_date", publishEndDate);
+    }
+
+    const { data: visitsToPublish } = await visitsQuery;
 
     if (visitsToPublish && visitsToPublish.length > 0) {
       for (const v of visitsToPublish) {
@@ -200,21 +242,39 @@ export async function POST(req: Request) {
       }
     }
 
-    // 5. Update Plan Header Status to Published
-    await sb
-      .from("cleaning_plans")
-      .update({
-        status: "published",
-        published_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", plan_id);
+    // 5. Update Plan Header Status:
+    // In Rolling 7-Day Publish Mode, keep the monthly plan in 'draft' so Weeks 2-4 remain flexible!
+    if (!isRollingRangePublish) {
+      await sb
+        .from("cleaning_plans")
+        .update({
+          status: "published",
+          published_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", plan_id);
+    } else {
+      await sb
+        .from("cleaning_plans")
+        .update({
+          notes: `Rolling horizon published (${publishStartDate || "start"} to ${publishEndDate || "end"}); remaining weeks kept in draft.`,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", plan_id);
+    }
 
     return NextResponse.json({
       success: true,
+      rollingPublish: isRollingRangePublish,
+      publishedRange: isRollingRangePublish
+        ? { start_date: publishStartDate, end_date: publishEndDate }
+        : null,
+      planStatus: isRollingRangePublish ? "draft" : "published",
       publishedWorkOrdersCount,
       updatedWorkOrdersCount,
-      message: `Published ${publishedWorkOrdersCount + updatedWorkOrdersCount} work orders and daily routes for ${assignments.length} assignments.`,
+      message: isRollingRangePublish
+        ? `Published ${publishedWorkOrdersCount + updatedWorkOrdersCount} work orders for ${publishStartDate} to ${publishEndDate} (remaining weeks kept in draft).`
+        : `Published ${publishedWorkOrdersCount + updatedWorkOrdersCount} work orders and daily routes for ${assignments.length} assignments.`,
     });
   } catch (err: any) {
     return NextResponse.json({ error: err?.message || "Server error publishing cleaning plan" }, { status: 500 });

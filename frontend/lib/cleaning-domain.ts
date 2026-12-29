@@ -81,6 +81,9 @@ export interface CleaningVisit {
   pre_visit_confirmed_at?: string | null;
   is_trial_one_off?: boolean;
   rerouted_from_visit_id?: string | null;
+  window_start_date?: string | null;
+  window_end_date?: string | null;
+  requires_all_region_teams?: boolean;
   created_at: string;
   updated_at: string;
   sites?: any;
