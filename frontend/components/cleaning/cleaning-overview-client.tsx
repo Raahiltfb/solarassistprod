@@ -24,6 +24,7 @@ import { BulkRuleDialog } from "@/components/cleaning/bulk-rule-dialog";
 import { SubNav } from "@/components/sub-nav";
 import { CleaningEvidenceLinks } from "@/components/cleaning-evidence-links";
 import { CleaningLogDialog } from "@/components/cleaning/cleaning-log-dialog";
+import { T24hPreFlightCard } from "@/components/cleaning/t24h-preflight-card";
 import { syncScheduledCleaning, computeSiteCleaningOverdue } from "@/lib/cleaning-schedule-sync";
 import {
   CleaningAttemptStatusBadge,
@@ -462,6 +463,9 @@ export function CleaningOverviewClient({
           </CardContent>
         </Card>
       </div>
+
+      {/* T-24h Pre-Flight Confirmation Check */}
+      <T24hPreFlightCard />
 
       {/* Main Tabs */}
       <Tabs defaultValue="canonical" className="space-y-6">

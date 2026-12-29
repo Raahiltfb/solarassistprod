@@ -58,7 +58,7 @@ export interface CleaningLogDialogProps {
   /** Optional preloaded sites (will still fetch cleaning_locations/teams if needed) */
   sites?: Site[];
   /** Callback fired after successful submission */
-  onSubmitted?: () => void;
+  onSubmitted?: (result?: any) => void;
 }
 
 const EMPTY_FORM = {
@@ -605,7 +605,7 @@ export function CleaningLogDialog({
 
       setOpen(false);
       setForm({ ...EMPTY_FORM });
-      onSubmitted?.();
+      onSubmitted?.(data);
     } catch {
       const {
         data: { user },

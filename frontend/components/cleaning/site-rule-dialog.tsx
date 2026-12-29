@@ -9,7 +9,7 @@ import { Select, SelectTrigger, SelectContent, SelectItem, SelectValue } from "@
 import { toast } from "sonner";
 import { Calendar, Info, Settings } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
-import { Site, SiteCleaningRule } from "@/lib/types";
+import { Site, SiteCleaningRule, CORRIDOR_TAG_OPTIONS } from "@/lib/types";
 
 interface SiteRuleDialogProps {
   open: boolean;
@@ -31,9 +31,23 @@ export function SiteRuleDialog({ open, onOpenChange, site, rule, onSaved }: Site
   const [estimatedMins, setEstimatedMins] = useState<string>("90");
   const [requiredTeams, setRequiredTeams] = useState<string>("1");
   const [blackoutDatesStr, setBlackoutDatesStr] = useState<string>("");
+  const [hasSprinklers, setHasSprinklers] = useState<boolean>(false);
+  const [dryCleanApproved, setDryCleanApproved] = useState<boolean>(false);
+  const [equipmentStaged, setEquipmentStaged] = useState<boolean>(false);
+  const [isStandbyEligible, setIsStandbyEligible] = useState<boolean>(false);
+  const [corridorTag, setCorridorTag] = useState<string>("");
+  const [estimatedWashMins, setEstimatedWashMins] = useState<string>("");
+  const [gateContactPhone, setGateContactPhone] = useState<string>("");
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
+    setHasSprinklers(Boolean(site?.has_sprinklers));
+    setDryCleanApproved(Boolean(site?.dry_clean_approved));
+    setEquipmentStaged(Boolean(site?.equipment_staged));
+    setIsStandbyEligible(Boolean(site?.is_standby_eligible));
+    setCorridorTag(site?.corridor_tag || "");
+    setEstimatedWashMins(site?.estimated_wash_mins ? String(site.estimated_wash_mins) : "");
+    setGateContactPhone(site?.gate_contact_phone || "");
     if (rule) {
       setIsOverride(rule.is_override ?? false);
       setNormalInterval(rule.normal_interval_days ? String(rule.normal_interval_days) : "15");
@@ -130,7 +144,15 @@ export function SiteRuleDialog({ open, onOpenChange, site, rule, onSaved }: Site
         const nextStr = nextDate.toISOString().slice(0, 10);
         await sb.from("sites").update({
           next_cleaning_date: nextStr,
-          cleaning_cycle_days: Number(normalInterval) || 15
+          cleaning_cycle_days: Number(normalInterval) || 15,
+          has_sprinklers: hasSprinklers,
+          dry_clean_approved: dryCleanApproved,
+          equipment_staged: equipmentStaged,
+          is_standby_eligible: isStandbyEligible,
+          corridor_tag: corridorTag && corridorTag !== "none" ? corridorTag : null,
+          estimated_wash_mins: estimatedWashMins ? Math.max(15, Number(estimatedWashMins)) : null,
+          setup_overhead_mins: hasSprinklers || equipmentStaged ? 10 : 35,
+          gate_contact_phone: gateContactPhone.trim() || null,
         }).eq("id", site.id);
       }
 
@@ -280,6 +302,91 @@ export function SiteRuleDialog({ open, onOpenChange, site, rule, onSaved }: Site
                   placeholder="2026-09-15, 2026-09-20"
                   className="h-8 text-xs"
                 />
+              </div>
+
+              {/* Structured Operational Site DNA & Standby Flags */}
+              <div className="p-3 rounded-lg border bg-muted/20 space-y-2.5">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+                  Site Operational DNA &amp; Standby Routing
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="flex items-center gap-2 cursor-pointer text-[11px]">
+                    <input
+                      type="checkbox"
+                      checked={hasSprinklers}
+                      onChange={(e) => setHasSprinklers(e.target.checked)}
+                      className="rounded"
+                    />
+                    <span>Has Sprinklers</span>
+                  </label>
+                  <label className="flex items-center gap-2 cursor-pointer text-[11px]">
+                    <input
+                      type="checkbox"
+                      checked={dryCleanApproved}
+                      onChange={(e) => setDryCleanApproved(e.target.checked)}
+                      className="rounded"
+                    />
+                    <span>Dry-Clean Approved</span>
+                  </label>
+                  <label className="flex items-center gap-2 cursor-pointer text-[11px]">
+                    <input
+                      type="checkbox"
+                      checked={equipmentStaged}
+                      onChange={(e) => setEquipmentStaged(e.target.checked)}
+                      className="rounded"
+                    />
+                    <span>Equipment Staged</span>
+                  </label>
+                  <label className="flex items-center gap-2 cursor-pointer text-[11px]">
+                    <input
+                      type="checkbox"
+                      checked={isStandbyEligible}
+                      onChange={(e) => setIsStandbyEligible(e.target.checked)}
+                      className="rounded"
+                    />
+                    <span>Standby-Eligible</span>
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div className="space-y-1">
+                    <Label className="text-[11px]">Corridor Tag</Label>
+                    <Select value={corridorTag || "none"} onValueChange={(v) => setCorridorTag(v === "none" ? "" : v)}>
+                      <SelectTrigger className="h-8 text-xs">
+                        <SelectValue placeholder="Select corridor..." />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="none">Unassigned</SelectItem>
+                        {CORRIDOR_TAG_OPTIONS.map((tag) => (
+                          <SelectItem key={tag} value={tag}>{tag}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-[11px]">Est. Wash Mins</Label>
+                    <Input
+                      type="number"
+                      min={15}
+                      max={480}
+                      value={estimatedWashMins}
+                      onChange={(e) => setEstimatedWashMins(e.target.value)}
+                      placeholder="Auto from kWp"
+                      className="h-8 text-xs"
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <Label className="text-[11px]">Gate WhatsApp Phone</Label>
+                  <Input
+                    type="tel"
+                    value={gateContactPhone}
+                    onChange={(e) => setGateContactPhone(e.target.value)}
+                    placeholder="e.g. +91 98765 43210"
+                    className="h-8 text-xs"
+                  />
+                </div>
               </div>
             </div>
 

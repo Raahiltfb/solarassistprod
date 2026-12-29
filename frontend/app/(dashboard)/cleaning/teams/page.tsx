@@ -10,11 +10,19 @@ import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from "@/components/ui/dialog";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Select, SelectTrigger, SelectContent, SelectItem, SelectValue } from "@/components/ui/select";
 import { Label } from "@/components/ui/label";
 import { toast } from "sonner";
 import { Users, Plus, UserPlus, MapPin, Settings, ShieldCheck, Clock, CheckCircle2, AlertCircle, Trash2, Mail, Phone, Lock, Wrench } from "lucide-react";
 import { SubNav } from "@/components/sub-nav";
-import type { TechnicianTeam, Profile, WorkOrder, CleaningVisit } from "@/lib/types";
+import type { TechnicianTeam, Profile, WorkOrder, CleaningVisit, TeamPodType } from "@/lib/types";
+
+const POD_LABELS: Record<TeamPodType, { label: string; badgeClass: string }> = {
+  core_amc: { label: "Core AMC", badgeClass: "bg-blue-500/10 text-blue-700 dark:text-blue-400 border-blue-500/20" },
+  heavy_ci: { label: "Heavy C&I", badgeClass: "bg-purple-500/10 text-purple-700 dark:text-purple-400 border-purple-500/20" },
+  trial_overflow: { label: "Trial & Overflow", badgeClass: "bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/20" },
+  pune_regional: { label: "Pune Regional", badgeClass: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/20" },
+};
 
 interface ExtendedTeamMember {
   id: string;
@@ -52,6 +60,7 @@ export default function CleaningTeamsPage() {
     name: "",
     base_address: "",
     color_code: "#3b82f6",
+    team_pod_type: "core_amc" as TeamPodType,
   });
   const [savingTeam, setSavingTeam] = useState(false);
 
@@ -59,6 +68,7 @@ export default function CleaningTeamsPage() {
   const [manageTeam, setManageTeam] = useState<ExtendedTeam | null>(null);
   const [manageMembersOpen, setManageMembersOpen] = useState(false);
   const [selectedTechIds, setSelectedTechIds] = useState<string[]>([]);
+  const [managePodType, setManagePodType] = useState<TeamPodType>("core_amc");
   const [savingMembers, setSavingMembers] = useState(false);
 
   async function loadData(opts?: { silent?: boolean }) {
@@ -166,7 +176,7 @@ export default function CleaningTeamsPage() {
       } else {
         toast.success(data.message || `Team ${teamForm.name} created successfully`);
         setCreateTeamOpen(false);
-        setTeamForm({ name: "", base_address: "", color_code: "#3b82f6" });
+        setTeamForm({ name: "", base_address: "", color_code: "#3b82f6", team_pod_type: "core_amc" });
         loadData();
       }
     } catch (err: any) {
@@ -199,6 +209,7 @@ export default function CleaningTeamsPage() {
     setManageTeam(team);
     const currentTechIds = (team.technician_team_members || []).map((m) => m.technician_id);
     setSelectedTechIds(currentTechIds);
+    setManagePodType((team.team_pod_type as TeamPodType) || "core_amc");
     setManageMembersOpen(true);
   }
 
@@ -213,6 +224,7 @@ export default function CleaningTeamsPage() {
         body: JSON.stringify({
           team_id: manageTeam.id,
           technician_ids: selectedTechIds,
+          team_pod_type: managePodType,
         }),
       });
 
@@ -371,7 +383,15 @@ export default function CleaningTeamsPage() {
                     </CardHeader>
                     <CardContent className="pt-4 space-y-4 text-xs">
                       <div className="flex items-center justify-between text-muted-foreground">
-                        <span className="text-[11px] font-medium">Field Cleaning Crew</span>
+                        {(() => {
+                          const podKey = (team.team_pod_type as TeamPodType) || "core_amc";
+                          const podMeta = POD_LABELS[podKey] || POD_LABELS.core_amc;
+                          return (
+                            <Badge variant="outline" className={`text-[10px] font-semibold ${podMeta.badgeClass}`}>
+                              {podMeta.label}
+                            </Badge>
+                          );
+                        })()}
                         <Badge variant="outline" className="text-[10px] uppercase font-mono">
                           {members.length} Members
                         </Badge>
@@ -608,6 +628,23 @@ export default function CleaningTeamsPage() {
               />
             </div>
             <div className="space-y-1.5">
+              <Label>Team Pod Type</Label>
+              <Select
+                value={teamForm.team_pod_type}
+                onValueChange={(v) => setTeamForm({ ...teamForm, team_pod_type: v as TeamPodType })}
+              >
+                <SelectTrigger className="h-9 text-xs">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="core_amc">Core AMC (Standard daily routes)</SelectItem>
+                  <SelectItem value="heavy_ci">Heavy C&amp;I (Multi-day / ≥250 kWp plants)</SelectItem>
+                  <SelectItem value="trial_overflow">Trial &amp; Overflow (Held free for trials &amp; spillover)</SelectItem>
+                  <SelectItem value="pune_regional">Pune Regional (Pune-PCMC &amp; Lonavala)</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1.5">
               <Label>Badge Color</Label>
               <div className="flex items-center gap-2">
                 <input
@@ -641,6 +678,20 @@ export default function CleaningTeamsPage() {
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3 py-2 text-xs">
+            <div className="space-y-1.5">
+              <Label>Team Pod Type</Label>
+              <Select value={managePodType} onValueChange={(v) => setManagePodType(v as TeamPodType)}>
+                <SelectTrigger className="h-9 text-xs">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="core_amc">Core AMC (Standard daily routes)</SelectItem>
+                  <SelectItem value="heavy_ci">Heavy C&amp;I (Multi-day / ≥250 kWp plants)</SelectItem>
+                  <SelectItem value="trial_overflow">Trial &amp; Overflow (Held free for trials &amp; spillover)</SelectItem>
+                  <SelectItem value="pune_regional">Pune Regional (Pune-PCMC &amp; Lonavala)</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
             <div className="space-y-2 max-h-60 overflow-y-auto border p-2 rounded-lg">
               {technicians.map((tech) => {
                 const isSelected = selectedTechIds.includes(tech.id);

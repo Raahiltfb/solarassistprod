@@ -6,7 +6,9 @@ import { createClient } from "@/lib/supabase/client";
 
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Camera, Calendar, Users } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Camera, Calendar, Users, Navigation, MapPin, ShieldCheck, X } from "lucide-react";
+import { toast } from "sonner";
 
 import { getTodayIST, diffCalendarDays, toDateIST } from "@/lib/cleaning-schedule-sync";
 import { CleaningLogDialog } from "@/components/cleaning/cleaning-log-dialog";
@@ -29,6 +31,46 @@ function CleaningFormContent() {
   const [siteTeamMap, setSiteTeamMap] = useState<Map<string, string>>(new Map());
   const [locationTeamMap, setLocationTeamMap] = useState<Map<string, string>>(new Map());
   const [myScheduledJobs, setMyScheduledJobs] = useState<any[]>([]);
+  const [standbyPivotOffer, setStandbyPivotOffer] = useState<{
+    blockedVisitId: string | null;
+    rescheduledSpilloverDate: string | null;
+    standbyOptions: any[];
+  } | null>(null);
+  const [acceptingStandbyId, setAcceptingStandbyId] = useState<string | null>(null);
+
+  async function handleAcceptStandby(candidate: any) {
+    setAcceptingStandbyId(candidate.visit_id);
+    try {
+      const res = await fetch("/api/cleaning/reroute-standby", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          standbyVisitId: candidate.visit_id,
+          blockedVisitId: standbyPivotOffer?.blockedVisitId || null,
+          teamId: activeTeamId || null,
+          distanceKm: candidate.distance_km,
+          estimatedTravelMins: candidate.estimated_travel_mins,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error(data.error || "Failed to accept standby site");
+        return;
+      }
+      toast.success(`Dispatched to standby site: ${candidate.name}`);
+      setStandbyPivotOffer(null);
+      loadScheduledJobs();
+      if (typeof candidate.latitude === "number" && typeof candidate.longitude === "number") {
+        window.open(
+          `https://www.google.com/maps/dir/?api=1&destination=${candidate.latitude},${candidate.longitude}`,
+          "_blank",
+          "noopener,noreferrer"
+        );
+      }
+    } finally {
+      setAcceptingStandbyId(null);
+    }
+  }
 
   async function loadScheduledJobs() {
     const { data } = await sb.auth.getUser();
@@ -239,6 +281,76 @@ function CleaningFormContent() {
         </Card>
       )}
 
+      {standbyPivotOffer && standbyPivotOffer.standbyOptions.length > 0 && (
+        <Card className="border-emerald-500/50 bg-emerald-50/70 dark:bg-emerald-950/30 shadow-md">
+          <CardContent className="p-4 space-y-3">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <div className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
+                  <ShieldCheck className="h-4 w-4" />
+                  Nearest Pre-Approved Standby Site (≤ 6 km)
+                </div>
+                {standbyPivotOffer.rescheduledSpilloverDate && (
+                  <p className="text-[11px] text-muted-foreground mt-0.5">
+                    Blocked site moved to Spillover Buffer ({standbyPivotOffer.rescheduledSpilloverDate}). Pivot now to save the day:
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setStandbyPivotOffer(null)}
+                className="text-muted-foreground hover:text-foreground p-1"
+                aria-label="Dismiss standby suggestion"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              {standbyPivotOffer.standbyOptions.map((opt, idx) => (
+                <div
+                  key={opt.visit_id}
+                  className="p-3 rounded-lg bg-card border flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex items-center gap-1.5 font-semibold text-sm text-foreground">
+                      {idx === 0 && (
+                        <Badge className="bg-emerald-600 text-white text-[10px] px-1.5 py-0">
+                          Closest
+                        </Badge>
+                      )}
+                      <span className="truncate">{opt.name}</span>
+                    </div>
+                    <div className="text-xs text-muted-foreground flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                      <span className="inline-flex items-center gap-1 font-medium text-emerald-700 dark:text-emerald-400">
+                        <MapPin className="h-3 w-3" /> {opt.distance_km} km (~{opt.estimated_travel_mins}m drive)
+                      </span>
+                      <span>·</span>
+                      <span>Est. {opt.estimated_cleaning_mins}m wash</span>
+                      {opt.corridor_tag && (
+                        <>
+                          <span>·</span>
+                          <span>{opt.corridor_tag}</span>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                  <Button
+                    size="sm"
+                    className="bg-emerald-600 hover:bg-emerald-700 text-white gap-1.5 shrink-0"
+                    disabled={acceptingStandbyId === opt.visit_id}
+                    onClick={() => handleAcceptStandby(opt)}
+                  >
+                    <Navigation className="h-3.5 w-3.5" />
+                    {acceptingStandbyId === opt.visit_id ? "Dispatching..." : "Accept & Navigate"}
+                  </Button>
+                </div>
+              ))}
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
       <CleaningLogDialog
         open={open}
         onOpenChange={setOpen}
@@ -251,8 +363,16 @@ function CleaningFormContent() {
             Log Cleaning
           </Button>
         }
-        onSubmitted={() => {
+        onSubmitted={(result) => {
           loadScheduledJobs();
+          if (result?.standbyOptions && result.standbyOptions.length > 0) {
+            setStandbyPivotOffer({
+              blockedVisitId: result.blockedVisitId || null,
+              rescheduledSpilloverDate: result.rescheduledSpilloverDate || null,
+              standbyOptions: result.standbyOptions,
+            });
+            return;
+          }
           if (queryWoId) {
             router.push(`/technician/route`);
           }

@@ -77,6 +77,10 @@ export interface CleaningVisit {
   completed_at: string | null;
   acknowledged_at: string | null;
   acknowledged_by: string | null;
+  pre_visit_confirmed?: boolean;
+  pre_visit_confirmed_at?: string | null;
+  is_trial_one_off?: boolean;
+  rerouted_from_visit_id?: string | null;
   created_at: string;
   updated_at: string;
   sites?: any;

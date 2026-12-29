@@ -1,4 +1,12 @@
-import { Site, SiteCleaningRule, TechnicianTeam, ConstraintSeverity, DEFAULT_SYSTEM_CLEANING_POLICY, CleaningPlanAssignment } from "./types";
+import {
+  Site,
+  CleaningLocation,
+  SiteCleaningRule,
+  TechnicianTeam,
+  ConstraintSeverity,
+  DEFAULT_SYSTEM_CLEANING_POLICY,
+  CleaningPlanAssignment,
+} from "./types";
 import { CleaningVisitStatus, UnscheduledReason } from "./cleaning-domain";
 
 /**
@@ -75,22 +83,122 @@ function isCompatibleRegion(loc1?: string, loc2?: string): boolean {
   return true;
 }
 
-export function isPuneLocation(location?: string | null): boolean {
-  return false;
+export function isPuneLocation(location?: string | null, corridorTag?: string | null): boolean {
+  if (corridorTag && corridorTag.toLowerCase().includes("pune")) return true;
+  if (!location) return false;
+  return /pune|pcmc|pimpri|chinchwad|lonavala|chakan|hinjewadi|baner|wakad/i.test(location);
 }
 
 export function isPuneCluster(cluster: GeographicCluster): boolean {
-  return false;
+  if (cluster.corridor_tag && cluster.corridor_tag.toLowerCase().includes("pune")) return true;
+  return cluster.sites.some((s) => isPuneLocation(s.location, s.corridor_tag));
 }
 
 export function isPuneTeam(team: TechnicianTeam): boolean {
-  return false;
+  if (team.team_pod_type === "pune_regional") return true;
+  const hay = `${team.name || ""} ${team.base_address || ""}`;
+  return /pune|pcmc/i.test(hay);
 }
 
 export function isTeamRegionPermitted(cluster: GeographicCluster, team: TechnicianTeam): boolean {
-  // Teams are represented simply as teams, without fixed geographical service-area locks.
-  // The site coordinator decides which team gets assigned to which cleaning job based on the operational schedule.
+  // Trial & overflow teams are held back from initial monthly auto-planning
+  if (team.team_pod_type === "trial_overflow") return false;
+  const puneCluster = isPuneCluster(cluster);
+  const puneTeam = isPuneTeam(team);
+  if (puneCluster) return puneTeam;
+  if (puneTeam) return false;
   return true;
+}
+
+/**
+ * Computes effective stop duration (setup overhead + roof wash duration) for a site or location group.
+ * - Setup overhead automatically drops from 35 mins to 10 mins when has_sprinklers or equipment_staged is true.
+ * - Wash duration uses calibrated estimated_wash_mins if available, else capacity-based physics formula.
+ */
+export function computeEffectiveStopMinutes(
+  site: Site,
+  location?: CleaningLocation | null,
+  overrideCapacityKwp?: number
+): { setupOverheadMins: number; effectiveWashMins: number; totalStopMins: number } {
+  const hasSprinklers = Boolean(location?.has_sprinklers ?? site.has_sprinklers);
+  const equipmentStaged = Boolean(location?.equipment_staged ?? site.equipment_staged);
+  const rawSetup = location?.setup_overhead_mins ?? site.setup_overhead_mins ?? 35;
+  const setupOverheadMins = hasSprinklers || equipmentStaged ? 10 : Math.max(10, rawSetup);
+
+  const calibratedWash = location?.estimated_wash_mins ?? site.estimated_wash_mins;
+  const kwp = overrideCapacityKwp ?? (Number(site.capacity_kwp) || 0);
+  const effectiveWashMins =
+    calibratedWash && calibratedWash > 0
+      ? calibratedWash
+      : Math.max(45, Math.round(kwp * (hasSprinklers ? 0.5 : 1.5)));
+
+  return {
+    setupOverheadMins,
+    effectiveWashMins,
+    totalStopMins: setupOverheadMins + effectiveWashMins,
+  };
+}
+
+/**
+ * Computes a team's Mon-Fri active scheduling budget (default 85% of 420 mins = 360 mins).
+ */
+export function getTeamDailyBudgetMins(team: TechnicianTeam, fallbackMaxMins = 420): number {
+  const shift = team.daily_shift_mins ?? fallbackMaxMins;
+  const reservePct = Number(team.buffer_reserve_pct ?? 0.15);
+  const rawBudget = shift * (1 - Math.min(0.5, Math.max(0, reservePct)));
+  // Round to nearest 5 mins (e.g. 420 * 0.85 = 357 -> 360)
+  return Math.max(120, Math.ceil(rawBudget / 5) * 5);
+}
+
+/**
+ * Zero-Domino Spillover Helper:
+ * Finds the next open Saturday (or spillover buffer weekday if Saturday is disallowed)
+ * within the current cycle window without shifting any already-scheduled visits.
+ */
+export function findNextSpilloverBufferDate(
+  fromDateStr: string,
+  options?: {
+    allowedWeekdays?: number[] | null;
+    blackoutDates?: string[] | null;
+    maxLookaheadDays?: number;
+    avoidWeekday?: number | null;
+  }
+): string {
+  const maxDays = options?.maxLookaheadDays ?? 14;
+  const blackouts = new Set(options?.blackoutDates ?? []);
+  const allowed = options?.allowedWeekdays && options.allowedWeekdays.length > 0 ? options.allowedWeekdays : null;
+  const avoidWk = options?.avoidWeekday ?? null;
+
+  const base = parseDateStr(fromDateStr);
+
+  // Pass 1: Prefer the very next Saturday (ISO weekday 6) that isn't blacked out
+  for (let offset = 1; offset <= maxDays; offset++) {
+    const d = new Date(base.getTime() + offset * 86400_000);
+    const dStr = formatDateStr(d);
+    const wk = getIsoWeekday(d);
+    if (wk === 6 && !blackouts.has(dStr) && (!allowed || allowed.includes(6))) {
+      return dStr;
+    }
+  }
+
+  // Pass 2: If Saturday is disallowed by site rules (e.g. Mon-Fri only), pick next valid non-rejected weekday
+  for (let offset = 1; offset <= maxDays; offset++) {
+    const d = new Date(base.getTime() + offset * 86400_000);
+    const dStr = formatDateStr(d);
+    const wk = getIsoWeekday(d);
+    if (wk === 7) continue;
+    if (blackouts.has(dStr)) continue;
+    if (allowed && !allowed.includes(wk)) continue;
+    if (avoidWk && wk === avoidWk) continue;
+    return dStr;
+  }
+
+  // Final fallback: next non-Sunday day
+  for (let offset = 1; offset <= 7; offset++) {
+    const d = new Date(base.getTime() + offset * 86400_000);
+    if (getIsoWeekday(d) !== 7) return formatDateStr(d);
+  }
+  return fromDateStr;
 }
 
 function extractBuildingBaseName(name: string): string {
@@ -111,19 +219,35 @@ export interface GeographicCluster {
   center_lat: number;
   center_lng: number;
   owner_team_id: string | null;
+  corridor_tag?: string | null;
+  cleaning_location_id?: string | null;
+  total_capacity_kwp?: number;
 }
 
 /**
  * Builds physical location clusters by grouping sites within 1.5km radius or matching building/property names.
  */
-export function buildGeographicClusters(sites: Site[]): GeographicCluster[] {
+export function buildGeographicClusters(
+  sites: Site[],
+  locations?: CleaningLocation[]
+): GeographicCluster[] {
   const clusters: GeographicCluster[] = [];
+  const locationMap = new Map<string, CleaningLocation>();
+  (locations ?? []).forEach((loc) => locationMap.set(loc.id, loc));
 
   sites.forEach((site) => {
     let matchedCluster: GeographicCluster | undefined = undefined;
     const siteBaseName = extractBuildingBaseName(site.name);
+    const siteLoc = site.cleaning_location_id ? locationMap.get(site.cleaning_location_id) : undefined;
+    const siteCorridor = siteLoc?.corridor_tag || site.corridor_tag || null;
 
     for (const c of clusters) {
+      // 1. Explicit cleaning_location_id grouping takes highest priority
+      if (site.cleaning_location_id && c.cleaning_location_id === site.cleaning_location_id) {
+        matchedCluster = c;
+        break;
+      }
+
       const dist = haversineDistanceKm(site.latitude, site.longitude, c.center_lat, c.center_lng);
 
       if (dist <= 1.5 && (site.latitude !== 19 || site.longitude !== 73)) {
@@ -146,14 +270,22 @@ export function buildGeographicClusters(sites: Site[]): GeographicCluster[] {
 
     if (matchedCluster) {
       matchedCluster.sites.push(site);
+      matchedCluster.total_capacity_kwp =
+        (matchedCluster.total_capacity_kwp || 0) + (Number(site.capacity_kwp) || 0);
+      if (!matchedCluster.corridor_tag && siteCorridor) {
+        matchedCluster.corridor_tag = siteCorridor;
+      }
     } else {
       clusters.push({
-        cluster_id: `cluster-${site.id}`,
-        cluster_name: siteBaseName + " Cluster",
+        cluster_id: site.cleaning_location_id ? `loc-${site.cleaning_location_id}` : `cluster-${site.id}`,
+        cluster_name: siteLoc?.name || siteBaseName + " Cluster",
         sites: [site],
-        center_lat: site.latitude,
-        center_lng: site.longitude,
+        center_lat: siteLoc?.latitude ?? site.latitude,
+        center_lng: siteLoc?.longitude ?? site.longitude,
         owner_team_id: null,
+        corridor_tag: siteCorridor,
+        cleaning_location_id: site.cleaning_location_id || null,
+        total_capacity_kwp: Number(site.capacity_kwp) || 0,
       });
     }
   });
@@ -198,10 +330,11 @@ export interface MacroScheduleRequest {
   sites: Site[];
   rules: SiteCleaningRule[];
   teams: TechnicianTeam[];
+  locations?: CleaningLocation[];
   planningCapacityMins?: number;
   schedulingToleranceDays?: number;
   previousTeamAssignments?: Map<string, string>;
-  workforceAllowedWeekdays?: number[]; // Workforce calendar (default Mon-Sat: [1,2,3,4,5,6])
+  workforceAllowedWeekdays?: number[]; // Workforce calendar (default Mon-Fri active + Sat spillover buffer)
 }
 
 export interface ProposedAssignment {
@@ -405,12 +538,13 @@ export function lockTeamOnCluster(
 }
 
 /**
- * Phase 2.7 Location-Day Batching Macro-Scheduler:
- * - RULE 1: ONE TEAM PER PHYSICAL LOCATION PER DAY (Hard Rule: COUNT(DISTINCT team) <= required_teams per date+location)
- * - RULE 2: Batch same-location work together on the same day whenever possible
- * - RULE 3: Select common valid date across sites in the physical location
- * - RULE 4: Preserve team ownership continuity per location
- * - RULE 8: Work exceeding 1 day capacity continues with SAME team on subsequent valid day
+ * Adaptive Time-Budgeted VRP Macro-Scheduler (Upgrade 2):
+ * - Effective Visit Time: setup_overhead_mins (10m if sprinklers/staged, else 35m) + calibrated/kWp wash_mins
+ * - Multi-Day Heavy C&I Locking: locks consecutive working days on heavy_ci pods first
+ * - Corridor Stacking (<= 6 km or matching corridor_tag) within 85% shift budget (360/420m)
+ * - Pod Isolation: pune_regional <-> Pune-PCMC, heavy_ci >= 250 kWp / multi-team, trial_overflow held free
+ * - Zero-Domino Buffer: Saturday reserved as spillover buffer unless site explicitly requires Saturday
+ * - Friction-Aware Day Selection: penalizes last_gate_rejection_weekday when gate_rejection_count >= 2
  */
 export function generateMonthlyCleaningPlan({
   year,
@@ -418,7 +552,9 @@ export function generateMonthlyCleaningPlan({
   sites,
   rules,
   teams,
-  planningCapacityMins = 480,
+  locations = [],
+  planningCapacityMins = 420,
+  schedulingToleranceDays = 2,
   previousTeamAssignments,
   workforceAllowedWeekdays = [1, 2, 3, 4, 5, 6],
 }: MacroScheduleRequest): MacroScheduleResult {
@@ -426,7 +562,6 @@ export function generateMonthlyCleaningPlan({
   function getPriorCleaningDateStr(siteId: string, siteLastCleanedOn?: string | null): string | null {
     const siteAssigns = assignments.filter((a) => a.site_id === siteId);
     if (siteAssigns.length > 0) {
-      // Return the most recently scheduled visit for this site in the current plan
       siteAssigns.sort((a, b) => b.scheduled_date.localeCompare(a.scheduled_date));
       return siteAssigns[0].scheduled_date;
     }
@@ -434,6 +569,9 @@ export function generateMonthlyCleaningPlan({
   }
 
   const cyclePeriod = `${year}-${String(month).padStart(2, "0")}`;
+  const locationMap = new Map<string, CleaningLocation>();
+  locations.forEach((loc) => locationMap.set(loc.id, loc));
+
   const ruleMap = new Map<string, SiteCleaningRule>();
   rules.forEach((r) => ruleMap.set(r.site_id, r));
 
@@ -448,7 +586,9 @@ export function generateMonthlyCleaningPlan({
     configuredSites.push(s);
   });
 
-  const activeTeams = teams.filter((t) => t.is_active);
+  // Pod Isolation: Keep trial_overflow teams unallocated during initial monthly plan generation
+  const activeTeams = teams.filter((t) => t.is_active && t.team_pod_type !== "trial_overflow");
+  const fallbackAllActiveTeams = activeTeams.length > 0 ? activeTeams : teams.filter((t) => t.is_active);
   const assignments: ProposedAssignment[] = [];
   const proposedVisits: ProposedVisit[] = [];
   const unscheduledSites: Array<{ site: Site; targetDate: string; reason: string }> = [];
@@ -463,14 +603,40 @@ export function generateMonthlyCleaningPlan({
     allMonthDates.push(`${year}-${String(month).padStart(2, "0")}-${String(d).padStart(2, "0")}`);
   }
 
-  // LEVEL 1: Group physical locations / clusters
-  const clusters = buildGeographicClusters(configuredSites);
+  // LEVEL 1: Group physical locations / clusters (honoring cleaning_location_id & corridor_tag)
+  const clusters = buildGeographicClusters(configuredSites, locations);
   const teamClusterWorkloadMap = new Map<string, number>();
 
-  clusters.forEach((cluster) => {
-    const eligibleTeams = activeTeams.filter((t) => isTeamRegionPermitted(cluster, t));
-    const candidateTeams = eligibleTeams.length > 0 ? eligibleTeams : activeTeams;
+  function getClusterPodEligibleTeams(cluster: GeographicCluster, isHeavyJob: boolean): TechnicianTeam[] {
+    const regionEligible = fallbackAllActiveTeams.filter((t) => isTeamRegionPermitted(cluster, t));
+    const pool = regionEligible.length > 0 ? regionEligible : fallbackAllActiveTeams;
 
+    if (isHeavyJob) {
+      const heavyTeams = pool.filter((t) => t.team_pod_type === "heavy_ci");
+      if (heavyTeams.length > 0) {
+        const rest = pool.filter((t) => t.team_pod_type !== "heavy_ci");
+        return [...heavyTeams, ...rest];
+      }
+    } else {
+      const coreTeams = pool.filter((t) => t.team_pod_type !== "heavy_ci");
+      if (coreTeams.length > 0) {
+        const heavyFallback = pool.filter((t) => t.team_pod_type === "heavy_ci");
+        return [...coreTeams, ...heavyFallback];
+      }
+    }
+    return pool;
+  }
+
+  clusters.forEach((cluster) => {
+    const loc = cluster.cleaning_location_id ? locationMap.get(cluster.cleaning_location_id) : null;
+    const totalKwp =
+      cluster.total_capacity_kwp ??
+      cluster.sites.reduce((sum, s) => sum + (Number(s.capacity_kwp) || 0), 0);
+    const reqTeamsFromLoc = loc?.required_technicians ? Math.max(1, Math.ceil(loc.required_technicians / 2)) : 1;
+    const reqTeamsFromRules = Math.max(1, ...cluster.sites.map((s) => effectiveRuleMap.get(s.id)?.required_teams || 1));
+    const isHeavy = totalKwp >= 250 || Math.max(reqTeamsFromLoc, reqTeamsFromRules) >= 2 || (Number(loc?.estimated_duration_days) || 1) >= 2;
+
+    const candidateTeams = getClusterPodEligibleTeams(cluster, isHeavy);
     const histTeamId = cluster.sites.map((s) => previousTeamAssignments?.get(s.id)).find((id) => !!id);
     const historicalTeam = candidateTeams.find((t) => t.id === histTeamId);
 
@@ -488,6 +654,7 @@ export function generateMonthlyCleaningPlan({
           t.base_longitude || cluster.center_lng
         );
         let score = 1000 - dist * 10;
+        if (isHeavy && t.team_pod_type === "heavy_ci") score += 250;
         const currentWorkload = teamClusterWorkloadMap.get(t.id) || 0;
         score -= currentWorkload * 0.1;
 
@@ -501,7 +668,7 @@ export function generateMonthlyCleaningPlan({
 
     if (cluster.owner_team_id) {
       const current = teamClusterWorkloadMap.get(cluster.owner_team_id) || 0;
-      teamClusterWorkloadMap.set(cluster.owner_team_id, current + cluster.sites.length * 180);
+      teamClusterWorkloadMap.set(cluster.owner_team_id, current + cluster.sites.length * 120);
     }
   });
 
@@ -514,17 +681,24 @@ export function generateMonthlyCleaningPlan({
   interface RequiredVisitItem {
     visitId: string;
     site: Site;
+    location: CleaningLocation | null;
     cluster: GeographicCluster;
     rule: SiteCleaningRule;
     targetDateStr: string;
     visitSequenceInMonth: number;
     cleaningMins: number;
+    setupOverheadMins: number;
     travelMins: number;
     travelKm: number;
     preferredTeam: TechnicianTeam | null;
     validCandidateDates: string[];
-    teamSlotIndex?: number;
-    requiredTeamsCount?: number;
+    teamSlotIndex: number;
+    requiredTeamsCount: number;
+    estimatedDurationDays: number;
+    isHeavyJob: boolean;
+    corridorTag: string | null;
+    gateRejectionCount: number;
+    lastGateRejectionWeekday: number | null;
   }
 
   const visitsToSchedule: RequiredVisitItem[] = [];
@@ -533,17 +707,41 @@ export function generateMonthlyCleaningPlan({
   for (const site of configuredSites) {
     const rule = effectiveRuleMap.get(site.id)!;
     const cluster = clusterMap.get(site.id)!;
-    const clusterEligibleTeams = activeTeams.filter((t) => isTeamRegionPermitted(cluster, t));
-    const fallbackTeam = clusterEligibleTeams[0] || activeTeams[0] || null;
-    const preferredTeam = clusterEligibleTeams.find((t) => t.id === cluster.owner_team_id) || fallbackTeam;
+    const loc = site.cleaning_location_id ? locationMap.get(site.cleaning_location_id) || null : null;
 
-    const cleaningMins = rule.estimated_cleaning_mins || 90;
+    const totalClusterKwp =
+      cluster.total_capacity_kwp ??
+      cluster.sites.reduce((sum, s) => sum + (Number(s.capacity_kwp) || 0), 0);
+    const locDurationDays = Math.max(1, Math.ceil(Number(loc?.estimated_duration_days) || 1));
+    const reqTeamsFromLoc = loc?.required_technicians ? Math.max(1, Math.ceil(loc.required_technicians / 2)) : 1;
+    const requiredTeamsCount = Math.max(1, rule.required_teams || 1, reqTeamsFromLoc);
+    const isHeavyJob = totalClusterKwp >= 250 || requiredTeamsCount >= 2 || locDurationDays >= 2;
+
+    const clusterEligibleTeams = getClusterPodEligibleTeams(cluster, isHeavyJob);
+    const preferredTeam =
+      clusterEligibleTeams.find((t) => t.id === cluster.owner_team_id) || clusterEligibleTeams[0] || null;
+
+    // Effective Stop Duration calculation (setup overhead + wash time)
+    // For multi-site location groups, distribute location calibrated wash time proportionally by kWp if set
     const isMultiWing = cluster.sites.length > 1;
-    const minTravelMins = isMultiWing ? 10 : 30;
-    const baseDist = preferredTeam && preferredTeam.base_latitude && preferredTeam.base_longitude
-      ? haversineDistanceKm(site.latitude, site.longitude, preferredTeam.base_latitude, preferredTeam.base_longitude)
-      : 15;
-    const minTravelKm = Math.round(baseDist * 1.3 * 10) / 10;
+    const stopCalc = computeEffectiveStopMinutes(
+      site,
+      isMultiWing ? null : loc,
+      Number(site.capacity_kwp) || 0
+    );
+    let siteStopMins = stopCalc.totalStopMins;
+    if (isMultiWing && loc?.estimated_wash_mins && loc.estimated_wash_mins > 0 && totalClusterKwp > 0) {
+      const share = (Number(site.capacity_kwp) || 0) / totalClusterKwp;
+      const setupShare = Math.round(stopCalc.setupOverheadMins / cluster.sites.length);
+      siteStopMins = Math.max(15, Math.round(loc.estimated_wash_mins * share) + setupShare);
+    }
+
+    const baseDist =
+      preferredTeam && preferredTeam.base_latitude && preferredTeam.base_longitude
+        ? haversineDistanceKm(site.latitude, site.longitude, preferredTeam.base_latitude, preferredTeam.base_longitude)
+        : 12;
+    const minTravelKm = Math.round(baseDist * 1.25 * 10) / 10;
+    const minTravelMins = isMultiWing ? 10 : Math.min(45, Math.max(15, Math.round(minTravelKm * 2.5)));
 
     const siteTargetDates: string[] = [];
 
@@ -559,14 +757,13 @@ export function generateMonthlyCleaningPlan({
         const activeInterval =
           inMonsoon && rule.monsoon_interval_days
             ? rule.monsoon_interval_days
-            : rule.normal_interval_days || 15;
+            : rule.normal_interval_days || loc?.cleaning_cycle_days || 15;
 
         currentTarget.setDate(currentTarget.getDate() + activeInterval);
       }
     } else {
       let currentTarget = parseDateStr(site.last_cleaned_on);
       while (true) {
-        // Evaluate monsoon based on the target date we are moving towards (at least 1 day after currentTarget)
         const nextStepDate = new Date(currentTarget.getTime() + 86400_000);
         const inMonsoon = isMonsoonDate(
           nextStepDate,
@@ -576,14 +773,11 @@ export function generateMonthlyCleaningPlan({
         const activeInterval =
           inMonsoon && rule.monsoon_interval_days
             ? rule.monsoon_interval_days
-            : rule.normal_interval_days || 15;
+            : rule.normal_interval_days || loc?.cleaning_cycle_days || 15;
 
         currentTarget.setDate(currentTarget.getDate() + activeInterval);
         const targetStr = formatDateStr(currentTarget);
-
-        if (targetStr >= monthStartStr) {
-          break;
-        }
+        if (targetStr >= monthStartStr) break;
       }
 
       while (formatDateStr(currentTarget) <= monthEndStr) {
@@ -596,20 +790,14 @@ export function generateMonthlyCleaningPlan({
         const activeInterval =
           inMonsoon && rule.monsoon_interval_days
             ? rule.monsoon_interval_days
-            : rule.normal_interval_days || 15;
+            : rule.normal_interval_days || loc?.cleaning_cycle_days || 15;
 
         currentTarget.setDate(currentTarget.getDate() + activeInterval);
       }
     }
 
-    // Interval-Based Hard Monthly Invariants:
-    // - 10-day sites: max 3 visits per month
-    // - 15-day sites: max 2 visits per month
-    // - 30-day sites: max 1 visit per month
-    // - Hard Cap: No site may ever exceed 3 visits per month
-    const configuredInterval = rule.normal_interval_days || 15;
+    const configuredInterval = rule.normal_interval_days || loc?.cleaning_cycle_days || 15;
     const maxAllowedMonthlyVisits = configuredInterval >= 28 ? 1 : configuredInterval >= 14 ? 2 : 3;
-
     if (siteTargetDates.length > maxAllowedMonthlyVisits) {
       siteTargetDates.length = maxAllowedMonthlyVisits;
     }
@@ -621,10 +809,19 @@ export function generateMonthlyCleaningPlan({
       cluster_name: cluster.cluster_name,
       required_visits_count: siteTargetDates.length,
       target_due_dates: siteTargetDates,
-      eligible_teams: (activeTeams.filter((t) => isTeamRegionPermitted(cluster, t)).length > 0
-        ? activeTeams.filter((t) => isTeamRegionPermitted(cluster, t))
-        : activeTeams).map((t) => t.name),
+      eligible_teams: clusterEligibleTeams.map((t) => t.name),
     });
+
+    const effectiveAllowedWeekdays =
+      rule.allowed_weekdays && rule.allowed_weekdays.length > 0
+        ? rule.allowed_weekdays
+        : loc?.allowed_weekdays && loc.allowed_weekdays.length > 0
+          ? loc.allowed_weekdays
+          : [1, 2, 3, 4, 5];
+
+    // Zero-Domino Buffer: Reserve Saturday (6) unless the site explicitly requires Saturday (no Mon-Fri allowed)
+    const explicitlyRequiresSaturday =
+      effectiveAllowedWeekdays.includes(6) && !effectiveAllowedWeekdays.some((d) => d >= 1 && d <= 5);
 
     siteTargetDates.forEach((targetDateStr, idx) => {
       const validCandidateDates = allMonthDates.filter((dStr) => {
@@ -632,32 +829,38 @@ export function generateMonthlyCleaningPlan({
         const isoWk = getIsoWeekday(dObj);
 
         if (!workforceAllowedWeekdays.includes(isoWk)) return false;
-        if (rule.allowed_weekdays && rule.allowed_weekdays.length > 0) {
-          if (!rule.allowed_weekdays.includes(isoWk)) return false;
-        }
+        if (isoWk === 6 && !explicitlyRequiresSaturday) return false; // Reserve Saturday as Spillover Buffer
+        if (isoWk === 7) return false;
+        if (!effectiveAllowedWeekdays.includes(isoWk)) return false;
         if (rule.blackout_dates && rule.blackout_dates.includes(dStr)) return false;
 
         return true;
       });
 
-      const requiredTeamsCount = Math.max(1, rule.required_teams || 1);
-      const perTeamCleaningMins = Math.ceil(cleaningMins / requiredTeamsCount);
+      const perTeamCleaningMins = Math.ceil(siteStopMins / requiredTeamsCount);
 
       for (let slot = 0; slot < requiredTeamsCount; slot++) {
         visitsToSchedule.push({
           visitId: `visit-${site.id}-${idx}-slot-${slot}`,
           site,
+          location: loc,
           cluster,
           rule,
           targetDateStr,
           visitSequenceInMonth: idx + 1,
           cleaningMins: perTeamCleaningMins,
+          setupOverheadMins: stopCalc.setupOverheadMins,
           travelMins: minTravelMins,
           travelKm: minTravelKm,
           preferredTeam,
           validCandidateDates,
           teamSlotIndex: slot,
           requiredTeamsCount,
+          estimatedDurationDays: locDurationDays,
+          isHeavyJob,
+          corridorTag: loc?.corridor_tag || site.corridor_tag || cluster.corridor_tag || null,
+          gateRejectionCount: Math.max(loc?.gate_rejection_count || 0, site.gate_rejection_count || 0),
+          lastGateRejectionWeekday: loc?.last_gate_rejection_weekday ?? site.last_gate_rejection_weekday ?? null,
         });
       }
     });
@@ -674,10 +877,42 @@ export function generateMonthlyCleaningPlan({
   const teamWorkloadMap = new Map<string, number>();
   const teamDaySequenceMap = new Map<string, number>();
   const teamDaySitesMap = new Map<string, Site[]>();
-  // HARD RULE 1 LOCK: key = `${dateStr}:${cluster_id}`, value = Set of assigned_team_ids
+  const teamDayCorridorsMap = new Map<string, Set<string>>();
   const locationDayTeamLockMap = new Map<string, Set<string>>();
 
-  // Group visits by (cluster_id, visitSequenceInMonth) to batch same-location work for each cycle
+  function getTeamEffectiveCap(team: TechnicianTeam): number {
+    return Math.min(planningCapacityMins, getTeamDailyBudgetMins(team, planningCapacityMins));
+  }
+
+  function computeInterStopTravel(
+    existingSitesOnDay: Site[],
+    cluster: GeographicCluster,
+    defaultDepotTravelMins: number
+  ): { travelMins: number; distanceKm: number; isCorridorStack: boolean } {
+    if (existingSitesOnDay.length === 0) {
+      return { travelMins: defaultDepotTravelMins, distanceKm: 0, isCorridorStack: false };
+    }
+    const alreadySameCluster = existingSitesOnDay.some((s) => cluster.sites.some((cs) => cs.id === s.id));
+    if (alreadySameCluster) {
+      return { travelMins: 0, distanceKm: 0, isCorridorStack: true };
+    }
+    const lastSite = existingSitesOnDay[existingSitesOnDay.length - 1];
+    const distKm = haversineDistanceKm(lastSite.latitude, lastSite.longitude, cluster.center_lat, cluster.center_lng);
+    const sameCorridor =
+      Boolean(cluster.corridor_tag) &&
+      existingSitesOnDay.some((s) => s.corridor_tag && s.corridor_tag === cluster.corridor_tag);
+    const isCorridorStack = sameCorridor || distKm <= 6;
+    const travelMins = isCorridorStack
+      ? Math.max(10, Math.round(distKm * 3.5))
+      : Math.min(60, Math.max(20, Math.round(distKm * 3.0)));
+    return {
+      travelMins,
+      distanceKm: Math.round(distKm * 1.25 * 10) / 10,
+      isCorridorStack,
+    };
+  }
+
+  // Group visits by (cluster_id, visitSequenceInMonth)
   const clusterCycleMap = new Map<string, RequiredVisitItem[]>();
   visitsToSchedule.forEach((v) => {
     const key = `${v.cluster.cluster_id}:seq-${v.visitSequenceInMonth}`;
@@ -686,190 +921,341 @@ export function generateMonthlyCleaningPlan({
     clusterCycleMap.set(key, list);
   });
 
+  // Sort cluster groups so Multi-Day Heavy C&I jobs lock consecutive working days FIRST,
+  // followed by Corridor-tagged clusters grouped together, then by earliest target date.
+  const orderedClusterGroups = Array.from(clusterCycleMap.entries()).sort(([, a], [, b]) => {
+    const aMulti = a[0].estimatedDurationDays >= 2 ? 1 : 0;
+    const bMulti = b[0].estimatedDurationDays >= 2 ? 1 : 0;
+    if (aMulti !== bMulti) return bMulti - aMulti;
+
+    const aHeavy = a[0].isHeavyJob ? 1 : 0;
+    const bHeavy = b[0].isHeavyJob ? 1 : 0;
+    if (aHeavy !== bHeavy) return bHeavy - aHeavy;
+
+    const aCorr = a[0].corridorTag || "zzz";
+    const bCorr = b[0].corridorTag || "zzz";
+    if (aCorr !== bCorr) return aCorr.localeCompare(bCorr);
+
+    return a[0].targetDateStr.localeCompare(b[0].targetDateStr);
+  });
+
   // Process each cluster cycle group
-  clusterCycleMap.forEach((cycleVisits, groupKey) => {
+  orderedClusterGroups.forEach(([, cycleVisits]) => {
     if (cycleVisits.length === 0) return;
 
-    const cluster = cycleVisits[0].cluster;
-    const preferredTeam = cycleVisits[0].preferredTeam;
-
-    // Find best COMMON VALID DATE across sites in this cluster cycle group
-    const avgTargetMs = cycleVisits.reduce((acc, v) => acc + parseDateStr(v.targetDateStr).getTime(), 0) / cycleVisits.length;
+    const head = cycleVisits[0];
+    const cluster = head.cluster;
+    const preferredTeam = head.preferredTeam;
+    const isHeavyJob = head.isHeavyJob;
+    const avgTargetMs =
+      cycleVisits.reduce((acc, v) => acc + parseDateStr(v.targetDateStr).getTime(), 0) / cycleVisits.length;
     const avgTargetStr = formatDateStr(new Date(avgTargetMs));
 
     // Intersection of valid candidate dates across ALL sites in this cycle group
-    let candidateDates = allMonthDates.filter((dStr) => {
-      return cycleVisits.every((v) => v.validCandidateDates.includes(dStr));
-    });
-
+    let candidateDates = allMonthDates.filter((dStr) =>
+      cycleVisits.every((v) => v.validCandidateDates.includes(dStr))
+    );
     if (candidateDates.length === 0) {
-      // Fallback: union of valid candidate dates if strict intersection is empty
       const unionSet = new Set<string>();
       cycleVisits.forEach((v) => v.validCandidateDates.forEach((d) => unionSet.add(d)));
       candidateDates = Array.from(unionSet);
     }
 
-    // Rank candidate dates by proximity to average target date
+    // Friction-Aware Day Selection: penalize last_gate_rejection_weekday when gate_rejection_count >= 2
+    const rejectPenaltyWeekday =
+      head.gateRejectionCount >= 2 && head.lastGateRejectionWeekday ? head.lastGateRejectionWeekday : null;
+
     candidateDates.sort((a, b) => {
+      const wkA = getIsoWeekday(parseDateStr(a));
+      const wkB = getIsoWeekday(parseDateStr(b));
+      const penA = rejectPenaltyWeekday && wkA === rejectPenaltyWeekday ? 1 : 0;
+      const penB = rejectPenaltyWeekday && wkB === rejectPenaltyWeekday ? 1 : 0;
+      if (penA !== penB) return penA - penB;
+
       const diffA = Math.abs(parseDateStr(a).getTime() - avgTargetMs);
       const diffB = Math.abs(parseDateStr(b).getTime() - avgTargetMs);
       if (diffA !== diffB) return diffA - diffB;
+
       const prefA = a >= avgTargetStr ? 0 : 1;
       const prefB = b >= avgTargetStr ? 0 : 1;
       if (prefA !== prefB) return prefA - prefB;
       return a.localeCompare(b);
     });
 
-    const totalCleaningMins = cycleVisits.reduce((sum, v) => sum + v.cleaningMins, 0);
-    const baseTravelMins = cycleVisits[0].travelMins;
+    const candidatePool = getClusterPodEligibleTeams(cluster, isHeavyJob);
+    const teamsToTry =
+      preferredTeam && candidatePool.some((t) => t.id === preferredTeam.id)
+        ? [preferredTeam, ...candidatePool.filter((t) => t.id !== preferredTeam.id)]
+        : candidatePool;
 
-    // DETERMINISTIC RULE: If total location cycle cleaning + 1 travel stop <= 480m, force SINGLE SERVICE DATE for entire cycle!
-    const totalCycleSingleDayWorkload = totalCleaningMins + baseTravelMins;
+    // SPECIAL PATH: Multi-day Heavy C&I locking (e.g. Omya 6 days, 2 teams)
+    if (head.estimatedDurationDays >= 2) {
+      const durationDays = head.estimatedDurationDays;
+      const requiredTeams = head.requiredTeamsCount;
+      const lockTeams = teamsToTry.slice(0, requiredTeams);
 
-    let cycleScheduled = false;
+      // Find consecutive valid working dates near target
+      const chronologicalCandidates = [...candidateDates].sort((a, b) => a.localeCompare(b));
+      let bestStartIdx = -1;
+      let bestStartDist = Infinity;
+      for (let i = 0; i <= chronologicalCandidates.length - durationDays; i++) {
+        const block = chronologicalCandidates.slice(i, i + durationDays);
+        const allFree = lockTeams.every((t) =>
+          block.every((dStr) => (teamWorkloadMap.get(`${t.id}:${dStr}`) || 0) === 0)
+        );
+        if (!allFree) continue;
+        const dist = Math.abs(parseDateStr(block[0]).getTime() - avgTargetMs);
+        if (dist < bestStartDist) {
+          bestStartDist = dist;
+          bestStartIdx = i;
+        }
+      }
 
-    // Step 1: Try assigning the ENTIRE Location Service Cycle to a SINGLE date across available teams (preferred team first)
-    const regionTeams = activeTeams.filter((t) => isTeamRegionPermitted(cluster, t));
-    const candidatePool = regionTeams.length > 0 ? regionTeams : activeTeams;
-    const teamsToTry = preferredTeam && candidatePool.some((t) => t.id === preferredTeam.id)
-      ? [preferredTeam, ...candidatePool.filter((t) => t.id !== preferredTeam.id)]
-      : candidatePool;
+      if (bestStartIdx >= 0 && lockTeams.length > 0) {
+        const lockedBlock = chronologicalCandidates.slice(bestStartIdx, bestStartIdx + durationDays);
+        const startDateStr = lockedBlock[0];
 
-    if (totalCycleSingleDayWorkload <= planningCapacityMins) {
-      for (const team of teamsToTry) {
-        if (cycleScheduled) break;
-
-        for (const candidateStr of candidateDates) {
-          if (!isTeamPermittedOnCluster(candidateStr, cluster, team.id, locationDayTeamLockMap, effectiveRuleMap)) continue;
-
-          const dayKey = `${team.id}:${candidateStr}`;
-          const existingSitesOnDay = teamDaySitesMap.get(dayKey) || [];
-
-          let geoSanityPassed = true;
-          for (const exSite of existingSitesOnDay) {
-            const dist = haversineDistanceKm(exSite.latitude, exSite.longitude, cluster.center_lat, cluster.center_lng);
-            if (dist > 100 || !isCompatibleRegion(exSite.location, cluster.sites[0]?.location)) {
-              geoSanityPassed = false;
-              break;
-            }
-          }
-          if (!geoSanityPassed) continue;
-
-          const currentWorkload = teamWorkloadMap.get(dayKey) || 0;
-          const isFirstLocVisit = !existingSitesOnDay.some((s) => cluster.sites.some((cs) => cs.id === s.id));
-          const travelCost = isFirstLocVisit ? baseTravelMins : 0;
-          const neededWorkload = totalCleaningMins + travelCost;
-
-          if (currentWorkload + neededWorkload <= planningCapacityMins) {
-            // Pre-validate all visits in this cycle on this date
-            let isBlocked = false;
-            const constraintValidations: { state: ConstraintSeverity; notes: string | null }[] = [];
-            
-            for (const vItem of cycleVisits) {
-              const priorCleaningDateStr = getPriorCleaningDateStr(vItem.site.id, vItem.site.last_cleaned_on);
-              const constraintValidation = validateAssignmentConstraint(
-                vItem.site,
-                vItem.rule,
-                vItem.targetDateStr,
-                candidateStr,
-                currentWorkload + neededWorkload,
-                planningCapacityMins,
-                1, // assume 1 for now during generation
-                priorCleaningDateStr
-              );
-              constraintValidations.push(constraintValidation);
-              if (constraintValidation.state === "blocking") {
-                isBlocked = true;
-                break;
-              }
-            }
-
-            if (isBlocked) continue; // Try next candidate date
-
-            // Schedule ALL sites of this location cycle TOGETHER on candidateStr!
-            let newWorkload = currentWorkload + neededWorkload;
-            teamWorkloadMap.set(dayKey, newWorkload);
-            lockTeamOnCluster(candidateStr, cluster.cluster_id, team.id, locationDayTeamLockMap);
-
-            cycleVisits.forEach((vItem, idx) => {
-              const seq = (teamDaySequenceMap.get(dayKey) || 0) + 1;
-              teamDaySequenceMap.set(dayKey, seq);
-              existingSitesOnDay.push(vItem.site);
-              teamDaySitesMap.set(dayKey, existingSitesOnDay);
-
-              const constraintValidation = constraintValidations[idx];
-
-              let rationale = `Location Cycle batched for ${team.name} on single date ${candidateStr}. Target due: ${vItem.targetDateStr}.`;
-              if (!vItem.site.last_cleaned_on) {
-                rationale += " (Note: Prior cleaning history unrecorded; preventive baseline scheduled).";
-              }
-
-              assignments.push({
-                site_id: vItem.site.id,
-                team_id: team.id,
-                target_date: vItem.targetDateStr,
-                scheduled_date: candidateStr,
-                sequence_order: seq,
-                estimated_cleaning_mins: vItem.cleaningMins,
-                estimated_travel_mins: idx === 0 && isFirstLocVisit ? baseTravelMins : 0,
-                estimated_distance_km: idx === 0 && isFirstLocVisit ? vItem.travelKm : 0,
-                constraint_state: constraintValidation.state,
-                constraint_notes: constraintValidation.notes,
-                scheduler_rationale: rationale,
-              });
-
-              proposedVisits.push({
-                site_id: vItem.site.id,
-                cycle_period: cyclePeriod,
-                visit_sequence_in_month: vItem.visitSequenceInMonth,
-                target_due_date: vItem.targetDateStr,
-                scheduled_date: candidateStr,
-                assigned_team_id: team.id,
-                status: "planned",
-                constraint_state: constraintValidation.state,
-                constraint_notes: constraintValidation.notes,
-                unscheduled_reason: null,
-                planner_rationale: rationale,
-                estimated_cleaning_mins: vItem.cleaningMins,
-                estimated_travel_mins: idx === 0 && isFirstLocVisit ? baseTravelMins : 0,
-                estimated_distance_km: idx === 0 && isFirstLocVisit ? vItem.travelKm : 0,
-              });
-            });
-
-            cycleScheduled = true;
-            break;
+        // Reserve all consecutive days for the locked heavy_ci team(s)
+        for (const t of lockTeams) {
+          const cap = getTeamEffectiveCap(t);
+          for (const dStr of lockedBlock) {
+            const dk = `${t.id}:${dStr}`;
+            teamWorkloadMap.set(dk, cap);
+            lockTeamOnCluster(dStr, cluster.cluster_id, t.id, locationDayTeamLockMap);
           }
         }
+
+        // Record canonical assignment on startDateStr for each team slot / site
+        cycleVisits.forEach((vItem, idx) => {
+          const team = lockTeams[vItem.teamSlotIndex % lockTeams.length];
+          const dayKey = `${team.id}:${startDateStr}`;
+          const seq = (teamDaySequenceMap.get(dayKey) || 0) + 1;
+          teamDaySequenceMap.set(dayKey, seq);
+          const existing = teamDaySitesMap.get(dayKey) || [];
+          existing.push(vItem.site);
+          teamDaySitesMap.set(dayKey, existing);
+
+          const rationale = `Multi-day Heavy C&I Lock (${durationDays}d, ${lockTeams.length} team(s)) on ${team.name} from ${startDateStr} to ${lockedBlock[lockedBlock.length - 1]}.`;
+          assignments.push({
+            site_id: vItem.site.id,
+            team_id: team.id,
+            target_date: vItem.targetDateStr,
+            scheduled_date: startDateStr,
+            sequence_order: seq,
+            estimated_cleaning_mins: vItem.cleaningMins,
+            estimated_travel_mins: idx === 0 ? vItem.travelMins : 0,
+            estimated_distance_km: idx === 0 ? vItem.travelKm : 0,
+            constraint_state: "valid",
+            constraint_notes: null,
+            scheduler_rationale: rationale,
+          });
+          proposedVisits.push({
+            site_id: vItem.site.id,
+            cycle_period: cyclePeriod,
+            visit_sequence_in_month: vItem.visitSequenceInMonth,
+            target_due_date: vItem.targetDateStr,
+            scheduled_date: startDateStr,
+            assigned_team_id: team.id,
+            status: "planned",
+            constraint_state: "valid",
+            constraint_notes: null,
+            unscheduled_reason: null,
+            planner_rationale: rationale,
+            estimated_cleaning_mins: vItem.cleaningMins,
+            estimated_travel_mins: idx === 0 ? vItem.travelMins : 0,
+            estimated_distance_km: idx === 0 ? vItem.travelKm : 0,
+          });
+        });
+
+        rationaleLog.push(
+          `Locked ${cluster.cluster_name} (${durationDays}d) on ${lockTeams.map((t) => t.name).join(" + ")} starting ${startDateStr}.`
+        );
+        return;
       }
     }
 
-    // Step 2: Multi-day split ONLY if location total cleaning > 480m (e.g. Alcove) or single-day full across all teams
+    const totalCleaningMins = cycleVisits.reduce((sum, v) => sum + v.cleaningMins, 0);
+    const baseTravelMins = head.travelMins;
+    let cycleScheduled = false;
+
+    // Step 1: Time-Budgeted Corridor Stacking — try placing the entire cluster on a single date,
+    // scoring (team, date) pairs so corridor-matched / <=6km days with remaining budget win!
+    interface CandidatePlacement {
+      team: TechnicianTeam;
+      dateStr: string;
+      score: number;
+      travelMins: number;
+      distanceKm: number;
+      isCorridorStack: boolean;
+      newWorkload: number;
+      validations: { state: ConstraintSeverity; notes: string | null }[];
+    }
+
+    const placements: CandidatePlacement[] = [];
+    const maxToleranceMs = Math.max(2, schedulingToleranceDays) * 86400_000;
+
+    for (const candidateStr of candidateDates) {
+      const dateDiffMs = Math.abs(parseDateStr(candidateStr).getTime() - avgTargetMs);
+      const isRejectedWk =
+        rejectPenaltyWeekday !== null && getIsoWeekday(parseDateStr(candidateStr)) === rejectPenaltyWeekday;
+
+      for (const team of teamsToTry) {
+        if (!isTeamPermittedOnCluster(candidateStr, cluster, team.id, locationDayTeamLockMap, effectiveRuleMap)) {
+          continue;
+        }
+
+        const teamCap = getTeamEffectiveCap(team);
+        const dayKey = `${team.id}:${candidateStr}`;
+        const existingSitesOnDay = teamDaySitesMap.get(dayKey) || [];
+
+        let geoSanityPassed = true;
+        for (const exSite of existingSitesOnDay) {
+          const dist = haversineDistanceKm(exSite.latitude, exSite.longitude, cluster.center_lat, cluster.center_lng);
+          if (dist > 60 || !isCompatibleRegion(exSite.location, cluster.sites[0]?.location)) {
+            geoSanityPassed = false;
+            break;
+          }
+        }
+        if (!geoSanityPassed) continue;
+
+        const currentWorkload = teamWorkloadMap.get(dayKey) || 0;
+        const travel = computeInterStopTravel(existingSitesOnDay, cluster, baseTravelMins);
+        const neededWorkload = totalCleaningMins + travel.travelMins;
+
+        if (currentWorkload + neededWorkload > teamCap) continue;
+
+        let isBlocked = false;
+        const validations: { state: ConstraintSeverity; notes: string | null }[] = [];
+        for (const vItem of cycleVisits) {
+          const priorCleaningDateStr = getPriorCleaningDateStr(vItem.site.id, vItem.site.last_cleaned_on);
+          const vRes = validateAssignmentConstraint(
+            vItem.site,
+            vItem.rule,
+            vItem.targetDateStr,
+            candidateStr,
+            currentWorkload + neededWorkload,
+            teamCap,
+            1,
+            priorCleaningDateStr
+          );
+          validations.push(vRes);
+          if (vRes.state === "blocking") {
+            isBlocked = true;
+            break;
+          }
+        }
+        if (isBlocked) continue;
+
+        // Score placement:
+        // +500 bonus for stacking onto an existing same-corridor / <=6km route on that day
+        // +150 bonus for preferred team continuity
+        // -30 per day away from target_due_date (extra penalty outside tolerance window)
+        // -1000 friction penalty if candidate weekday matches last_gate_rejection_weekday (count >= 2)
+        const dayCorridors = teamDayCorridorsMap.get(dayKey);
+        const sameCorridorDay = Boolean(head.corridorTag && dayCorridors?.has(head.corridorTag));
+        let score = 0;
+        if (existingSitesOnDay.length > 0 && (travel.isCorridorStack || sameCorridorDay)) {
+          score += 500 - travel.distanceKm * 10;
+        } else if (existingSitesOnDay.length === 0) {
+          score += 100;
+        } else {
+          score -= travel.distanceKm * 5;
+        }
+        if (preferredTeam && team.id === preferredTeam.id) score += 150;
+        const diffDays = dateDiffMs / 86400_000;
+        score -= diffDays * (dateDiffMs <= maxToleranceMs ? 25 : 60);
+        if (isRejectedWk) score -= 1000;
+
+        placements.push({
+          team,
+          dateStr: candidateStr,
+          score,
+          travelMins: travel.travelMins,
+          distanceKm: travel.distanceKm || head.travelKm,
+          isCorridorStack: travel.isCorridorStack || sameCorridorDay,
+          newWorkload: currentWorkload + neededWorkload,
+          validations,
+        });
+      }
+    }
+
+    if (placements.length > 0) {
+      placements.sort((a, b) => b.score - a.score);
+      const best = placements[0];
+      const dayKey = `${best.team.id}:${best.dateStr}`;
+      const existingSitesOnDay = teamDaySitesMap.get(dayKey) || [];
+
+      teamWorkloadMap.set(dayKey, best.newWorkload);
+      lockTeamOnCluster(best.dateStr, cluster.cluster_id, best.team.id, locationDayTeamLockMap);
+      if (head.corridorTag) {
+        const cSet = teamDayCorridorsMap.get(dayKey) || new Set<string>();
+        cSet.add(head.corridorTag);
+        teamDayCorridorsMap.set(dayKey, cSet);
+      }
+
+      cycleVisits.forEach((vItem, idx) => {
+        const seq = (teamDaySequenceMap.get(dayKey) || 0) + 1;
+        teamDaySequenceMap.set(dayKey, seq);
+        existingSitesOnDay.push(vItem.site);
+        teamDaySitesMap.set(dayKey, existingSitesOnDay);
+
+        const constraintValidation = best.validations[idx];
+        const stackTag = best.isCorridorStack ? ` [Corridor Stacked: ${head.corridorTag || "≤6km"}]` : "";
+        let rationale = `Scheduled on ${best.team.name} (${best.dateStr}, ${vItem.cleaningMins}m stop)${stackTag}. Target: ${vItem.targetDateStr}.`;
+        if (!vItem.site.last_cleaned_on) {
+          rationale += " (Preventive baseline scheduled).";
+        }
+
+        assignments.push({
+          site_id: vItem.site.id,
+          team_id: best.team.id,
+          target_date: vItem.targetDateStr,
+          scheduled_date: best.dateStr,
+          sequence_order: seq,
+          estimated_cleaning_mins: vItem.cleaningMins,
+          estimated_travel_mins: idx === 0 ? best.travelMins : 0,
+          estimated_distance_km: idx === 0 ? best.distanceKm : 0,
+          constraint_state: constraintValidation.state,
+          constraint_notes: constraintValidation.notes,
+          scheduler_rationale: rationale,
+        });
+
+        proposedVisits.push({
+          site_id: vItem.site.id,
+          cycle_period: cyclePeriod,
+          visit_sequence_in_month: vItem.visitSequenceInMonth,
+          target_due_date: vItem.targetDateStr,
+          scheduled_date: best.dateStr,
+          assigned_team_id: best.team.id,
+          status: "planned",
+          constraint_state: constraintValidation.state,
+          constraint_notes: constraintValidation.notes,
+          unscheduled_reason: null,
+          planner_rationale: rationale,
+          estimated_cleaning_mins: vItem.cleaningMins,
+          estimated_travel_mins: idx === 0 ? best.travelMins : 0,
+          estimated_distance_km: idx === 0 ? best.distanceKm : 0,
+        });
+      });
+
+      cycleScheduled = true;
+    }
+
+    // Step 2: Multi-day split if cluster total exceeds single-day team budget
     if (!cycleScheduled) {
       let visitIdx = 0;
       const totalVisits = cycleVisits.length;
 
-      // First pass: try candidate dates
       for (const candidateStr of candidateDates) {
         if (visitIdx >= totalVisits) break;
 
         for (const team of teamsToTry) {
           if (visitIdx >= totalVisits) break;
-
           if (!isTeamPermittedOnCluster(candidateStr, cluster, team.id, locationDayTeamLockMap, effectiveRuleMap)) continue;
 
+          const teamCap = getTeamEffectiveCap(team);
           const dayKey = `${team.id}:${candidateStr}`;
           const existingSitesOnDay = teamDaySitesMap.get(dayKey) || [];
-
-          let geoSanityPassed = true;
-          for (const exSite of existingSitesOnDay) {
-            const dist = haversineDistanceKm(exSite.latitude, exSite.longitude, cluster.center_lat, cluster.center_lng);
-            if (dist > 100 || !isCompatibleRegion(exSite.location, cluster.sites[0]?.location)) {
-              geoSanityPassed = false;
-              break;
-            }
-          }
-          if (!geoSanityPassed) continue;
-
           let currentWorkload = teamWorkloadMap.get(dayKey) || 0;
 
           while (visitIdx < totalVisits) {
@@ -879,170 +1265,73 @@ export function generateMonthlyCleaningPlan({
               continue;
             }
 
-            const isFirstLocVisit = !existingSitesOnDay.some((s) => cluster.sites.some((cs) => cs.id === s.id));
-            const travelCost = isFirstLocVisit ? baseTravelMins : 0;
-            const neededMins = vItem.cleaningMins + travelCost;
+            const travel = computeInterStopTravel(existingSitesOnDay, cluster, baseTravelMins);
+            const neededMins = vItem.cleaningMins + travel.travelMins;
+            if (currentWorkload + neededMins > teamCap) break;
 
-            if (currentWorkload + neededMins <= planningCapacityMins) {
-              const priorCleaningDateStr = getPriorCleaningDateStr(vItem.site.id, vItem.site.last_cleaned_on);
-              const constraintValidation = validateAssignmentConstraint(
-                vItem.site,
-                vItem.rule,
-                vItem.targetDateStr,
-                candidateStr,
-                currentWorkload + neededMins,
-                planningCapacityMins,
-                1,
-                priorCleaningDateStr
-              );
-
-              if (constraintValidation.state === "blocking") {
-                visitIdx++;
-                continue;
-              }
-
-              currentWorkload += neededMins;
-              teamWorkloadMap.set(dayKey, currentWorkload);
-              lockTeamOnCluster(candidateStr, cluster.cluster_id, team.id, locationDayTeamLockMap);
-
-              const seq = (teamDaySequenceMap.get(dayKey) || 0) + 1;
-              teamDaySequenceMap.set(dayKey, seq);
-              existingSitesOnDay.push(vItem.site);
-              teamDaySitesMap.set(dayKey, existingSitesOnDay);
-
-              let rationale = vItem.requiredTeamsCount && vItem.requiredTeamsCount > 1
-                ? `Multi-team Location Cycle (Team ${vItem.teamSlotIndex! + 1} of ${vItem.requiredTeamsCount}) for ${team.name} on ${candidateStr}.`
-                : `Multi-day Location Cycle split for ${team.name} on ${candidateStr}.`;
-
-              assignments.push({
-                site_id: vItem.site.id,
-                team_id: team.id,
-                target_date: vItem.targetDateStr,
-                scheduled_date: candidateStr,
-                sequence_order: seq,
-                estimated_cleaning_mins: vItem.cleaningMins,
-                estimated_travel_mins: travelCost,
-                estimated_distance_km: isFirstLocVisit ? vItem.travelKm : 0,
-                constraint_state: constraintValidation.state,
-                constraint_notes: constraintValidation.notes,
-                scheduler_rationale: rationale,
-              });
-
-              proposedVisits.push({
-                site_id: vItem.site.id,
-                cycle_period: cyclePeriod,
-                visit_sequence_in_month: vItem.visitSequenceInMonth,
-                target_due_date: vItem.targetDateStr,
-                scheduled_date: candidateStr,
-                assigned_team_id: team.id,
-                status: "planned",
-                constraint_state: constraintValidation.state,
-                constraint_notes: constraintValidation.notes,
-                unscheduled_reason: null,
-                planner_rationale: rationale,
-                estimated_cleaning_mins: vItem.cleaningMins,
-                estimated_travel_mins: travelCost,
-                estimated_distance_km: isFirstLocVisit ? vItem.travelKm : 0,
-              });
-
+            const priorCleaningDateStr = getPriorCleaningDateStr(vItem.site.id, vItem.site.last_cleaned_on);
+            const constraintValidation = validateAssignmentConstraint(
+              vItem.site,
+              vItem.rule,
+              vItem.targetDateStr,
+              candidateStr,
+              currentWorkload + neededMins,
+              teamCap,
+              1,
+              priorCleaningDateStr
+            );
+            if (constraintValidation.state === "blocking") {
               visitIdx++;
-            } else {
-              break;
+              continue;
             }
+
+            currentWorkload += neededMins;
+            teamWorkloadMap.set(dayKey, currentWorkload);
+            lockTeamOnCluster(candidateStr, cluster.cluster_id, team.id, locationDayTeamLockMap);
+
+            const seq = (teamDaySequenceMap.get(dayKey) || 0) + 1;
+            teamDaySequenceMap.set(dayKey, seq);
+            existingSitesOnDay.push(vItem.site);
+            teamDaySitesMap.set(dayKey, existingSitesOnDay);
+
+            const rationale = `Multi-day / multi-team split for ${team.name} on ${candidateStr} (${vItem.cleaningMins}m).`;
+            assignments.push({
+              site_id: vItem.site.id,
+              team_id: team.id,
+              target_date: vItem.targetDateStr,
+              scheduled_date: candidateStr,
+              sequence_order: seq,
+              estimated_cleaning_mins: vItem.cleaningMins,
+              estimated_travel_mins: travel.travelMins,
+              estimated_distance_km: travel.distanceKm || vItem.travelKm,
+              constraint_state: constraintValidation.state,
+              constraint_notes: constraintValidation.notes,
+              scheduler_rationale: rationale,
+            });
+            proposedVisits.push({
+              site_id: vItem.site.id,
+              cycle_period: cyclePeriod,
+              visit_sequence_in_month: vItem.visitSequenceInMonth,
+              target_due_date: vItem.targetDateStr,
+              scheduled_date: candidateStr,
+              assigned_team_id: team.id,
+              status: "planned",
+              constraint_state: constraintValidation.state,
+              constraint_notes: constraintValidation.notes,
+              unscheduled_reason: null,
+              planner_rationale: rationale,
+              estimated_cleaning_mins: vItem.cleaningMins,
+              estimated_travel_mins: travel.travelMins,
+              estimated_distance_km: travel.distanceKm || vItem.travelKm,
+            });
+            visitIdx++;
           }
         }
       }
 
-      // Second pass for remaining visits in this cycle: search ALL valid working dates in the month
-      if (visitIdx < totalVisits) {
-        for (const candidateStr of allMonthDates) {
-          if (visitIdx >= totalVisits) break;
-
-          for (const team of candidatePool) {
-            if (visitIdx >= totalVisits) break;
-
-            const vItem = cycleVisits[visitIdx];
-            if (!vItem.validCandidateDates.includes(candidateStr)) continue;
-
-            if (!isTeamPermittedOnCluster(candidateStr, cluster, team.id, locationDayTeamLockMap, effectiveRuleMap)) continue;
-
-            const dayKey = `${team.id}:${candidateStr}`;
-            const existingSitesOnDay = teamDaySitesMap.get(dayKey) || [];
-
-            let currentWorkload = teamWorkloadMap.get(dayKey) || 0;
-            const isFirstLocVisit = !existingSitesOnDay.some((s) => cluster.sites.some((cs) => cs.id === s.id));
-            const travelCost = isFirstLocVisit ? baseTravelMins : 0;
-            const neededMins = vItem.cleaningMins + travelCost;
-
-            if (currentWorkload + neededMins <= planningCapacityMins) {
-              const priorCleaningDateStr = getPriorCleaningDateStr(vItem.site.id, vItem.site.last_cleaned_on);
-              const constraintValidation = validateAssignmentConstraint(
-                vItem.site,
-                vItem.rule,
-                vItem.targetDateStr,
-                candidateStr,
-                currentWorkload + neededMins,
-                planningCapacityMins,
-                1,
-                priorCleaningDateStr
-              );
-
-              if (constraintValidation.state === "blocking") continue;
-
-              currentWorkload += neededMins;
-              teamWorkloadMap.set(dayKey, currentWorkload);
-              lockTeamOnCluster(candidateStr, cluster.cluster_id, team.id, locationDayTeamLockMap);
-
-              const seq = (teamDaySequenceMap.get(dayKey) || 0) + 1;
-              teamDaySequenceMap.set(dayKey, seq);
-              existingSitesOnDay.push(vItem.site);
-              teamDaySitesMap.set(dayKey, existingSitesOnDay);
-
-              let rationale = `Extended calendar placement for ${team.name} on ${candidateStr}.`;
-
-              assignments.push({
-                site_id: vItem.site.id,
-                team_id: team.id,
-                target_date: vItem.targetDateStr,
-                scheduled_date: candidateStr,
-                sequence_order: seq,
-                estimated_cleaning_mins: vItem.cleaningMins,
-                estimated_travel_mins: travelCost,
-                estimated_distance_km: isFirstLocVisit ? vItem.travelKm : 0,
-                constraint_state: constraintValidation.state,
-                constraint_notes: constraintValidation.notes,
-                scheduler_rationale: rationale,
-              });
-
-              proposedVisits.push({
-                site_id: vItem.site.id,
-                cycle_period: cyclePeriod,
-                visit_sequence_in_month: vItem.visitSequenceInMonth,
-                target_due_date: vItem.targetDateStr,
-                scheduled_date: candidateStr,
-                assigned_team_id: team.id,
-                status: "planned",
-                constraint_state: constraintValidation.state,
-                constraint_notes: constraintValidation.notes,
-                unscheduled_reason: null,
-                planner_rationale: rationale,
-                estimated_cleaning_mins: vItem.cleaningMins,
-                estimated_travel_mins: travelCost,
-                estimated_distance_km: isFirstLocVisit ? vItem.travelKm : 0,
-              });
-
-              visitIdx++;
-            }
-          }
-        }
-      }
-
-      // If any visits still remain in this cycle group, record them for the Repair / Rebalance Pass below
       while (visitIdx < totalVisits) {
         const vItem = cycleVisits[visitIdx];
-        let unscheduledReason: UnscheduledReason = "team_capacity";
-        let rationale = `Unscheduled (team_capacity): Exhausted available capacity.`;
-
+        const rationale = `Unscheduled (team_capacity): Exhausted Mon-Fri 85% shift capacity (Saturday reserved for spillover).`;
         unscheduledSites.push({ site: vItem.site, targetDate: vItem.targetDateStr, reason: rationale });
         proposedVisits.push({
           site_id: vItem.site.id,
@@ -1054,113 +1343,60 @@ export function generateMonthlyCleaningPlan({
           status: "unscheduled",
           constraint_state: "blocking",
           constraint_notes: rationale,
-          unscheduled_reason: unscheduledReason,
+          unscheduled_reason: "team_capacity",
           planner_rationale: rationale,
           estimated_cleaning_mins: vItem.cleaningMins,
           estimated_travel_mins: vItem.travelMins,
           estimated_distance_km: vItem.travelKm,
         });
-
         visitIdx++;
       }
     }
   });
 
-  // STEP 3: REPAIR / REBALANCE PASS (GENERATE -> PLACE -> VALIDATE -> REPAIR -> REBALANCE -> VALIDATE AGAIN)
-  const unplacedVisits = proposedVisits.filter((pv) => pv.status === "unscheduled");
+  // STEP 3: Nearest-Neighbor Sequence Optimization per (team, date)
+  const assignmentsByTeamDay = new Map<string, ProposedAssignment[]>();
+  const siteLookup = new Map<string, Site>();
+  configuredSites.forEach((s) => siteLookup.set(s.id, s));
+  const teamLookup = new Map<string, TechnicianTeam>();
+  teams.forEach((t) => teamLookup.set(t.id, t));
 
-  if (unplacedVisits.length > 0) {
-    for (const pv of unplacedVisits) {
-      const site = configuredSites.find((s) => s.id === pv.site_id);
-      if (!site) continue;
-      const rule = effectiveRuleMap.get(site.id)!;
-      const cluster = clusterMap.get(site.id)!;
-      const baseTravelMins = cluster.sites.length > 1 ? 10 : 30;
+  assignments.forEach((a) => {
+    const key = `${a.team_id}:${a.scheduled_date}`;
+    const list = assignmentsByTeamDay.get(key) || [];
+    list.push(a);
+    assignmentsByTeamDay.set(key, list);
+  });
 
-      let repaired = false;
+  assignmentsByTeamDay.forEach((dayList) => {
+    if (dayList.length <= 1) return;
+    const team = teamLookup.get(dayList[0].team_id);
+    let curLat = team?.base_latitude ?? siteLookup.get(dayList[0].site_id)?.latitude ?? 19.07;
+    let curLng = team?.base_longitude ?? siteLookup.get(dayList[0].site_id)?.longitude ?? 72.99;
 
-      // Find any valid working date in the month where ANY team has capacity
-      for (const dStr of allMonthDates) {
-        if (repaired) break;
-
-        const dObj = parseDateStr(dStr);
-        const isoWk = getIsoWeekday(dObj);
-        if (!workforceAllowedWeekdays.includes(isoWk)) continue;
-        if (rule.allowed_weekdays && rule.allowed_weekdays.length > 0 && !rule.allowed_weekdays.includes(isoWk)) continue;
-        if (rule.blackout_dates && rule.blackout_dates.includes(dStr)) continue;
-
-        const repairCandidateTeams = activeTeams.filter((t) => isTeamRegionPermitted(cluster, t));
-        const repairPool = repairCandidateTeams.length > 0 ? repairCandidateTeams : activeTeams;
-        for (const team of repairPool) {
-          if (!isTeamPermittedOnCluster(dStr, cluster, team.id, locationDayTeamLockMap, effectiveRuleMap)) continue;
-
-          const dayKey = `${team.id}:${dStr}`;
-          const existingSitesOnDay = teamDaySitesMap.get(dayKey) || [];
-          const currentWorkload = teamWorkloadMap.get(dayKey) || 0;
-          const isFirstLocVisit = !existingSitesOnDay.some((s) => cluster.sites.some((cs) => cs.id === s.id));
-          const travelCost = isFirstLocVisit ? baseTravelMins : 0;
-          const neededMins = pv.estimated_cleaning_mins + travelCost;
-
-          if (currentWorkload + neededMins <= planningCapacityMins) {
-            const newWorkload = currentWorkload + neededMins;
-            const priorCleaningDateStr = getPriorCleaningDateStr(site.id, site.last_cleaned_on);
-            const constraintValidation = validateAssignmentConstraint(
-              site,
-              rule,
-              pv.target_due_date,
-              dStr,
-              newWorkload,
-              planningCapacityMins,
-              1,
-              priorCleaningDateStr
-            );
-
-            if (constraintValidation.state === "blocking") continue;
-
-            teamWorkloadMap.set(dayKey, newWorkload);
-            lockTeamOnCluster(dStr, cluster.cluster_id, team.id, locationDayTeamLockMap);
-
-            const seq = (teamDaySequenceMap.get(dayKey) || 0) + 1;
-            teamDaySequenceMap.set(dayKey, seq);
-            existingSitesOnDay.push(site);
-            teamDaySitesMap.set(dayKey, existingSitesOnDay);
-
-            const rationale = `Repair Pass: Scheduled for ${team.name} on ${dStr}.`;
-
-            pv.scheduled_date = dStr;
-            pv.assigned_team_id = team.id;
-            pv.status = "planned";
-            pv.constraint_state = constraintValidation.state;
-            pv.constraint_notes = constraintValidation.notes;
-            pv.unscheduled_reason = null;
-            pv.planner_rationale = rationale;
-            pv.estimated_travel_mins = travelCost;
-
-            assignments.push({
-              site_id: site.id,
-              team_id: team.id,
-              target_date: pv.target_due_date,
-              scheduled_date: dStr,
-              sequence_order: seq,
-              estimated_cleaning_mins: pv.estimated_cleaning_mins,
-              estimated_travel_mins: travelCost,
-              estimated_distance_km: isFirstLocVisit ? pv.estimated_distance_km : 0,
-              constraint_state: constraintValidation.state,
-              constraint_notes: constraintValidation.notes,
-              scheduler_rationale: rationale,
-            });
-
-            // Remove from unscheduledSites array
-            const unschIdx = unscheduledSites.findIndex((u) => u.site.id === site.id && u.targetDate === pv.target_due_date);
-            if (unschIdx >= 0) unscheduledSites.splice(unschIdx, 1);
-
-            repaired = true;
-            break;
-          }
+    const remaining = [...dayList];
+    let seq = 1;
+    while (remaining.length > 0) {
+      let nearestIdx = 0;
+      let nearestDist = Infinity;
+      for (let i = 0; i < remaining.length; i++) {
+        const s = siteLookup.get(remaining[i].site_id);
+        if (!s) continue;
+        const d = haversineDistanceKm(curLat, curLng, s.latitude, s.longitude);
+        if (d < nearestDist) {
+          nearestDist = d;
+          nearestIdx = i;
         }
       }
+      const picked = remaining.splice(nearestIdx, 1)[0];
+      picked.sequence_order = seq++;
+      const ps = siteLookup.get(picked.site_id);
+      if (ps) {
+        curLat = ps.latitude;
+        curLng = ps.longitude;
+      }
     }
-  }
+  });
 
   return {
     assignments,

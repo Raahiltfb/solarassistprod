@@ -71,9 +71,33 @@ export interface Site {
   status: "active" | "inactive" | "commissioning";
   service_tier: "full_om" | "cleaning_only";
   cleaning_location_id?: string | null;
+  has_sprinklers?: boolean;
+  dry_clean_approved?: boolean;
+  equipment_staged?: boolean;
+  is_standby_eligible?: boolean;
+  estimated_wash_mins?: number | null;
+  setup_overhead_mins?: number | null;
+  corridor_tag?: string | null;
+  gate_contact_name?: string | null;
+  gate_contact_phone?: string | null;
+  gate_rejection_count?: number | null;
+  last_gate_rejection_weekday?: number | null;
   timezone: string;
   created_at: string;
 }
+
+export const CORRIDOR_TAG_OPTIONS = [
+  "Palava-Shilphata",
+  "Taloja-MIDC",
+  "Panvel-Khandeshwar",
+  "Sion-Panvel-Highway",
+  "Mumbai-Suburbs",
+  "Thane",
+  "Alibaug",
+  "Pune-PCMC",
+] as const;
+
+export type TeamPodType = "core_amc" | "heavy_ci" | "trial_overflow" | "pune_regional";
 
 export interface CleaningLocation {
   id: string;
@@ -90,6 +114,17 @@ export interface CleaningLocation {
   preferred_time_window?: string | null;
   water_source_notes?: string | null;
   equipment_requirements?: string | null;
+  has_sprinklers?: boolean;
+  dry_clean_approved?: boolean;
+  equipment_staged?: boolean;
+  is_standby_eligible?: boolean;
+  estimated_wash_mins?: number | null;
+  setup_overhead_mins?: number | null;
+  corridor_tag?: string | null;
+  gate_contact_name?: string | null;
+  gate_contact_phone?: string | null;
+  gate_rejection_count?: number | null;
+  last_gate_rejection_weekday?: number | null;
   governance_mode?: "consolidated_owner" | "society_multi_resident";
   approver_client_id?: string | null;
   created_at: string;
@@ -331,6 +366,9 @@ export interface TechnicianTeam {
   base_address?: string | null;
   color_code?: string | null;
   is_active: boolean;
+  team_pod_type?: TeamPodType;
+  daily_shift_mins?: number | null;
+  buffer_reserve_pct?: number | null;
   created_at: string;
 }
 

@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { isValidStateTransition } from "@/lib/cleaning-domain";
+import { findNextSpilloverBufferDate, getIsoWeekday } from "@/lib/cleaning-scheduler";
+import { calibrateWashDurationEma, rankStandbyCandidates, StandbyCandidate } from "@/lib/cleaning-standby";
 import {
   applyOrgScope,
   canAccessOrg,
@@ -58,7 +60,9 @@ export async function POST(req: NextRequest) {
     const sitesQ = applyOrgScope(
       service
         .from("sites")
-        .select("id, org_id, name, cleaning_cycle_days, cleaning_location_id")
+        .select(
+          "id, org_id, name, latitude, longitude, capacity_kwp, cleaning_cycle_days, cleaning_location_id, has_sprinklers, equipment_staged, estimated_wash_mins, setup_overhead_mins, gate_rejection_count"
+        )
         .in("id", targetSiteIds),
       ctx
     );
@@ -243,108 +247,298 @@ export async function POST(req: NextRequest) {
       ])
     );
 
-    if (targetGroupIds.length > 0) {
-      const { data: coordVisits } = await service
+    // Track matched visits & work order timestamps for Spillover Rescheduling (Upgrade 3) & GPS Duration Learning (Upgrade 5)
+    let matchedBlockedVisitId: string | null = null;
+    let rescheduledSpilloverDate: string | null = null;
+    let standbyOptions: StandbyCandidate[] = [];
+    let calibratedDurationResult: { actualDurationMins: number; calibratedWashMins: number } | null = null;
+    let earliestVisitStartedAt: string | null = null;
+
+    // Upgrade 3: When attempt_status === 'attempted_not_completed'
+    // 1. Increment gate_rejection_count & record last_gate_rejection_weekday
+    // 2. Reschedule blocked cleaning_visit into next open Saturday / Spillover Buffer slot (Zero-Domino)
+    // 3. Query nearest is_standby_eligible=true uncompleted visit within <= 6 km due within 7 days
+    if (isNotDone) {
+      const istIsoWeekday = getIsoWeekday(new Date(`${istDateStr}T12:00:00Z`));
+      rescheduledSpilloverDate = findNextSpilloverBufferDate(istDateStr, {
+        avoidWeekday: istIsoWeekday,
+      });
+
+      // Increment friction counters on sites & cleaning_locations
+      await Promise.all(
+        targetSites.map((s: any) =>
+          service
+            .from("sites")
+            .update({
+              gate_rejection_count: (Number(s.gate_rejection_count) || 0) + 1,
+              last_gate_rejection_weekday: istIsoWeekday,
+            })
+            .eq("id", s.id)
+        )
+      );
+
+      if (targetGroupIds.length > 0) {
+        const { data: grpRows } = await service
+          .from("cleaning_locations")
+          .select("id, gate_rejection_count")
+          .in("id", targetGroupIds);
+        await Promise.all(
+          (grpRows ?? []).map((g: any) =>
+            service
+              .from("cleaning_locations")
+              .update({
+                gate_rejection_count: (Number(g.gate_rejection_count) || 0) + 1,
+                last_gate_rejection_weekday: istIsoWeekday,
+              })
+              .eq("id", g.id)
+          )
+        );
+      }
+
+      // Reschedule blocked group visits into spillover buffer (Zero-Domino: never touches other visits)
+      if (targetGroupIds.length > 0) {
+        const { data: coordVisits } = await service
+          .from("cleaning_visits")
+          .select("*")
+          .in("cleaning_location_id", targetGroupIds)
+          .in("status", ["published", "en_route", "in_progress", "planned", "approved"])
+          .lte("scheduled_date", todayDate)
+          .order("scheduled_date", { ascending: false });
+
+        for (const cv of coordVisits || []) {
+          if (!matchedBlockedVisitId) matchedBlockedVisitId = cv.id;
+          await service
+            .from("cleaning_visits")
+            .update({
+              status: "planned",
+              scheduled_date: rescheduledSpilloverDate,
+              execution_log_id: insertedLogs[0].id,
+              planner_rationale: `Blocked (${notDoneReason || "Gate/Water"}) -> Auto-moved to Spillover Buffer ${rescheduledSpilloverDate} (Zero-Domino).`,
+              updated_at: completedAtIso,
+            })
+            .eq("id", cv.id);
+        }
+      }
+
+      const { data: activeVisits } = await service
         .from("cleaning_visits")
         .select("*")
-        .in("cleaning_location_id", targetGroupIds)
+        .in("site_id", authorizedSiteIds)
         .in("status", ["published", "en_route", "in_progress", "planned", "approved"])
         .lte("scheduled_date", todayDate)
         .order("scheduled_date", { ascending: false });
 
-      for (const cv of coordVisits || []) {
-        if (isNotDone) {
-          if (isValidStateTransition(cv.status, "missed")) {
+      for (const activeVisit of activeVisits || []) {
+        if (!matchedBlockedVisitId) matchedBlockedVisitId = activeVisit.id;
+        await service
+          .from("cleaning_visits")
+          .update({
+            status: "planned",
+            scheduled_date: rescheduledSpilloverDate,
+            execution_log_id: insertedLogs[0].id,
+            planner_rationale: `Blocked (${notDoneReason || "Gate/Water"}) -> Auto-moved to Spillover Buffer ${rescheduledSpilloverDate} (Zero-Domino).`,
+            updated_at: completedAtIso,
+          })
+          .eq("id", activeVisit.id);
+      }
+
+      // Query nearest standby-eligible uncompleted visits within <= 6 km due within 7 days
+      const originLat =
+        typeof latitude === "number" && Number.isFinite(latitude)
+          ? latitude
+          : targetSites[0]?.latitude;
+      const originLng =
+        typeof longitude === "number" && Number.isFinite(longitude)
+          ? longitude
+          : targetSites[0]?.longitude;
+
+      if (typeof originLat === "number" && typeof originLng === "number") {
+        const orgIdForStandby = targetSites[0]?.org_id;
+        const { data: openVisits } = await service
+          .from("cleaning_visits")
+          .select(
+            "id, site_id, cleaning_location_id, target_due_date, scheduled_date, estimated_cleaning_mins, status, sites(id, name, location, latitude, longitude, is_standby_eligible, corridor_tag, gate_contact_name, gate_contact_phone), cleaning_locations(id, name, address, latitude, longitude, is_standby_eligible, corridor_tag, gate_contact_name, gate_contact_phone)"
+          )
+          .eq("org_id", orgIdForStandby)
+          .in("status", ["required", "unscheduled", "planned", "approved", "published"])
+          .limit(200);
+
+        // Estimate remaining shift minutes today (assuming 420m shift starting 09:00 IST)
+        const istHour = new Date(performedMs + IST_OFFSET_MS).getUTCHours();
+        const istMin = new Date(performedMs + IST_OFFSET_MS).getUTCMinutes();
+        const minsElapsed = Math.max(0, (istHour - 9) * 60 + istMin);
+        const remainingShiftMins = Math.max(120, 420 - minsElapsed);
+
+        const candidateInputs = (openVisits ?? []).map((v: any) => {
+          const loc = v.cleaning_locations;
+          const st = v.sites;
+          return {
+            visit_id: v.id,
+            site_id: v.site_id,
+            cleaning_location_id: v.cleaning_location_id,
+            name: loc?.name || st?.name || "Standby Site",
+            address: loc?.address || st?.location || null,
+            latitude: loc?.latitude ?? st?.latitude ?? null,
+            longitude: loc?.longitude ?? st?.longitude ?? null,
+            is_standby_eligible: Boolean(loc?.is_standby_eligible || st?.is_standby_eligible),
+            target_due_date: v.target_due_date,
+            scheduled_date: v.scheduled_date,
+            estimated_cleaning_mins: v.estimated_cleaning_mins || 90,
+            corridor_tag: loc?.corridor_tag || st?.corridor_tag || null,
+            gate_contact_name: loc?.gate_contact_name || st?.gate_contact_name || null,
+            gate_contact_phone: loc?.gate_contact_phone || st?.gate_contact_phone || null,
+          };
+        });
+
+        standbyOptions = rankStandbyCandidates({
+          originLat,
+          originLng,
+          todayDateStr: istDateStr,
+          remainingShiftMins,
+          candidates: candidateInputs,
+          excludeSiteIds: authorizedSiteIds,
+          excludeLocationIds: targetGroupIds,
+          maxDistanceKm: 6,
+          maxDueWindowDays: 7,
+          limit: 3,
+        });
+      }
+    } else {
+      // Standard completed / multi-day in-progress visit sync
+      if (targetGroupIds.length > 0) {
+        const { data: coordVisits } = await service
+          .from("cleaning_visits")
+          .select("*")
+          .in("cleaning_location_id", targetGroupIds)
+          .in("status", ["published", "en_route", "in_progress", "planned", "approved"])
+          .lte("scheduled_date", todayDate)
+          .order("scheduled_date", { ascending: false });
+
+        for (const cv of coordVisits || []) {
+          if (cv.started_at && !earliestVisitStartedAt) earliestVisitStartedAt = cv.started_at;
+          if (effectiveCycleComplete) {
+            await service
+              .from("cleaning_visit_items")
+              .update({
+                status: "completed",
+                completed_at: completedAtIso,
+              })
+              .eq("cleaning_visit_id", cv.id);
+
+            if (isValidStateTransition(cv.status, "completed")) {
+              await service
+                .from("cleaning_visits")
+                .update({
+                  status: "completed",
+                  execution_log_id: insertedLogs[0].id,
+                  completed_at: completedAtIso,
+                  updated_at: completedAtIso,
+                })
+                .eq("id", cv.id);
+            }
+          } else if (cv.status !== "in_progress" && isValidStateTransition(cv.status, "in_progress")) {
             await service
               .from("cleaning_visits")
               .update({
-                status: "missed",
-                execution_log_id: insertedLogs[0].id,
-                planner_rationale: `Attempted — Not Completed: ${notDoneReason}`,
+                status: "in_progress",
                 updated_at: completedAtIso,
               })
               .eq("id", cv.id);
           }
-        } else if (effectiveCycleComplete) {
-          await service
-            .from("cleaning_visit_items")
-            .update({
-              status: "completed",
-              completed_at: completedAtIso,
-            })
-            .eq("cleaning_visit_id", cv.id);
+        }
+      }
 
-          if (isValidStateTransition(cv.status, "completed")) {
+      const logBySiteId = new Map(insertedLogs.map((l: any) => [l.site_id, l.id]));
+      const { data: activeVisits } = await service
+        .from("cleaning_visits")
+        .select("*")
+        .in("site_id", authorizedSiteIds)
+        .in("status", ["published", "en_route", "in_progress", "planned", "approved"])
+        .lte("scheduled_date", todayDate)
+        .order("scheduled_date", { ascending: false });
+
+      for (const activeVisit of activeVisits || []) {
+        if (activeVisit.started_at && !earliestVisitStartedAt) {
+          earliestVisitStartedAt = activeVisit.started_at;
+        }
+        if (effectiveCycleComplete) {
+          if (isValidStateTransition(activeVisit.status, "completed")) {
             await service
               .from("cleaning_visits")
               .update({
                 status: "completed",
-                execution_log_id: insertedLogs[0].id,
+                execution_log_id: logBySiteId.get(activeVisit.site_id) || insertedLogs[0].id,
                 completed_at: completedAtIso,
                 updated_at: completedAtIso,
               })
-              .eq("id", cv.id);
+              .eq("id", activeVisit.id);
           }
-        } else if (cv.status !== "in_progress" && isValidStateTransition(cv.status, "in_progress")) {
+        } else if (activeVisit.status !== "in_progress" && isValidStateTransition(activeVisit.status, "in_progress")) {
           await service
             .from("cleaning_visits")
             .update({
               status: "in_progress",
               updated_at: completedAtIso,
             })
-            .eq("id", cv.id);
-        }
-      }
-    }
-
-    // Sync canonical per-site cleaning_visits records (only visits scheduled on/before today so future cycle visits remain published)
-    const logBySiteId = new Map(insertedLogs.map((l: any) => [l.site_id, l.id]));
-    const { data: activeVisits } = await service
-      .from("cleaning_visits")
-      .select("*")
-      .in("site_id", authorizedSiteIds)
-      .in("status", ["published", "en_route", "in_progress", "planned", "approved"])
-      .lte("scheduled_date", todayDate)
-      .order("scheduled_date", { ascending: false });
-
-    for (const activeVisit of activeVisits || []) {
-      if (isNotDone) {
-        if (isValidStateTransition(activeVisit.status, "missed")) {
-          await service
-            .from("cleaning_visits")
-            .update({
-              status: "missed",
-              execution_log_id: logBySiteId.get(activeVisit.site_id) || insertedLogs[0].id,
-              planner_rationale: `Attempted — Not Completed: ${notDoneReason}`,
-              updated_at: completedAtIso,
-            })
             .eq("id", activeVisit.id);
         }
-      } else if (effectiveCycleComplete) {
-        if (isValidStateTransition(activeVisit.status, "completed")) {
-          await service
-            .from("cleaning_visits")
-            .update({
-              status: "completed",
-              execution_log_id: logBySiteId.get(activeVisit.site_id) || insertedLogs[0].id,
-              completed_at: completedAtIso,
-              updated_at: completedAtIso,
-            })
-            .eq("id", activeVisit.id);
-        }
-      } else if (activeVisit.status !== "in_progress" && isValidStateTransition(activeVisit.status, "in_progress")) {
-        await service
-          .from("cleaning_visits")
-          .update({
-            status: "in_progress",
-            updated_at: completedAtIso,
-          })
-          .eq("id", activeVisit.id);
       }
     }
 
     // Sync linked Work Order AND any open cleaning work orders scheduled on or before today for these sites
     if (effectiveCycleComplete) {
+      // Check work_orders.check_in_at for GPS duration learning if visit.started_at wasn't set
+      if (!earliestVisitStartedAt) {
+        const { data: woCheckIn } = await service
+          .from("work_orders")
+          .select("check_in_at")
+          .in("site_id", authorizedSiteIds)
+          .eq("type", "cleaning")
+          .not("check_in_at", "is", null)
+          .lte("scheduled_date", todayDate)
+          .order("check_in_at", { ascending: false })
+          .limit(1)
+          .maybeSingle();
+        if (woCheckIn?.check_in_at) {
+          earliestVisitStartedAt = woCheckIn.check_in_at;
+        }
+      }
+
+      // Upgrade 5: Self-Calibrating Duration Engine (EMA update on sites / cleaning_locations)
+      if (earliestVisitStartedAt) {
+        const firstSite: any = targetSites[0];
+        const totalKwp = targetSites.reduce((sum: number, s: any) => sum + (Number(s.capacity_kwp) || 0), 0);
+        const setupMins =
+          firstSite?.has_sprinklers || firstSite?.equipment_staged
+            ? 10
+            : (firstSite?.setup_overhead_mins ?? 35);
+        const cal = calibrateWashDurationEma({
+          startedAtIso: earliestVisitStartedAt,
+          completedAtIso: completedAtIso,
+          previousWashEstMins: firstSite?.estimated_wash_mins,
+          setupOverheadMins: setupMins,
+          fallbackCapacityKwp: totalKwp,
+          hasSprinklers: Boolean(firstSite?.has_sprinklers),
+        });
+        if (cal) {
+          calibratedDurationResult = {
+            actualDurationMins: cal.actualDurationMins,
+            calibratedWashMins: cal.calibratedWashMins,
+          };
+          if (targetGroupIds.length > 0) {
+            await service
+              .from("cleaning_locations")
+              .update({ estimated_wash_mins: cal.calibratedWashMins })
+              .in("id", targetGroupIds);
+          } else {
+            await service
+              .from("sites")
+              .update({ estimated_wash_mins: cal.calibratedWashMins })
+              .in("id", authorizedSiteIds);
+          }
+        }
+      }
+
       if (validatedWorkOrderId) {
         await service
           .from("work_orders")
@@ -372,6 +566,11 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       success: true,
       insertedLogs,
+      blockedVisitId: matchedBlockedVisitId,
+      rescheduledSpilloverDate,
+      topStandby: standbyOptions[0] || null,
+      standbyOptions,
+      calibratedDuration: calibratedDurationResult,
     });
   } catch (err: any) {
     return NextResponse.json(

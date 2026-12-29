@@ -21,7 +21,7 @@ export async function GET() {
       ctx.service
         .from("technician_teams")
         .select(
-          "id, org_id, name, base_address, color_code, is_active, created_at, technician_team_members(id, team_id, technician_id, profiles(id, username, full_name, role, base_address))"
+          "id, org_id, name, base_address, color_code, is_active, team_pod_type, daily_shift_mins, buffer_reserve_pct, created_at, technician_team_members(id, team_id, technician_id, profiles(id, username, full_name, role, base_address))"
         )
         .order("name"),
       ctx
@@ -82,6 +82,20 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    const validPods = ["core_amc", "heavy_ci", "trial_overflow", "pune_regional"];
+    const teamPodType =
+      typeof body.team_pod_type === "string" && validPods.includes(body.team_pod_type)
+        ? body.team_pod_type
+        : "core_amc";
+    const dailyShiftMins =
+      Number.isFinite(Number(body.daily_shift_mins)) && Number(body.daily_shift_mins) >= 120
+        ? Math.min(720, Math.round(Number(body.daily_shift_mins)))
+        : 420;
+    const bufferReservePct =
+      Number.isFinite(Number(body.buffer_reserve_pct)) && Number(body.buffer_reserve_pct) >= 0
+        ? Math.min(0.5, Number(body.buffer_reserve_pct))
+        : 0.15;
+
     const { data: newTeam, error: teamErr } = await ctx.service
       .from("technician_teams")
       .insert({
@@ -89,6 +103,9 @@ export async function POST(req: NextRequest) {
         name,
         base_address: baseAddress,
         color_code: colorCode,
+        team_pod_type: teamPodType,
+        daily_shift_mins: dailyShiftMins,
+        buffer_reserve_pct: bufferReservePct,
         is_active: true,
       })
       .select()
@@ -163,21 +180,41 @@ export async function PUT(req: NextRequest) {
       }
     }
 
-    await ctx.service.from("technician_team_members").delete().eq("team_id", teamId);
+    const validPods = ["core_amc", "heavy_ci", "trial_overflow", "pune_regional"];
+    const teamPatch: Record<string, any> = {};
+    if (typeof body.team_pod_type === "string" && validPods.includes(body.team_pod_type)) {
+      teamPatch.team_pod_type = body.team_pod_type;
+    }
+    if (Number.isFinite(Number(body.daily_shift_mins)) && Number(body.daily_shift_mins) >= 120) {
+      teamPatch.daily_shift_mins = Math.min(720, Math.round(Number(body.daily_shift_mins)));
+    }
+    if (Number.isFinite(Number(body.buffer_reserve_pct)) && Number(body.buffer_reserve_pct) >= 0) {
+      teamPatch.buffer_reserve_pct = Math.min(0.5, Number(body.buffer_reserve_pct));
+    }
+    if (Object.keys(teamPatch).length > 0) {
+      await ctx.service
+        .from("technician_teams")
+        .update(teamPatch)
+        .eq("id", teamId);
+    }
 
-    if (technicianIds.length > 0) {
-      const inserts = technicianIds.map((tId) => ({
-        team_id: teamId,
-        technician_id: tId,
-      }));
-      const { error: insErr } = await ctx.service.from("technician_team_members").insert(inserts);
-      if (insErr) {
-        console.error("[api/teams PUT] Insert error:", insErr);
-        return NextResponse.json({ error: "Failed to update team members" }, { status: 500 });
+    if (Array.isArray(body.technician_ids)) {
+      await ctx.service.from("technician_team_members").delete().eq("team_id", teamId);
+
+      if (technicianIds.length > 0) {
+        const inserts = technicianIds.map((tId) => ({
+          team_id: teamId,
+          technician_id: tId,
+        }));
+        const { error: insErr } = await ctx.service.from("technician_team_members").insert(inserts);
+        if (insErr) {
+          console.error("[api/teams PUT] Insert error:", insErr);
+          return NextResponse.json({ error: "Failed to update team members" }, { status: 500 });
+        }
       }
     }
 
-    return NextResponse.json({ success: true, message: "Team members updated" });
+    return NextResponse.json({ success: true, message: "Team updated" });
   } catch (err) {
     console.error("[api/teams PUT] Error:", err);
     return NextResponse.json({ error: "Internal server error" }, { status: 500 });

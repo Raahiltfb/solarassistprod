@@ -45,6 +45,7 @@ function getTeamMemberNames(team: any): string[] {
 }
 import { Site, TechnicianTeam, CleaningPlanAssignment, SiteCleaningRule } from "@/lib/types";
 import { validateAssignmentConstraint, getIsoWeekday, validateDragDropCellPlacement, buildGeographicClusters } from "@/lib/cleaning-scheduler";
+import { T24hPreFlightCard } from "@/components/cleaning/t24h-preflight-card";
 
 interface PlannerMatrixProps {
   year: number;
@@ -332,6 +333,9 @@ export function PlannerMatrix({
 
   return (
     <div className="space-y-6" data-testid="planner-matrix">
+      {/* T-24h Pre-Flight Check */}
+      <T24hPreFlightCard compact />
+
       {/* Team Monthly Summary Workload Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {teamSummaries.map(({ team, totalVisits, totalHours, totalKm, overloadedDaysCount }) => (

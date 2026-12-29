@@ -52,11 +52,12 @@ export async function POST(req: Request) {
     const prevYear = month === 1 ? year - 1 : year;
     const prevMonth = month === 1 ? 12 : month - 1;
 
-    // 2. Fetch Sites, Rules, Teams, and Previous Month Data
-    const [sitesRes, rulesRes, teamsRes, prevPlanRes, cleaningLogsRes] = await Promise.all([
+    // 2. Fetch Sites, Rules, Teams, Locations, and Previous Month Data
+    const [sitesRes, rulesRes, teamsRes, locationsRes, prevPlanRes, cleaningLogsRes] = await Promise.all([
       sb.from("sites").select("*").eq("org_id", orgId).order("name"),
       sb.from("site_cleaning_rules").select("*"),
       sb.from("technician_teams").select("*, technician_team_members(*, profiles(*))").eq("org_id", orgId).eq("is_active", true),
+      sb.from("cleaning_locations").select("*").eq("org_id", orgId),
       sb.from("cleaning_plans").select("*, cleaning_plan_assignments(*)").eq("org_id", orgId).eq("year", prevYear).eq("month", prevMonth).maybeSingle(),
       sb.from("cleaning_logs").select("*").order("performed_at", { ascending: false }),
     ]);
@@ -64,6 +65,7 @@ export async function POST(req: Request) {
     const sites = sitesRes.data ?? [];
     const rules = rulesRes.data ?? [];
     const teams = teamsRes.data ?? [];
+    const locations = locationsRes.data ?? [];
     const prevPlan = prevPlanRes.data ?? null;
     const cleaningLogs = cleaningLogsRes.data ?? [];
 
@@ -120,6 +122,7 @@ export async function POST(req: Request) {
       sites: enhancedSites,
       rules,
       teams,
+      locations,
       planningCapacityMins,
       schedulingToleranceDays,
       previousTeamAssignments: previousTeamMap,

@@ -71,7 +71,7 @@ function formatWeekdaysSummary(days?: number[] | null): string {
 }
 import { SubNav } from "@/components/sub-nav";
 import { formatDate } from "@/lib/utils";
-import type { Site, TechnicianTeam, CleaningLocation, CleaningVisit, CleaningVisitItem } from "@/lib/types";
+import { CORRIDOR_TAG_OPTIONS, type Site, type TechnicianTeam, type CleaningLocation, type CleaningVisit, type CleaningVisitItem } from "@/lib/types";
 
 export default function CleaningLocationsPage() {
   const sb = createClient();
@@ -133,6 +133,14 @@ export default function CleaningLocationsPage() {
     notes: "",
     governance_mode: "consolidated_owner" as "consolidated_owner" | "society_multi_resident",
     approver_client_id: "",
+    has_sprinklers: false,
+    dry_clean_approved: false,
+    equipment_staged: false,
+    is_standby_eligible: false,
+    corridor_tag: "",
+    estimated_wash_mins: "",
+    gate_contact_name: "",
+    gate_contact_phone: "",
     syncToMemberSites: true,
   });
 
@@ -303,6 +311,14 @@ export default function CleaningLocationsPage() {
       notes: loc.notes || "",
       governance_mode: (loc.governance_mode === "society_multi_resident" ? "society_multi_resident" : "consolidated_owner"),
       approver_client_id: loc.approver_client_id || "",
+      has_sprinklers: Boolean(loc.has_sprinklers),
+      dry_clean_approved: Boolean(loc.dry_clean_approved),
+      equipment_staged: Boolean(loc.equipment_staged),
+      is_standby_eligible: Boolean(loc.is_standby_eligible),
+      corridor_tag: loc.corridor_tag || "",
+      estimated_wash_mins: loc.estimated_wash_mins ? String(loc.estimated_wash_mins) : "",
+      gate_contact_name: loc.gate_contact_name || "",
+      gate_contact_phone: loc.gate_contact_phone || "",
       syncToMemberSites: true,
     });
     setOpenConfigDialog(true);
@@ -352,13 +368,22 @@ export default function CleaningLocationsPage() {
           notes: configForm.notes.trim() || null,
           governance_mode: configForm.governance_mode,
           approver_client_id: configForm.approver_client_id && configForm.approver_client_id !== "none" ? configForm.approver_client_id : null,
+          has_sprinklers: configForm.has_sprinklers,
+          dry_clean_approved: configForm.dry_clean_approved,
+          equipment_staged: configForm.equipment_staged,
+          is_standby_eligible: configForm.is_standby_eligible,
+          corridor_tag: configForm.corridor_tag && configForm.corridor_tag !== "none" ? configForm.corridor_tag : null,
+          estimated_wash_mins: configForm.estimated_wash_mins ? Math.max(15, Number(configForm.estimated_wash_mins)) : null,
+          setup_overhead_mins: configForm.has_sprinklers || configForm.equipment_staged ? 10 : 35,
+          gate_contact_name: configForm.gate_contact_name.trim() || null,
+          gate_contact_phone: configForm.gate_contact_phone.trim() || null,
           updated_at: new Date().toISOString(),
         })
         .eq("id", activeLocation.id);
 
       if (error) throw error;
 
-      // Optionally sync cycle interval & allowed weekdays to all member sites & their cleaning rules
+      // Optionally sync cycle interval, allowed weekdays & structured DNA flags to all member sites
       const memberSiteIds = (activeLocation.sites || []).map((s: any) => s.id);
       if (configForm.syncToMemberSites && memberSiteIds.length > 0) {
         const perSiteEstMins = Math.max(
@@ -367,7 +392,17 @@ export default function CleaningLocationsPage() {
         );
         await sb
           .from("sites")
-          .update({ cleaning_cycle_days: cycleDays })
+          .update({
+            cleaning_cycle_days: cycleDays,
+            has_sprinklers: configForm.has_sprinklers,
+            dry_clean_approved: configForm.dry_clean_approved,
+            equipment_staged: configForm.equipment_staged,
+            is_standby_eligible: configForm.is_standby_eligible,
+            corridor_tag: configForm.corridor_tag && configForm.corridor_tag !== "none" ? configForm.corridor_tag : null,
+            setup_overhead_mins: configForm.has_sprinklers || configForm.equipment_staged ? 10 : 35,
+            gate_contact_name: configForm.gate_contact_name.trim() || null,
+            gate_contact_phone: configForm.gate_contact_phone.trim() || null,
+          })
           .in("id", memberSiteIds);
 
         await sb
@@ -965,6 +1000,31 @@ export default function CleaningLocationsPage() {
                         <Badge variant="outline" className="text-[11px] bg-amber-500/5 text-amber-700 dark:text-amber-400 border-amber-500/20">
                           {cleaningOnlyCount} Cleaning Only
                         </Badge>
+                        {loc.corridor_tag && (
+                          <Badge variant="secondary" className="text-[11px]">
+                            Corridor: {loc.corridor_tag}
+                          </Badge>
+                        )}
+                        {loc.has_sprinklers && (
+                          <Badge variant="outline" className="text-[11px] bg-sky-500/10 text-sky-700 border-sky-500/25">
+                            Sprinklers
+                          </Badge>
+                        )}
+                        {loc.equipment_staged && (
+                          <Badge variant="outline" className="text-[11px] bg-emerald-500/10 text-emerald-700 border-emerald-500/25">
+                            Equip. Staged
+                          </Badge>
+                        )}
+                        {loc.dry_clean_approved && (
+                          <Badge variant="outline" className="text-[11px] bg-yellow-500/10 text-yellow-700 border-yellow-500/25">
+                            Dry-Clean OK
+                          </Badge>
+                        )}
+                        {loc.is_standby_eligible && (
+                          <Badge variant="outline" className="text-[11px] bg-purple-500/10 text-purple-700 border-purple-500/25">
+                            Standby-Eligible
+                          </Badge>
+                        )}
                       </div>
 
                       {(loc.water_source_notes || loc.equipment_requirements || loc.notes) && (
@@ -1388,6 +1448,102 @@ export default function CleaningLocationsPage() {
                   value={configForm.equipment_requirements}
                   onChange={(e) => setConfigForm({ ...configForm, equipment_requirements: e.target.value })}
                 />
+              </div>
+            </div>
+
+            {/* Structured Operational Site DNA & Standby Routing */}
+            <div className="p-3 rounded-lg border bg-muted/20 space-y-3">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+                Structured Site DNA &amp; Adaptive Dispatch Flags
+              </div>
+              <div className="grid grid-cols-2 gap-2.5">
+                <label className="flex items-center gap-2 cursor-pointer text-xs">
+                  <input
+                    type="checkbox"
+                    checked={configForm.has_sprinklers}
+                    onChange={(e) => setConfigForm({ ...configForm, has_sprinklers: e.target.checked })}
+                    className="rounded"
+                  />
+                  <span>Has Sprinklers</span>
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer text-xs">
+                  <input
+                    type="checkbox"
+                    checked={configForm.dry_clean_approved}
+                    onChange={(e) => setConfigForm({ ...configForm, dry_clean_approved: e.target.checked })}
+                    className="rounded"
+                  />
+                  <span>Dry-Clean Approved</span>
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer text-xs">
+                  <input
+                    type="checkbox"
+                    checked={configForm.equipment_staged}
+                    onChange={(e) => setConfigForm({ ...configForm, equipment_staged: e.target.checked })}
+                    className="rounded"
+                  />
+                  <span>Equipment Staged</span>
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer text-xs">
+                  <input
+                    type="checkbox"
+                    checked={configForm.is_standby_eligible}
+                    onChange={(e) => setConfigForm({ ...configForm, is_standby_eligible: e.target.checked })}
+                    className="rounded"
+                  />
+                  <span>Standby-Eligible</span>
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <Label className="text-xs">Corridor Tag</Label>
+                  <Select
+                    value={configForm.corridor_tag || "none"}
+                    onValueChange={(v) => setConfigForm({ ...configForm, corridor_tag: v === "none" ? "" : v })}
+                  >
+                    <SelectTrigger className="h-9 text-xs">
+                      <SelectValue placeholder="Select corridor..." />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="none">Unassigned</SelectItem>
+                      {CORRIDOR_TAG_OPTIONS.map((tag) => (
+                        <SelectItem key={tag} value={tag}>{tag}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1.5">
+                  <Label className="text-xs">Est. Wash Mins (2-person team)</Label>
+                  <Input
+                    type="number"
+                    min={15}
+                    max={480}
+                    placeholder="Auto-calibrated from kWp / GPS"
+                    value={configForm.estimated_wash_mins}
+                    onChange={(e) => setConfigForm({ ...configForm, estimated_wash_mins: e.target.value })}
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <Label className="text-xs">Gate Contact Name</Label>
+                  <Input
+                    placeholder="e.g. Security Supervisor / Society Manager"
+                    value={configForm.gate_contact_name}
+                    onChange={(e) => setConfigForm({ ...configForm, gate_contact_name: e.target.value })}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label className="text-xs">Gate WhatsApp Phone</Label>
+                  <Input
+                    type="tel"
+                    placeholder="e.g. +91 98765 43210"
+                    value={configForm.gate_contact_phone}
+                    onChange={(e) => setConfigForm({ ...configForm, gate_contact_phone: e.target.value })}
+                  />
+                </div>
               </div>
             </div>
 
