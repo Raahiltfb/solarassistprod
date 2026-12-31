@@ -189,7 +189,19 @@ export async function POST(req: Request) {
     }
 
     // 6. Upsert Canonical `cleaning_visits` in safe batches of 250 (NEVER overwrite Fixed Anchors)
-    const visitsToUpsert = (result.proposedVisits || []).filter((pv) => !pv.is_fixed_anchor);
+    // Deduplicate by unique key (site_id, cycle_period, visit_sequence_in_month) because multi-team sites
+    // (e.g. Omya / Riverview with required_teams >= 2) emit multiple team slots for the same visit sequence,
+    // which would otherwise trigger Postgres "ON CONFLICT DO UPDATE command cannot affect row a second time".
+    const dedupedVisitsMap = new Map<string, (typeof result.proposedVisits)[number]>();
+    for (const pv of result.proposedVisits || []) {
+      if (pv.is_fixed_anchor) continue;
+      const key = `${pv.site_id}:${pv.cycle_period}:${pv.visit_sequence_in_month}`;
+      const existing = dedupedVisitsMap.get(key);
+      if (!existing || (existing.status === "unscheduled" && pv.status !== "unscheduled")) {
+        dedupedVisitsMap.set(key, pv);
+      }
+    }
+    const visitsToUpsert = Array.from(dedupedVisitsMap.values());
     if (visitsToUpsert.length > 0) {
       // Clear any previous stale unscheduled visits for this cycle_period when generating a fresh complete plan
       await sb
