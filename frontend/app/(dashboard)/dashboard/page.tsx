@@ -373,28 +373,43 @@ export default async function DashboardPage() {
     fetchStringsChunked(monitoredInverterIds),
   ]);
 
-  // Fetch bounded recent string telemetry via indexed LATERAL RPC (fast & scoped strictly to authorized strings)
+  // Fetch bounded recent string telemetry via indexed LATERAL RPC with a 60s per-org server cache
+  // (poll-oem runs every 15m, so caching avoids redundant 400-string DB scans during peak afternoon traffic)
   const allStringIds = allStrings.map((s) => s.id);
+  const dashStrCacheKey = isDemoOrg ? "demo" : isSuperAdmin ? "super" : (profile.org_id || "none");
+  const gDash = globalThis as unknown as {
+    __dashStringTelCache?: Map<string, { ts: number; rows: any[] }>;
+  };
+  if (!gDash.__dashStringTelCache) gDash.__dashStringTelCache = new Map();
+  const cachedDashStr = gDash.__dashStringTelCache.get(dashStrCacheKey);
   const fleetStringTelemetry: any[] = [];
-  if (allStringIds.length > 0) {
+
+  if (cachedDashStr && Date.now() - cachedDashStr.ts < 60_000) {
+    fleetStringTelemetry.push(...cachedDashStr.rows);
+  } else if (allStringIds.length > 0) {
     const sinceIso = new Date(Date.now() - 36 * 3600_000).toISOString();
-    const PER_STRING = 12;
-    const MAX_PER_CHUNK = 75;
+    const PER_STRING = 8;
+    const MAX_PER_CHUNK = 100;
     const strChunks: string[][] = [];
     for (let i = 0; i < allStringIds.length; i += MAX_PER_CHUNK) {
       strChunks.push(allStringIds.slice(i, i + MAX_PER_CHUNK));
     }
-    const rpcWaves = await Promise.all(
-      strChunks.map(async (ids) => {
-        const { data } = await svc.rpc("get_recent_string_telemetry", {
-          p_string_ids: ids,
-          p_per_string: PER_STRING,
-          p_since: sinceIso,
-        });
-        return (data ?? []) as any[];
-      })
-    );
-    for (const rows of rpcWaves) fleetStringTelemetry.push(...rows);
+    // Run in gentle waves of 2 to avoid saturating Postgres connections during 4:00-4:30 PM IST syncs
+    for (let i = 0; i < strChunks.length; i += 2) {
+      const wave = strChunks.slice(i, i + 2);
+      const rpcWaves = await Promise.all(
+        wave.map(async (ids) => {
+          const { data } = await svc.rpc("get_recent_string_telemetry", {
+            p_string_ids: ids,
+            p_per_string: PER_STRING,
+            p_since: sinceIso,
+          });
+          return (data ?? []) as any[];
+        })
+      );
+      for (const rows of rpcWaves) fleetStringTelemetry.push(...rows);
+    }
+    gDash.__dashStringTelCache.set(dashStrCacheKey, { ts: Date.now(), rows: fleetStringTelemetry });
   }
 
   const latestTelemetry: any[] = latestTelsRes.data ?? [];

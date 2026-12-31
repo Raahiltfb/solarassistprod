@@ -377,7 +377,7 @@ async function analyzeStringsForAnomalies(
       .in("string_id", allRegIds)
       .gte("timestamp", cutoff24hIso)
       .order("timestamp", { ascending: true })
-      .limit(allRegIds.length * 110);
+      .limit(allRegIds.length * 60);
 
     for (const row of recent24hRows || []) {
       const list = invHistoryByStrId.get(row.string_id) || [];
@@ -438,14 +438,15 @@ async function analyzeStringsForAnomalies(
       });
       const fallback30dActiveSet = new Set<string>();
       if (idsMissingBaseline.length > 0) {
-        const thirtyDaysAgo = new Date(Date.now() - 30 * 86400_000).toISOString();
+        // Bound fallback scan to 7 days (not 30 days) with small limit so afternoon ramp-down never saturates Postgres
+        const sevenDaysAgo = new Date(Date.now() - 7 * 86400_000).toISOString();
         const { data: histActive } = await supabase
           .from("string_telemetry")
           .select("string_id")
           .in("string_id", idsMissingBaseline)
-          .gte("timestamp", thirtyDaysAgo)
+          .gte("timestamp", sevenDaysAgo)
           .gte("current_a", 1.5)
-          .limit(30);
+          .limit(10);
         for (const row of histActive || []) {
           fallback30dActiveSet.add(row.string_id);
         }
@@ -593,8 +594,8 @@ async function analyzeStringsForAnomalies(
         .select("string_id")
         .in("string_id", regIds)
         .gte("current_a", 1.5)
-        .gte("timestamp", new Date(Date.now() - 30 * 86400_000).toISOString())
-        .limit(10);
+        .gte("timestamp", new Date(Date.now() - 7 * 86400_000).toISOString())
+        .limit(5);
       confirmedActive = Boolean(recentActiveStr && recentActiveStr.length > 0);
     }
 
@@ -650,14 +651,22 @@ async function analyzeStringsForAnomalies(
   );
   const peerMedianVoltage = calcMedianNum(activeStList.map((st) => st.voltage_v));
 
-  // Load 24h inverter history if:
-  // (a) any active string sits in the 0.8A–1.0A export-bleed band, OR
-  // (b) current IST time is >= 14:30 IST (needed to check 10:00-14:30 IST peak-solar peer tracking for late_afternoon_shadow).
+  // Load 24h inverter history ONLY if an active string actually needs it:
+  // (a) sits in the 0.8A–1.0A export-bleed band, OR
+  // (b) current IST time is >= 14:30 IST AND at least one string actually deviates >= 15% below peer median power.
+  // Avoids firing 100+ redundant string_telemetry queries on healthy inverters every afternoon at 4:00-4:30 PM IST!
   const hasExportBleedCandidate = activeStList.some(
     (st) => st.current_a > CURTAILMENT_BLEED_CURRENT_MAX_A && st.current_a <= EXPORT_CURTAILED_IDLE_CURRENT_MAX_A
   );
   const isLateAfternoonWindowIST = istHours >= LATE_AFTERNOON_SHADOW_START_IST;
-  if (hasExportBleedCandidate || isLateAfternoonWindowIST) {
+  const hasAfternoonDeviationCandidate =
+    isLateAfternoonWindowIST &&
+    activeStList.some((st) => {
+      const nf = getNormFactor(st.string_index);
+      const expP = medianNormPower / nf;
+      return expP > 0 && st.power_kw < expP * (1 - STRING_DEVIATION_THRESHOLD) && expP - st.power_kw >= 0.35;
+    });
+  if (hasExportBleedCandidate || hasAfternoonDeviationCandidate) {
     await ensureInverter24hHistoryLoaded();
   }
 

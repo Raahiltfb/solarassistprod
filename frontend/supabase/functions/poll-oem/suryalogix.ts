@@ -58,7 +58,7 @@ export class SuryalogixAdapter implements OemAdapter {
 
   private async ratePacedFetch(url: string, payload: any): Promise<any> {
     const executeFetch = async () => {
-      const minInterval = 3500; // 3.5s pacing to satisfy Suryalogix Result 8 limit
+      const minInterval = 6500; // 6.5s pacing to safely clear Suryalogix Result 8 rate limit
       for (let attempt = 0; attempt < 3; attempt++) {
         const elapsed = Date.now() - this.lastCallTime;
         if (elapsed < minInterval) {
@@ -78,8 +78,8 @@ export class SuryalogixAdapter implements OemAdapter {
 
         const json = await res.json();
         if (json?.result === 8 && attempt < 2) {
-          console.warn(`Suryalogix rate limit (code 8) hit, retrying after backoff...`);
-          await new Promise(r => setTimeout(r, 3500));
+          console.warn(`Suryalogix rate limit (code 8) hit, retrying after 7.5s backoff...`);
+          await new Promise(r => setTimeout(r, 7500));
           continue;
         }
         return json;
@@ -100,15 +100,14 @@ export class SuryalogixAdapter implements OemAdapter {
 
     const now = Math.floor(Date.now() / 1000);
     // Suryalogix get_datalog_v7 caps responses at 12 records (~1 hour at 5-min cadence) ascending from stime.
-    // Always query recent windows first so the newest live reading is never truncated.
-    // If a window returns >= 12 records and its newest timestamp is still > 15 mins behind `now`,
-    // advance stime forward to page to the true latest reading.
+    // Query at most 2 windows (1h, then 3h) with max 2 pages so an offline plant never stalls poll-oem for 120s+.
     let latestData: Record<string, any> | null = null;
-    for (const lookbackSecs of [2100, 3600, 7200, 14400]) {
+    for (const lookbackSecs of [3600, 10800]) {
       let stime = now - lookbackSecs;
       const merged: Record<string, any> = {};
+      let hitRateLimit = false;
 
-      for (let page = 0; page < 4; page++) {
+      for (let page = 0; page < 2; page++) {
         const payload = {
           secret: this.secret,
           plant: plantToken,
@@ -121,6 +120,7 @@ export class SuryalogixAdapter implements OemAdapter {
         const res = await this.ratePacedFetch(this.apiUrl, payload);
         if (res.result !== 0) {
           console.warn(`Suryalogix warning for plant ${plantToken}: ${res.cmsg} (code: ${res.result})`);
+          if (res.result === 8) hitRateLimit = true;
           break;
         }
 
@@ -146,8 +146,8 @@ export class SuryalogixAdapter implements OemAdapter {
         stime = newestTs + 1;
       }
 
-      if (Object.keys(merged).length > 0) {
-        latestData = merged;
+      if (Object.keys(merged).length > 0 || hitRateLimit) {
+        latestData = Object.keys(merged).length > 0 ? merged : null;
         break;
       }
     }

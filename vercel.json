@@ -5,6 +5,6 @@
   "crons": [
     { "path": "/api/cron/poll-oem", "schedule": "0 0 * * *" },
     { "path": "/api/cron/check-cleaning", "schedule": "0 9 * * *" },
-    { "path": "/api/cron/pre-visit-confirm", "schedule": "30 10 * * *" }
+    { "path": "/api/cron/pre-visit-confirm", "schedule": "37 10 * * *" }
   ]
 }

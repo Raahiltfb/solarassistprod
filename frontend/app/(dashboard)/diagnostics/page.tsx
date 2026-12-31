@@ -111,15 +111,26 @@ export default async function TechnicalIntelligencePage({
     sinceIso: string
   ): Promise<any[]> {
     if (targetStringIds.length === 0) return [];
+    const cacheScope = isDemoUser ? "demo" : isSuperAdmin ? "super" : (profile?.org_id || "none");
+    const cacheKey = `${cacheScope}:${perString}:${targetStringIds.length}:${targetStringIds[0]}:${targetStringIds[targetStringIds.length - 1]}`;
+    const gDiag = globalThis as unknown as {
+      __diagStringTelCache?: Map<string, { ts: number; rows: any[] }>;
+    };
+    if (!gDiag.__diagStringTelCache) gDiag.__diagStringTelCache = new Map();
+    const cached = gDiag.__diagStringTelCache.get(cacheKey);
+    if (cached && Date.now() - cached.ts < 60_000) {
+      return cached.rows;
+    }
+
     const maxStringsPerChunk = Math.max(10, Math.floor(900 / Math.max(1, perString)));
     const chunks: string[][] = [];
     for (let i = 0; i < targetStringIds.length; i += maxStringsPerChunk) {
       chunks.push(targetStringIds.slice(i, i + maxStringsPerChunk));
     }
     const out: any[] = [];
-    // Run in small parallel waves of 4 to stay fast without saturating Postgres connections
-    for (let i = 0; i < chunks.length; i += 4) {
-      const wave = chunks.slice(i, i + 4);
+    // Run in gentle waves of 2 to avoid saturating Postgres connections during 4:00-4:30 PM IST syncs
+    for (let i = 0; i < chunks.length; i += 2) {
+      const wave = chunks.slice(i, i + 2);
       const waveResults = await Promise.all(
         wave.map(async (ids) => {
           const { data } = await svc.rpc("get_recent_string_telemetry", {
@@ -132,6 +143,7 @@ export default async function TechnicalIntelligencePage({
       );
       for (const rows of waveResults) out.push(...rows);
     }
+    gDiag.__diagStringTelCache.set(cacheKey, { ts: Date.now(), rows: out });
     return out;
   }
 
