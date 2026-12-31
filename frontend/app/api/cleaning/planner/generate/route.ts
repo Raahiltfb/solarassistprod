@@ -123,7 +123,41 @@ export async function POST(req: Request) {
       };
     });
 
-    // 3. Run Macro Scheduler (preserving committed visits, soft windows, swarm days & Team F lock)
+    // Build 90-day Historical Team-Site & Corridor Affinity Maps from completed cleaning_logs
+    const ninetyDaysAgoIso = new Date(Date.now() - 90 * 86400_000).toISOString();
+    const siteMetaById = new Map<string, any>();
+    sites.forEach((s: any) => siteMetaById.set(s.id, s));
+    const locMetaById = new Map<string, any>();
+    locations.forEach((l: any) => locMetaById.set(l.id, l));
+
+    const teamAffinityMap: Record<string, Record<string, number>> = {};
+    const corridorAffinityMap: Record<string, Record<string, number>> = {};
+
+    const bumpAffinity = (map: Record<string, Record<string, number>>, key: string, teamId: string) => {
+      if (!map[key]) map[key] = {};
+      map[key][teamId] = (map[key][teamId] || 0) + 1;
+    };
+
+    for (const log of cleaningLogs) {
+      if (!log.site_id || !log.team_id || !log.performed_at) continue;
+      if (log.performed_at < ninetyDaysAgoIso) continue;
+
+      const s = siteMetaById.get(log.site_id);
+      if (!s) continue;
+      bumpAffinity(teamAffinityMap, `site:${s.id}`, log.team_id);
+
+      const loc = s.cleaning_location_id ? locMetaById.get(s.cleaning_location_id) : null;
+      if (loc?.id) {
+        bumpAffinity(teamAffinityMap, `loc:${loc.id}`, log.team_id);
+      }
+
+      const corrTag = loc?.corridor_tag || s.corridor_tag || null;
+      if (corrTag) {
+        bumpAffinity(corridorAffinityMap, corrTag, log.team_id);
+      }
+    }
+
+    // 3. Run Macro Scheduler (preserving committed visits, soft windows, swarm days, Team F lock & historical team familiarity)
     const result = generateMonthlyCleaningPlan({
       year,
       month,
@@ -132,6 +166,8 @@ export async function POST(req: Request) {
       teams,
       locations,
       existingVisits,
+      teamAffinityMap,
+      corridorAffinityMap,
       planningCapacityMins,
       schedulingToleranceDays,
       previousTeamAssignments: previousTeamMap,

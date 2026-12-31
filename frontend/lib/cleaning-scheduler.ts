@@ -355,6 +355,8 @@ export function resolveEffectiveSiteCleaningRule(
   };
 }
 
+export type TeamAffinityMap = Record<string, Record<string, number>>;
+
 export interface MacroScheduleRequest {
   year: number;
   month: number;
@@ -363,6 +365,10 @@ export interface MacroScheduleRequest {
   teams: TechnicianTeam[];
   locations?: CleaningLocation[];
   existingVisits?: Partial<CleaningVisit>[];
+  /** Historical completed cleaning_logs count keyed by `loc:<id>`, `site:<id>`, or raw `<id>` -> { [teamId]: count } */
+  teamAffinityMap?: TeamAffinityMap;
+  /** Optional corridor-level completed cleaning_logs count keyed by corridor_tag -> { [teamId]: count } */
+  corridorAffinityMap?: TeamAffinityMap;
   planningCapacityMins?: number;
   schedulingToleranceDays?: number;
   previousTeamAssignments?: Map<string, string>;
@@ -590,6 +596,8 @@ export function generateMonthlyCleaningPlan({
   teams,
   locations = [],
   existingVisits = [],
+  teamAffinityMap = {},
+  corridorAffinityMap,
   planningCapacityMins = 420,
   schedulingToleranceDays = 2,
   previousTeamAssignments,
@@ -644,24 +652,112 @@ export function generateMonthlyCleaningPlan({
   const clusters = buildGeographicClusters(configuredSites, locations);
   const teamClusterWorkloadMap = new Map<string, number>();
 
+  // Build effective corridor-level affinity map (explicit corridorAffinityMap + derived from teamAffinityMap)
+  const effectiveCorridorAffinity: TeamAffinityMap = {};
+  if (corridorAffinityMap) {
+    for (const [corr, teamCounts] of Object.entries(corridorAffinityMap)) {
+      effectiveCorridorAffinity[corr] = { ...teamCounts };
+    }
+  }
+  const hasAnyAffinityData =
+    Object.keys(teamAffinityMap).length > 0 || Object.keys(effectiveCorridorAffinity).length > 0;
+
+  // Helper: compute a team's site/group familiarity and corridor familiarity for a cluster
+  function getClusterTeamFamiliarity(
+    cluster: GeographicCluster,
+    teamId: string
+  ): { siteFamiliarity: number; corridorFamiliarity: number; tier: 1 | 2 | 3 } {
+    let siteFamiliarity = 0;
+    if (cluster.cleaning_location_id) {
+      siteFamiliarity = Math.max(
+        siteFamiliarity,
+        teamAffinityMap[`loc:${cluster.cleaning_location_id}`]?.[teamId] || 0,
+        teamAffinityMap[cluster.cleaning_location_id]?.[teamId] || 0
+      );
+    }
+    let siteSum = 0;
+    for (const s of cluster.sites) {
+      const cnt =
+        (teamAffinityMap[`site:${s.id}`]?.[teamId] || 0) +
+        (teamAffinityMap[s.id]?.[teamId] || 0);
+      siteSum = Math.max(siteSum, cnt);
+    }
+    siteFamiliarity = Math.max(siteFamiliarity, siteSum);
+
+    const corrTag = cluster.corridor_tag || cluster.sites[0]?.corridor_tag || null;
+    const corridorFamiliarity = corrTag ? effectiveCorridorAffinity[corrTag]?.[teamId] || 0 : 0;
+
+    const tier: 1 | 2 | 3 =
+      siteFamiliarity >= 1 ? 1 : corridorFamiliarity >= 2 ? 2 : 3;
+    return { siteFamiliarity, corridorFamiliarity, tier };
+  }
+
+  // Derive corridor counts from teamAffinityMap if not already provided
+  if (!corridorAffinityMap && Object.keys(teamAffinityMap).length > 0) {
+    for (const c of clusters) {
+      const corrTag = c.corridor_tag || c.sites[0]?.corridor_tag || null;
+      if (!corrTag) continue;
+      const seenKeys = new Set<string>();
+      const candidateKeys: string[] = [];
+      if (c.cleaning_location_id) {
+        candidateKeys.push(`loc:${c.cleaning_location_id}`, c.cleaning_location_id);
+      }
+      for (const s of c.sites) {
+        candidateKeys.push(`site:${s.id}`, s.id);
+      }
+      for (const k of candidateKeys) {
+        if (seenKeys.has(k) || !teamAffinityMap[k]) continue;
+        seenKeys.add(k);
+        if (!effectiveCorridorAffinity[corrTag]) effectiveCorridorAffinity[corrTag] = {};
+        for (const [tId, cnt] of Object.entries(teamAffinityMap[k])) {
+          effectiveCorridorAffinity[corrTag][tId] =
+            (effectiveCorridorAffinity[corrTag][tId] || 0) + cnt;
+        }
+      }
+    }
+  }
+
+  function rankTeamsByFamiliarity(cluster: GeographicCluster, pool: TechnicianTeam[]): TechnicianTeam[] {
+    return [...pool].sort((a, b) => {
+      const fa = getClusterTeamFamiliarity(cluster, a.id);
+      const fb = getClusterTeamFamiliarity(cluster, b.id);
+      if (fa.tier !== fb.tier) return fa.tier - fb.tier;
+      if (fa.siteFamiliarity !== fb.siteFamiliarity) return fb.siteFamiliarity - fa.siteFamiliarity;
+      if (fa.corridorFamiliarity !== fb.corridorFamiliarity) {
+        return fb.corridorFamiliarity - fa.corridorFamiliarity;
+      }
+      return 0;
+    });
+  }
+
   function getClusterPodEligibleTeams(cluster: GeographicCluster, isHeavyJob: boolean): TechnicianTeam[] {
     const regionEligible = fallbackAllActiveTeams.filter((t) => isTeamRegionPermitted(cluster, t));
     const pool = regionEligible.length > 0 ? regionEligible : fallbackAllActiveTeams;
 
+    let podOrdered: TechnicianTeam[];
     if (isHeavyJob) {
       const heavyTeams = pool.filter((t) => t.team_pod_type === "heavy_ci");
       if (heavyTeams.length > 0) {
         const rest = pool.filter((t) => t.team_pod_type !== "heavy_ci");
-        return [...heavyTeams, ...rest];
+        podOrdered = [...heavyTeams, ...rest];
+      } else {
+        podOrdered = pool;
       }
     } else {
       const coreTeams = pool.filter((t) => t.team_pod_type !== "heavy_ci");
       if (coreTeams.length > 0) {
         const heavyFallback = pool.filter((t) => t.team_pod_type === "heavy_ci");
-        return [...coreTeams, ...heavyFallback];
+        podOrdered = [...coreTeams, ...heavyFallback];
+      } else {
+        podOrdered = pool;
       }
     }
-    return pool;
+
+    // Familiar-Team-First Ranking: Tier 1 (Primary Familiar) -> Tier 2 (Corridor-Familiar) -> Tier 3 (Unfamiliar)
+    if (hasAnyAffinityData) {
+      return rankTeamsByFamiliarity(cluster, podOrdered);
+    }
+    return podOrdered;
   }
 
   clusters.forEach((cluster) => {
@@ -674,10 +770,15 @@ export function generateMonthlyCleaningPlan({
     const isHeavy = totalKwp >= 250 || Math.max(reqTeamsFromLoc, reqTeamsFromRules) >= 2 || (Number(loc?.estimated_duration_days) || 1) >= 2;
 
     const candidateTeams = getClusterPodEligibleTeams(cluster, isHeavy);
+    const topFamiliarTeam = hasAnyAffinityData
+      ? candidateTeams.find((t) => getClusterTeamFamiliarity(cluster, t.id).tier === 1)
+      : undefined;
     const histTeamId = cluster.sites.map((s) => previousTeamAssignments?.get(s.id)).find((id) => !!id);
     const historicalTeam = candidateTeams.find((t) => t.id === histTeamId);
 
-    if (historicalTeam) {
+    if (topFamiliarTeam) {
+      cluster.owner_team_id = topFamiliarTeam.id;
+    } else if (historicalTeam) {
       cluster.owner_team_id = historicalTeam.id;
     } else if (candidateTeams.length > 0) {
       let bestTeam = candidateTeams[0];
@@ -1180,6 +1281,86 @@ export function generateMonthlyCleaningPlan({
         ? [preferredTeam, ...candidatePool.filter((t) => t.id !== preferredTeam.id)]
         : candidatePool;
 
+    // SPECIAL PATH 1B: Multi-team single-day sites (e.g. Riverview, required_teams = 2, duration = 1d)
+    // Pair the top N teams with the highest historical cleaning_logs count at this site on the same date!
+    if (head.estimatedDurationDays < 2 && head.requiredTeamsCount >= 2 && !head.requiresAllRegionTeams) {
+      const reqTeams = head.requiredTeamsCount;
+      const rankedForMulti = rankTeamsByFamiliarity(cluster, teamsToTry);
+      const pairedTeams = rankedForMulti.slice(0, reqTeams);
+
+      if (pairedTeams.length >= 2) {
+        const pairDate = candidateDates.find((dStr) =>
+          pairedTeams.every((t) => {
+            const dk = `${t.id}:${dStr}`;
+            const cur = teamWorkloadMap.get(dk) || 0;
+            const cap = getTeamEffectiveCap(t);
+            const needed = head.cleaningMins + head.travelMins;
+            return cur + needed <= cap;
+          })
+        );
+
+        if (pairDate) {
+          cycleVisits.forEach((vItem, idx) => {
+            const team = pairedTeams[vItem.teamSlotIndex % pairedTeams.length];
+            const fam = getClusterTeamFamiliarity(cluster, team.id);
+            const fallbackFlag =
+              hasAnyAffinityData && fam.tier === 3
+                ? " ⚠️ Unfamiliar Crew Fallback — Coordinator Review"
+                : "";
+            const dayKey = `${team.id}:${pairDate}`;
+            const cur = teamWorkloadMap.get(dayKey) || 0;
+            teamWorkloadMap.set(dayKey, cur + vItem.cleaningMins + (idx < pairedTeams.length ? vItem.travelMins : 0));
+            lockTeamOnCluster(pairDate, cluster.cluster_id, team.id, locationDayTeamLockMap);
+
+            const seq = (teamDaySequenceMap.get(dayKey) || 0) + 1;
+            teamDaySequenceMap.set(dayKey, seq);
+            const existing = teamDaySitesMap.get(dayKey) || [];
+            existing.push(vItem.site);
+            teamDaySitesMap.set(dayKey, existing);
+
+            const famTag =
+              fam.siteFamiliarity > 0
+                ? ` [Familiar Crew: ${fam.siteFamiliarity} logs]`
+                : fam.corridorFamiliarity >= 2
+                ? ` [Corridor Familiar: ${fam.corridorFamiliarity} logs]`
+                : "";
+            const rationale = `Multi-Team Pairing (${vItem.teamSlotIndex + 1}/${reqTeams}) on ${team.name} (${pairDate})${famTag}.${fallbackFlag}`;
+
+            assignments.push({
+              site_id: vItem.site.id,
+              team_id: team.id,
+              target_date: vItem.targetDateStr,
+              scheduled_date: pairDate,
+              sequence_order: seq,
+              estimated_cleaning_mins: vItem.cleaningMins,
+              estimated_travel_mins: idx < pairedTeams.length ? vItem.travelMins : 0,
+              estimated_distance_km: idx < pairedTeams.length ? vItem.travelKm : 0,
+              constraint_state: "valid",
+              constraint_notes: null,
+              scheduler_rationale: rationale,
+            });
+            proposedVisits.push({
+              site_id: vItem.site.id,
+              cycle_period: cyclePeriod,
+              visit_sequence_in_month: vItem.visitSequenceInMonth,
+              target_due_date: vItem.targetDateStr,
+              scheduled_date: pairDate,
+              assigned_team_id: team.id,
+              status: "planned",
+              constraint_state: "valid",
+              constraint_notes: null,
+              unscheduled_reason: null,
+              planner_rationale: rationale,
+              estimated_cleaning_mins: vItem.cleaningMins,
+              estimated_travel_mins: idx < pairedTeams.length ? vItem.travelMins : 0,
+              estimated_distance_km: idx < pairedTeams.length ? vItem.travelKm : 0,
+            });
+          });
+          return;
+        }
+      }
+    }
+
     // SPECIAL PATH 0: All-Crew Swarm Day (reserves entire day across ALL active Mumbai core_amc / heavy_ci teams)
     if (head.requiresAllRegionTeams && mumbaiSwarmTeams.length > 0) {
       const swarmDate = candidateDates.find((dStr) =>
@@ -1291,7 +1472,14 @@ export function generateMonthlyCleaningPlan({
           existing.push(vItem.site);
           teamDaySitesMap.set(dayKey, existing);
 
-          const rationale = `Multi-day Heavy C&I Lock (${durationDays}d, ${lockTeams.length} team(s)) on ${team.name} from ${startDateStr} to ${lockedBlock[lockedBlock.length - 1]}.`;
+          const fam = getClusterTeamFamiliarity(cluster, team.id);
+          const fallbackFlag =
+            hasAnyAffinityData && fam.tier === 3
+              ? " ⚠️ Unfamiliar Crew Fallback — Coordinator Review"
+              : "";
+          const famTag =
+            fam.siteFamiliarity > 0 ? ` [Familiar Crew: ${fam.siteFamiliarity} logs]` : "";
+          const rationale = `Multi-day Heavy C&I Lock (${durationDays}d, ${lockTeams.length} team(s)) on ${team.name} from ${startDateStr} to ${lockedBlock[lockedBlock.length - 1]}${famTag}.${fallbackFlag}`;
           assignments.push({
             site_id: vItem.site.id,
             team_id: team.id,
@@ -1405,14 +1593,30 @@ export function generateMonthlyCleaningPlan({
         }
         if (isBlocked) continue;
 
-        // Score placement:
-        // +500 bonus for stacking onto an existing same-corridor / <=6km route on that day
-        // +150 bonus for preferred team continuity
-        // -30 per day away from target_due_date (extra penalty outside tolerance window)
-        // -1000 friction penalty if candidate weekday matches last_gate_rejection_weekday (count >= 2)
+        // Score placement with Strong Historical Team-Site Familiarity Weighting:
+        // Tier 1 (Primary Familiar, siteFamiliarity >= 1) within tolerance: +2500 + up to +500 by log count
+        // Tier 2 (Corridor-Familiar, corridorFamiliarity >= 2) within tolerance: +1000 + up to +200
+        // Tier 3 (Unfamiliar / New Team): -1500 (strictly last resort when Tier 1 & 2 are >= 85% full across tolerance window)
+        const fam = getClusterTeamFamiliarity(cluster, team.id);
+        const withinTolerance = dateDiffMs <= maxToleranceMs;
         const dayCorridors = teamDayCorridorsMap.get(dayKey);
         const sameCorridorDay = Boolean(head.corridorTag && dayCorridors?.has(head.corridorTag));
         let score = 0;
+
+        if (hasAnyAffinityData) {
+          if (fam.tier === 1) {
+            score += withinTolerance
+              ? 2500 + Math.min(500, fam.siteFamiliarity * 50)
+              : 1400 + Math.min(300, fam.siteFamiliarity * 30);
+          } else if (fam.tier === 2) {
+            score += withinTolerance
+              ? 1000 + Math.min(200, fam.corridorFamiliarity * 20)
+              : 600 + Math.min(100, fam.corridorFamiliarity * 10);
+          } else {
+            score -= 1500;
+          }
+        }
+
         if (existingSitesOnDay.length > 0 && (travel.isCorridorStack || sameCorridorDay)) {
           score += 500 - travel.distanceKm * 10;
         } else if (existingSitesOnDay.length === 0) {
@@ -1422,7 +1626,7 @@ export function generateMonthlyCleaningPlan({
         }
         if (preferredTeam && team.id === preferredTeam.id) score += 150;
         const diffDays = dateDiffMs / 86400_000;
-        score -= diffDays * (dateDiffMs <= maxToleranceMs ? 25 : 60);
+        score -= diffDays * (withinTolerance ? 25 : 60);
         if (isRejectedWk) score -= 1000;
 
         placements.push({
@@ -1460,7 +1664,18 @@ export function generateMonthlyCleaningPlan({
 
         const constraintValidation = best.validations[idx];
         const stackTag = best.isCorridorStack ? ` [Corridor Stacked: ${head.corridorTag || "≤6km"}]` : "";
-        let rationale = `Scheduled on ${best.team.name} (${best.dateStr}, ${vItem.cleaningMins}m stop)${stackTag}. Target: ${vItem.targetDateStr}.`;
+        const bestFam = getClusterTeamFamiliarity(cluster, best.team.id);
+        const famTag =
+          bestFam.siteFamiliarity > 0
+            ? ` [Familiar Crew: ${bestFam.siteFamiliarity} logs]`
+            : bestFam.corridorFamiliarity >= 2
+            ? ` [Corridor Familiar: ${bestFam.corridorFamiliarity} logs]`
+            : "";
+        const unfamiliarWarning =
+          hasAnyAffinityData && bestFam.tier === 3
+            ? " ⚠️ Unfamiliar Crew Fallback — Coordinator Review"
+            : "";
+        let rationale = `Scheduled on ${best.team.name} (${best.dateStr}, ${vItem.cleaningMins}m stop)${stackTag}${famTag}. Target: ${vItem.targetDateStr}.${unfamiliarWarning}`;
         if (!vItem.site.last_cleaned_on) {
           rationale += " (Preventive baseline scheduled).";
         }

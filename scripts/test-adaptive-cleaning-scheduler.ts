@@ -514,7 +514,168 @@ test("12. Exclusive Team F (Nilesh Morya) <-> Ramdev Lock", () => {
   assert.equal(otherAssign?.team_id, "t-a", "Non-Ramdev sites must never be assigned to Team F");
 });
 
-console.log(`\nTotal passed: ${passed}/12\n`);
+test("13. Historical Team-Site Familiarity retains Primary Familiar team over closer unfamiliar team", () => {
+  const maxima = makeSite({
+    id: "s-maxima",
+    name: "Maxima CHS",
+    latitude: 19.16,
+    longitude: 73.08,
+    corridor_tag: "Palava-Shilphata",
+    last_cleaned_on: "2026-12-06",
+  });
+  const teamCloserUnfamiliar = makeTeam({
+    id: "t-new",
+    name: "Team New (Closer)",
+    base_latitude: 19.16,
+    base_longitude: 73.08,
+  });
+  const teamFamiliar = makeTeam({
+    id: "t-fam",
+    name: "Team Familiar",
+    base_latitude: 19.05,
+    base_longitude: 72.99,
+  });
+
+  const plan = generateMonthlyCleaningPlan({
+    year: 2027,
+    month: 1,
+    sites: [maxima],
+    rules: [makeRule("s-maxima")],
+    teams: [teamCloserUnfamiliar, teamFamiliar],
+    teamAffinityMap: {
+      "site:s-maxima": { "t-fam": 4 },
+    },
+  });
+
+  assert.equal(plan.assignments.length, 1);
+  assert.equal(plan.assignments[0].team_id, "t-fam", "Primary familiar team must beat closer unfamiliar team");
+  assert.ok(
+    !plan.assignments[0].scheduler_rationale.includes("Unfamiliar Crew Fallback"),
+    "Familiar crew must not be flagged as unfamiliar fallback"
+  );
+});
+
+test("14. Unfamiliar Crew Fallback flags rationale with Coordinator Review when familiar team is full", () => {
+  const targetSite = makeSite({
+    id: "s-target",
+    name: "Europa CHS",
+    corridor_tag: "Palava-Shilphata",
+    last_cleaned_on: "2026-12-06",
+    capacity_kwp: 60,
+  });
+  const blockerSite = makeSite({
+    id: "s-blocker",
+    name: "Other Plant",
+    latitude: 19.08,
+    longitude: 73.12,
+    corridor_tag: "Taloja-MIDC",
+    last_cleaned_on: "2026-12-06",
+  });
+  const teamFam = makeTeam({ id: "t-fam", name: "Team A" });
+  const teamNew = makeTeam({ id: "t-new", name: "Team G (New)" });
+
+  // Fill Team A to 100% of its 360m budget across the entire soft window Jan 4-6 via fixed anchors
+  const plan = generateMonthlyCleaningPlan({
+    year: 2027,
+    month: 1,
+    sites: [targetSite, blockerSite],
+    rules: [makeRule("s-target"), makeRule("s-blocker")],
+    teams: [teamFam, teamNew],
+    teamAffinityMap: {
+      "site:s-target": { "t-fam": 5 },
+    },
+    existingVisits: [
+      {
+        site_id: "s-target",
+        visit_sequence_in_month: 1,
+        target_due_date: "2027-01-05",
+        scheduled_date: null,
+        assigned_team_id: null,
+        status: "required",
+        window_start_date: "2027-01-04",
+        window_end_date: "2027-01-06",
+      },
+      {
+        site_id: "s-blocker",
+        visit_sequence_in_month: 1,
+        target_due_date: "2027-01-04",
+        scheduled_date: "2027-01-04",
+        assigned_team_id: "t-fam",
+        status: "published",
+        estimated_cleaning_mins: 360,
+      },
+      {
+        site_id: "s-blocker",
+        visit_sequence_in_month: 2,
+        target_due_date: "2027-01-05",
+        scheduled_date: "2027-01-05",
+        assigned_team_id: "t-fam",
+        status: "published",
+        estimated_cleaning_mins: 360,
+      },
+      {
+        site_id: "s-blocker",
+        visit_sequence_in_month: 3,
+        target_due_date: "2027-01-06",
+        scheduled_date: "2027-01-06",
+        assigned_team_id: "t-fam",
+        status: "published",
+        estimated_cleaning_mins: 360,
+      },
+    ],
+  });
+
+  const targetAssign = plan.assignments.find((a) => a.site_id === "s-target");
+  assert.ok(targetAssign, "Target site should still be scheduled onto fallback crew");
+  assert.equal(targetAssign.team_id, "t-new");
+  assert.ok(
+    targetAssign.scheduler_rationale.includes("⚠️ Unfamiliar Crew Fallback — Coordinator Review"),
+    `Expected unfamiliar fallback warning, got: ${targetAssign.scheduler_rationale}`
+  );
+});
+
+test("15. Multi-team site (Riverview, required_teams=2) pairs top 2 most historically familiar teams", () => {
+  const riverview = makeSite({
+    id: "s-riverview",
+    name: "Riverview Society",
+    corridor_tag: "Palava-Shilphata",
+    capacity_kwp: 150,
+    estimated_wash_mins: 240,
+    last_cleaned_on: "2026-12-06",
+  });
+  const teams = [
+    makeTeam({ id: "t-a", name: "Team A", team_pod_type: "core_amc" }),
+    makeTeam({ id: "t-b", name: "Team B", team_pod_type: "core_amc" }),
+    makeTeam({ id: "t-c", name: "Team C", team_pod_type: "core_amc" }),
+    makeTeam({ id: "t-d", name: "Team D", team_pod_type: "core_amc" }),
+  ];
+
+  const plan = generateMonthlyCleaningPlan({
+    year: 2027,
+    month: 1,
+    sites: [riverview],
+    rules: [makeRule("s-riverview", { required_teams: 2 })],
+    teams,
+    teamAffinityMap: {
+      "site:s-riverview": {
+        "t-a": 1,
+        "t-b": 5,
+        "t-d": 3,
+      },
+    },
+  });
+
+  const rvAssigns = plan.assignments.filter((a) => a.site_id === "s-riverview");
+  assert.equal(rvAssigns.length, 2, "Riverview requires 2 paired teams");
+  assert.deepEqual(
+    rvAssigns.map((a) => a.team_id).sort(),
+    ["t-b", "t-d"],
+    "Must pair the top 2 teams with highest historical cleaning_logs count (t-b: 5, t-d: 3)"
+  );
+  assert.equal(new Set(rvAssigns.map((a) => a.scheduled_date)).size, 1, "Paired teams must be on the same date");
+});
+
+console.log(`\nTotal passed: ${passed}/15\n`);
 if (process.exitCode && process.exitCode !== 0) {
   process.exit(1);
 }
