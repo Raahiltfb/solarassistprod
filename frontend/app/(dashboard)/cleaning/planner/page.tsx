@@ -295,22 +295,28 @@ export default function CleaningPlannerPage() {
     setGenerating(false);
   }
 
-  // Trigger Idempotent Publish API
-  async function handlePublishSchedule() {
+  // Trigger Idempotent Publish API (full month or rolling 7-day window)
+  async function handlePublishSchedule(rollingDays?: number) {
     if (!plan) return;
     setPublishing(true);
     try {
+      const payload: Record<string, any> = { plan_id: plan.id };
+      if (rollingDays && rollingDays > 0) {
+        payload.rolling_days = rollingDays;
+      }
       const res = await fetch("/api/cleaning/planner/publish", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ plan_id: plan.id }),
+        body: JSON.stringify(payload),
       });
 
       const data = await res.json();
       if (!res.ok) {
         toast.error(data.error || "Failed to publish schedule");
       } else {
-        setPlan((prev) => (prev ? { ...prev, status: "published" } : prev));
+        if (!rollingDays) {
+          setPlan((prev) => (prev ? { ...prev, status: "published" } : prev));
+        }
         toast.success(data.message || "Schedule published! Today's field work dispatched.");
         await loadData();
       }
@@ -552,11 +558,17 @@ export default function CleaningPlannerPage() {
         <div className="flex flex-wrap items-center gap-4">
           <Button
             onClick={handlePlanAutomatically}
-            disabled={generating || plan?.status === "published" || unconfiguredSites.length > 0}
+            disabled={generating || unconfiguredSites.length > 0}
             variant={unconfiguredSites.length > 0 ? "secondary" : "default"}
             size="sm"
             className="text-xs h-9 gap-2 shadow-sm font-semibold"
-            title={unconfiguredSites.length > 0 ? `${unconfiguredSites.length} sites require configuration first` : undefined}
+            title={
+              unconfiguredSites.length > 0
+                ? `${unconfiguredSites.length} sites require configuration first`
+                : plan?.status === "published"
+                ? "Plans remaining unscheduled sites while preserving all existing committed visits"
+                : undefined
+            }
           >
             <Calendar className="h-4 w-4" />
             <span>
@@ -564,6 +576,8 @@ export default function CleaningPlannerPage() {
                 ? "Planning Month..." 
                 : unconfiguredSites.length > 0 
                 ? `Plan ${monthName} (Locked: ${unconfiguredSites.length} Unconfigured)` 
+                : plan?.status === "published"
+                ? `Plan ${monthName} (Preserve Committed)`
                 : `Plan ${monthName}`}
             </span>
           </Button>
@@ -603,16 +617,28 @@ export default function CleaningPlannerPage() {
                 <CheckCircle2 className="h-3.5 w-3.5" /> Published to Workforce
               </Badge>
             ) : (
-              <Button
-                onClick={handlePublishSchedule}
-                disabled={publishing}
-                size="sm"
-                variant="default"
-                className="text-xs h-8 bg-emerald-600 hover:bg-emerald-700 text-white gap-1.5 shadow-sm"
-              >
-                <Rocket className={`h-3.5 w-3.5 ${publishing ? "animate-spin" : ""}`} />
-                <span>{publishing ? "Publishing..." : "Publish to Workforce"}</span>
-              </Button>
+              <div className="flex items-center gap-2">
+                <Button
+                  onClick={() => handlePublishSchedule(7)}
+                  disabled={publishing}
+                  size="sm"
+                  variant="outline"
+                  className="text-xs h-8 border-emerald-600/40 text-emerald-700 hover:bg-emerald-50 gap-1.5"
+                >
+                  <Rocket className={`h-3.5 w-3.5 ${publishing ? "animate-spin" : ""}`} />
+                  <span>Publish Next 7 Days</span>
+                </Button>
+                <Button
+                  onClick={() => handlePublishSchedule()}
+                  disabled={publishing}
+                  size="sm"
+                  variant="default"
+                  className="text-xs h-8 bg-emerald-600 hover:bg-emerald-700 text-white gap-1.5 shadow-sm"
+                >
+                  <Rocket className={`h-3.5 w-3.5 ${publishing ? "animate-spin" : ""}`} />
+                  <span>{publishing ? "Publishing..." : "Publish Full Month"}</span>
+                </Button>
+              </div>
             )}
           </div>
         )}

@@ -32,7 +32,7 @@ export async function POST(req: Request) {
     const planningCapacityMins = Number(body.planning_capacity_mins) || 480;
     const schedulingToleranceDays = Number(body.scheduling_tolerance_days) || 2;
 
-    // 1. Check existing plan state
+    // 1. Check existing plan state (fixed anchors in cleaning_visits are always preserved during re-planning)
     const { data: existingPlan } = await sb
       .from("cleaning_plans")
       .select("*")
@@ -40,13 +40,6 @@ export async function POST(req: Request) {
       .eq("year", year)
       .eq("month", month)
       .maybeSingle();
-
-    if (existingPlan && existingPlan.status === "published") {
-      return NextResponse.json(
-        { error: "Plan is already published. Unpublish or revert to draft to re-generate." },
-        { status: 400 }
-      );
-    }
 
     const usePrevTemplate = body.use_previous_month_template !== false;
     const prevYear = month === 1 ? year - 1 : year;
