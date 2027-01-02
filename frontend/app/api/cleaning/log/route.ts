@@ -51,6 +51,27 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "At least one site must be selected." }, { status: 400 });
     }
 
+    // Enforce mandatory GPS coordinates on all cleaning logs submitted through the software
+    const latNum = typeof latitude === "number" ? latitude : Number(latitude);
+    const lngNum = typeof longitude === "number" ? longitude : Number(longitude);
+    const hasValidGps =
+      latitude !== null &&
+      longitude !== null &&
+      Number.isFinite(latNum) &&
+      Number.isFinite(lngNum) &&
+      latNum >= -90 &&
+      latNum <= 90 &&
+      lngNum >= -180 &&
+      lngNum <= 180 &&
+      !(latNum === 0 && lngNum === 0);
+
+    if (!hasValidGps) {
+      return NextResponse.json(
+        { error: "GPS location is mandatory to log a cleaning. Please enable location access on your device and try again." },
+        { status: 400 }
+      );
+    }
+
     const isNotDone = attemptStatus === "attempted_not_completed";
     const effectiveCycleComplete = isNotDone ? false : Boolean(isCycleComplete);
     const completedAtIso = performedAt || new Date().toISOString();

@@ -398,22 +398,34 @@ export function CleaningLogDialog({
   const selectedUploadOrgId = selectedPrimarySite?.org_id ?? selectedGroupOption?.location?.org_id ?? null;
 
   const isNotDone = form.attemptStatus === "attempted_not_completed";
+  const hasValidGps = Boolean(
+    gpsLocation &&
+      Number.isFinite(gpsLocation.latitude) &&
+      Number.isFinite(gpsLocation.longitude) &&
+      !(gpsLocation.latitude === 0 && gpsLocation.longitude === 0)
+  );
 
   const isFormValid = isNotDone
     ? Boolean(
-        form.site_id &&
+        hasValidGps &&
+          form.site_id &&
           form.notDoneReason &&
           form.attemptEvidence.length > 0 &&
           form.remarks.trim().length > 0
       )
     : Boolean(
-        form.site_id &&
+        hasValidGps &&
+          form.site_id &&
           form.safety.length > 0 &&
           form.before.length > 0 &&
           form.after.length > 0
       );
 
   async function submit() {
+    if (!hasValidGps) {
+      acquireGpsLocation();
+      return toast.error("GPS location is mandatory to log a cleaning. Please enable location access and try again.");
+    }
     if (!form.site_id) {
       return toast.error("Site name is mandatory");
     }
@@ -1245,9 +1257,11 @@ export function CleaningLogDialog({
               </Button>
               {!isFormValid && (
                 <p className="text-xs text-center text-muted-foreground">
-                  {isNotDone
-                    ? "Site selection, reason, remarks, and at least 1 evidence photo are mandatory."
-                    : "Site selection and at least 1 photo in each category (Safety, Before, After) are mandatory to enable submission."}
+                  {!hasValidGps
+                    ? "GPS location is mandatory — please allow location access on your device and wait for GPS lock to submit."
+                    : isNotDone
+                    ? "Site selection, GPS lock, reason, remarks, and at least 1 evidence photo are mandatory."
+                    : "Site selection, GPS lock, and at least 1 photo in each category (Safety, Before, After) are mandatory to enable submission."}
                 </p>
               )}
             </DialogFooter>
